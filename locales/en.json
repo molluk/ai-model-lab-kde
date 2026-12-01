@@ -411,6 +411,21 @@
     "Коммит": "Commit",
     "Сборка": "Build",
     "Локальные изменения": "Local changes",
-    "Неизвестно": "Unknown"
+    "Неизвестно": "Unknown",
+    "Инструменты агентов": "Agent tools",
+    "Установить": "Install",
+    "Установлен": "Installed",
+    "Не установлен": "Not installed",
+    "Проверить версию": "Check version",
+    "Открыть DreamTeam": "Open DreamTeam",
+    "Сканировать папку навыка": "Scan skill folder",
+    "Сканировать файл навыка": "Scan skill file",
+    "OCR: проверить LLM": "OCR: test LLM",
+    "OCR: ревью Git diff": "OCR: review Git diff",
+    "Локальная модель": "Local model",
+    "Сначала запусти локальную модель.": "Start a local model first.",
+    "Скачать и установить инструмент в домашний каталог? Требуется интернет.": "Download and install the tool in your home directory? Internet required.",
+    "Статическая проверка без LLM. Возможны сетевые запросы к OSV.dev. Продолжить?": "Static scan without LLM. OSV.dev network requests are possible. Continue?",
+    "Передать Git diff выбранной локальной модели? CLI не является песочницей ОС.": "Send Git diff to the selected local model? CLI is not an OS sandbox."
   }
 }

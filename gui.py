@@ -28,7 +28,7 @@ except ImportError:
             QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
             QComboBox, QLineEdit, QSpinBox, QFileDialog, QMessageBox, QTextEdit, QSplitter,
             QTableWidget, QTableWidgetItem, QHeaderView, QFormLayout, QAbstractItemView,
-            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton
+            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog
         )
     except ImportError:
         print('Qt6 Python required. On CachyOS/Arch run: sudo pacman -S pyside6', file=sys.stderr)
@@ -41,6 +41,7 @@ import model_maintenance
 import model_folders
 import client_launcher
 import custom_services
+import agent_tools
 import shutdown_manager
 import service_browser
 import version_info
@@ -476,7 +477,7 @@ class Window(QMainWindow):
         except Exception:
             pass
         paths.extend(custom_services.active_log_paths())
-        for service_name in ('office', 'comfy'):
+        for service_name in ('office', 'comfy', 'dreamteam'):
             meta = core.verified(service_name)
             if meta and meta.get('log'):
                 paths.append(meta['log'])
@@ -655,7 +656,7 @@ class Window(QMainWindow):
         """Open a ready service; start and wait asynchronously when stopped."""
         if sid in self.service_busy:
             return
-        titles = {'webui': 'Open WebUI', 'office': 'Agent Office', 'comfy': 'ComfyUI'}
+        titles = {'webui': 'Open WebUI', 'office': 'Agent Office', 'comfy': 'ComfyUI', 'dreamteam': 'DreamTeam'}
         title = titles.get(sid, sid)
         mode = service_browser.get_mode(sid, self.settings_data)
         self.service_busy.add(sid)
@@ -679,6 +680,9 @@ class Window(QMainWindow):
 
     def open_office(self):
         self.open_service('office')
+
+    def open_dreamteam(self):
+        self.open_service('dreamteam')
 
     def copy_selected_api(self):
         alias = self.selected_alias()
@@ -838,7 +842,7 @@ class Window(QMainWindow):
             return
         if self.editor_dirty and not self.confirm_discard_or_save():
             return
-        detail = T('Остановить все управляемые модели llama.cpp, Open WebUI, Agent Office, ComfyUI и пользовательские сервисы, затем закрыть AI Model Lab?')
+        detail = T('Остановить все управляемые модели llama.cpp, Open WebUI, Agent Office, DreamTeam, ComfyUI и пользовательские сервисы, затем закрыть AI Model Lab?')
         warning = T('Сторонние процессы, внешние серверы, отдельные сессии Pi и OpenCode останутся работать.')
         if QMessageBox.question(self, T('Полный выход'), detail + '\n\n' + warning) != QMessageBox.StandardButton.Yes:
             return
@@ -1535,6 +1539,7 @@ class Window(QMainWindow):
         self.builtin_services = [
             ('webui', 'Open WebUI · :3000', core.webui_start, core.webui_stop, self.open_webui),
             ('office', 'Agent Office', core.office_start, lambda: core.stop('office'), self.open_office),
+            ('dreamteam', 'DreamTeam · :8765', core.dreamteam_start, lambda: core.stop('dreamteam'), self.open_dreamteam),
             ('comfy', 'ComfyUI · :8188', core.comfy_start, lambda: core.stop('comfy'), lambda: self.open_service('comfy')),
         ]
         for sid, name, _start, _stop, open_action in self.builtin_services:
@@ -1551,6 +1556,8 @@ class Window(QMainWindow):
             item.addWidget(open_button)
             item.addWidget(self.create_browser_mode_combo(sid))
             l.addWidget(group)
+
+        l.addWidget(self.build_agent_tools())
 
         custom_box = QGroupBox(T('Пользовательские AI-сервисы'))
         custom_layout = QVBoxLayout(custom_box)
@@ -1580,6 +1587,100 @@ class Window(QMainWindow):
         self.refresh_custom_services()
         return w
 
+    def build_agent_tools(self):
+        group = QGroupBox(T('Инструменты агентов'))
+        layout = QVBoxLayout(group)
+        self.agent_tool_status = {}
+        self.agent_tool_install_buttons = {}
+        self.agent_tool_version_buttons = {}
+        for sid, name in agent_tools.TOOLS.items():
+            row = QHBoxLayout()
+            row.addWidget(QLabel(name))
+            status = QLabel('')
+            self.agent_tool_status[sid] = status
+            row.addWidget(status, 1)
+            install_button = slim_btn(T('Установить'), lambda _checked=False, s=sid: self.install_agent_tool(s))
+            self.agent_tool_install_buttons[sid] = install_button
+            row.addWidget(install_button)
+            version_button = slim_btn(T('Проверить версию'), lambda _checked=False, s=sid: self.run_agent_tool(s, 'version'))
+            self.agent_tool_version_buttons[sid] = version_button
+            row.addWidget(version_button)
+            layout.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(btn(T('Сканировать папку навыка'), lambda: self.scan_agent_skill(False)))
+        row.addWidget(btn(T('Сканировать файл навыка'), lambda: self.scan_agent_skill(True)))
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(btn(T('OCR: проверить LLM'), lambda: self.run_ocr(False)))
+        row.addWidget(btn(T('OCR: ревью Git diff'), lambda: self.run_ocr(True)))
+        layout.addLayout(row)
+        self.refresh_agent_tools()
+        return group
+
+    def refresh_agent_tools(self):
+        for sid, label in getattr(self, 'agent_tool_status', {}).items():
+            installed = agent_tools.installed(sid)
+            label.setText(T('Установлен') if installed else T('Не установлен'))
+            busy = getattr(self, 'agent_tool_busy', False)
+            self.agent_tool_install_buttons[sid].setVisible(not installed)
+            self.agent_tool_install_buttons[sid].setEnabled(not busy)
+            self.agent_tool_version_buttons[sid].setVisible(installed)
+            self.agent_tool_version_buttons[sid].setEnabled(not busy)
+
+    def install_agent_tool(self, sid):
+        if agent_tools.installed(sid):
+            QMessageBox.information(self, agent_tools.TOOLS[sid], T('Установлен'))
+            return
+        if QMessageBox.question(self, agent_tools.TOOLS[sid], T('Скачать и установить инструмент в домашний каталог? Требуется интернет.')) != QMessageBox.StandardButton.Yes:
+            return
+        self.run_agent_tool(sid, 'install')
+
+    def run_agent_tool(self, sid, action):
+        if getattr(self, 'agent_tool_busy', False):
+            return
+        fn = agent_tools.install if action == 'install' else agent_tools.version
+        self.agent_tool_job(agent_tools.TOOLS[sid], lambda: fn(sid))
+
+    def agent_tool_job(self, title, fn):
+        if getattr(self, 'agent_tool_busy', False):
+            return
+        self.agent_tool_busy = True
+        self.refresh_agent_tools()
+        def finished(ok, msg):
+            self.agent_tool_busy = False
+            self.refresh_agent_tools()
+            if ok:
+                QMessageBox.information(self, title, msg)
+        self.async_call(title, fn, after=finished)
+
+    def scan_agent_skill(self, file_mode):
+        if file_mode:
+            target, _ = QFileDialog.getOpenFileName(self, 'NVIDIA SkillSpector', str(Path.home()))
+        else:
+            target = QFileDialog.getExistingDirectory(self, 'NVIDIA SkillSpector', str(Path.home()))
+        if not target:
+            return
+        if QMessageBox.question(self, 'NVIDIA SkillSpector', T('Статическая проверка без LLM. Возможны сетевые запросы к OSV.dev. Продолжить?') + '\n' + target) != QMessageBox.StandardButton.Yes:
+            return
+        self.agent_tool_job('NVIDIA SkillSpector', lambda: agent_tools.scan(target))
+
+    def run_ocr(self, review):
+        aliases = list(multi.active_instances())
+        if not aliases:
+            QMessageBox.warning(self, 'Open Code Review', T('Сначала запусти локальную модель.'))
+            return
+        alias, ok = QInputDialog.getItem(self, 'Open Code Review', T('Локальная модель'), aliases, 0, False)
+        if not ok:
+            return
+        directory = None
+        if review:
+            directory = QFileDialog.getExistingDirectory(self, 'Open Code Review', str(Path.home()))
+            if not directory:
+                return
+            if QMessageBox.question(self, 'Open Code Review', T('Передать Git diff выбранной локальной модели? CLI не является песочницей ОС.') + '\n' + directory) != QMessageBox.StandardButton.Yes:
+                return
+        self.agent_tool_job('Open Code Review', lambda: agent_tools.review(alias, directory))
+
     def builtin_state(self, sid, snapshot=None):
         snapshot = snapshot if snapshot is not None else core.get_status()
         if sid == 'webui':
@@ -1606,6 +1707,10 @@ class Window(QMainWindow):
             except (OSError, ValueError):
                 pass
             return 'stopped'
+        if sid == 'dreamteam':
+            if core.verified('dreamteam'):
+                return 'running'
+            return 'external' if core.port_open(8765) else 'stopped'
         if sid == 'comfy':
             if core.verified('comfy'):
                 return 'running'
@@ -1820,7 +1925,7 @@ class Window(QMainWindow):
 
     def stop_all(self):
         def work():
-            messages = [multi.stop_all(), core.stop('office'), core.stop('comfy'), core.webui_stop()]
+            messages = [multi.stop_all(), core.stop('office'), core.stop('comfy'), core.stop('dreamteam'), core.webui_stop()]
             for profile in custom_services.list_profiles():
                 if custom_services.inspect(profile['id']).get('managed'):
                     messages.append(custom_services.stop(profile['id']))
@@ -2721,6 +2826,7 @@ class Window(QMainWindow):
         state=core.get_status()
         self.update_builtin_services(state)
         self.refresh_custom_services()
+        self.refresh_agent_tools()
         running=[k for k,v in multi.all_states().items() if v.get('state')=='running' and v.get('managed')]
         self.setWindowTitle(T(f'AI Model Lab — KDE · работающих моделей: {len(running)}'))
         self.status_label.setText(T('Работают: ')+(', '.join(running) if running else T('нет')))

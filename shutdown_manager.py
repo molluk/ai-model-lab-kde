@@ -59,7 +59,7 @@ def stop_all_managed():
         attempt('llama.cpp / legacy', lambda: core.stop('llama'),
                 lambda: bool(core.verified('llama')))
 
-    for key, label in [('office', 'Agent Office'), ('comfy', 'ComfyUI')]:
+    for key, label in [('office', 'Agent Office'), ('comfy', 'ComfyUI'), ('dreamteam', 'DreamTeam')]:
         if core.verified(key):
             attempt(label, lambda k=key: core.stop(k), lambda k=key: bool(core.verified(k)))
 

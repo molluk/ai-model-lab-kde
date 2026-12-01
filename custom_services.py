@@ -22,7 +22,7 @@ import core
 FILE = core.ROOT / 'services.json'
 STATE_DIR = core.DATA / 'custom_services'
 _CHILDREN = {}  # Preserve Popen handles until stopped; no zombie warnings in active GUI.
-RESERVED = {'llama', 'webui', 'office', 'comfy'}
+RESERVED = {'llama', 'webui', 'office', 'comfy', 'dreamteam'}
 ID_PATTERN = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z')
 
 
