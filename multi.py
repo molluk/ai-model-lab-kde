@@ -108,6 +108,18 @@ def inspect(alias):
                 "port": None, "error": "Некорректный ID модели: длина максимум 80 символов"}
     m = metadata(alias)
     p = profile_by_id(alias) or {'port': m.get('port', 8080)}
+    try:
+        selected_backend = backend_manager.resolve(profile=p)
+        backend_info = {
+            'backend_id': selected_backend['id'],
+            'backend_name': selected_backend['name'],
+            'backend_bin': selected_backend['server_bin'],
+        }
+    except Exception as exc:
+        backend_info = {
+            'backend_id': str(p.get('backend') or backend_manager.DEFAULT_BACKEND_ID),
+            'backend_error': str(exc),
+        }
     # Metadata stores the *last* launch port. For a stopped model, respect the
     # newly edited profile port; for a live process, use its actual launch port.
     live = owned(m)
@@ -116,11 +128,11 @@ def inspect(alias):
         active = core.json_api(f'http://127.0.0.1:{port}/health', timeout=.3)
         running = isinstance(active, dict) and active.get('status') == 'ok'
         stage = 'running' if running else 'starting'
-        return {**m, 'state': stage, 'managed': True, 'port': port, 'alive': True}
+        return {**backend_info, **m, 'state': stage, 'managed': True, 'port': port, 'alive': True}
     # Legacy v3.1 server remains manageable, but isn't implicitly replaced.
     legacy = core.verified('llama')
     if legacy and legacy.get('alias') == alias:
-        return {**legacy, 'state': 'running', 'managed': True, 'legacy': True,
+        return {**backend_info, **legacy, 'state': 'running', 'managed': True, 'legacy': True,
                 'port': 8080, 'alive': True}
     if m:
         stage = m.get('state', 'stopped')
@@ -139,7 +151,7 @@ def inspect(alias):
         if legacy and legacy.get('alias') != alias and port == 8080:
             return {**m, 'state':'port_conflict', 'other_alias':legacy['alias'], 'managed':False, 'port':port, 'alive':False}
         return {**m, 'state': 'external', 'managed': False, 'port': port, 'alive': False}
-    return {**m, 'state': stage, 'managed': False, 'port': port, 'alive': False}
+    return {**m, **backend_info, 'state': stage, 'managed': False, 'port': port, 'alive': False}
 
 
 def all_states():

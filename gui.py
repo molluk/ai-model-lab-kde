@@ -36,6 +36,7 @@ except ImportError:
 
 import core
 import multi
+import backend_manager
 import model_catalog
 import model_maintenance
 import model_folders
@@ -1426,10 +1427,17 @@ class Window(QMainWindow):
         try: path = str(core.resolve_gguf(p)); presence = T('✓ GGUF найден')
         except Exception as exc: path = str(exc); presence = T('⚠ Проверить GGUF')
         state = multi.inspect(p['id'])
+        try:
+            selected_backend = backend_manager.resolve(profile=p)
+            backend_label = state.get('backend_name') or selected_backend['name']
+            backend_line = f"Backend: {backend_label} ({selected_backend['id']})\n"
+            backend_line += f"Server: {state.get('backend_bin') or selected_backend['server_bin']}\n"
+        except Exception as exc:
+            backend_line = T('Ошибка backend: ') + str(exc) + '\n'
         purpose_display = T(p.get('purpose', '—'))
         self.model_info.setPlainText(
             T(f"{p['name']}\n\nНазначение: {purpose_display}\n"
-            f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\nКонтекст: {int(p['context']):,} токенов\n"
+            f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\n{backend_line}Контекст: {int(p['context']):,} токенов\n"
             f"GPU: {p.get('gpu') or 'автоматически'} · порт API: {p.get('port', 8080)}\n"
             f"Статус: {state.get('state')}\n"
             f"KV: {p.get('cache_type_k','q8_0')} / {p.get('cache_type_v','q8_0')}\n\n"
@@ -2106,6 +2114,19 @@ class Window(QMainWindow):
         grid.addWidget(slim_btn(T('💾 Сохранить настройки программы'), self.save_all_settings, primary=True), cleanup_row, 3)
         l.addWidget(common)
 
+        backend_box = QGroupBox(T('Вычислительные backend'))
+        backend_layout = QVBoxLayout(backend_box)
+        self.backend_summary = QLabel()
+        self.backend_summary.setWordWrap(True)
+        backend_layout.addWidget(self.backend_summary)
+        backend_actions = QHBoxLayout()
+        backend_actions.addWidget(slim_btn(T('Управлять backend…'), self.manage_backends, primary=True))
+        backend_actions.addWidget(slim_btn(T('↻ Обновить список backend'), self.refresh_backend_summary))
+        backend_actions.addStretch(1)
+        backend_layout.addLayout(backend_actions)
+        l.addWidget(backend_box)
+        self.refresh_backend_summary()
+
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
         split.setMinimumHeight(500)
@@ -2146,6 +2167,251 @@ class Window(QMainWindow):
             self.settings_tree.setCurrentItem(self.settings_tree.topLevelItem(0))
         return w
 
+    def refresh_backend_summary(self):
+        if not hasattr(self, 'backend_summary'):
+            return
+        try:
+            items = backend_manager.list_backends()
+            lines = [
+                f"{item['id']} · {item['name']} · {item['server_bin']}"
+                for item in items
+            ]
+            self.backend_summary.setText('\n'.join(lines))
+        except Exception as exc:
+            self.backend_summary.setText(T('Ошибка конфигурации backend: ') + str(exc))
+
+    def populate_backend_choices(self, selected=None):
+        picker = self.edit_fields.get('backend')
+        if picker is None:
+            return
+        if selected is None:
+            selected = picker.currentData() or backend_manager.DEFAULT_BACKEND_ID
+        blocked = picker.blockSignals(True)
+        try:
+            picker.clear()
+            for item in backend_manager.list_backends():
+                picker.addItem(f"{item['name']} ({item['id']})", item['id'])
+            if selected and picker.findData(selected) < 0:
+                picker.addItem(T('⚠ Backend не найден: ') + str(selected), selected)
+            index = picker.findData(selected)
+            picker.setCurrentIndex(index if index >= 0 else 0)
+        finally:
+            picker.blockSignals(blocked)
+
+    def manage_backends(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Управление вычислительными backend'))
+        dialog.resize(1050, 520)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(T(
+            'Каждый backend запускается в собственном окружении. Каталог бинарника '
+            'автоматически добавляется первым в LD_LIBRARY_PATH; дополнительные '
+            'каталоги задаются отдельно. Унаследованные LD_*/DYLD_* переменные не используются.'
+        ))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        table = QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels([
+            'ID', T('Название'), T('llama-server'), T('Доп. каталогов библиотек')
+        ])
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(table, 1)
+
+        def reload_table(select_id=None):
+            try:
+                items = backend_manager.list_backends()
+            except Exception as exc:
+                QMessageBox.warning(dialog, T('Backend Manager'), str(exc))
+                return
+            table.setRowCount(0)
+            for item in items:
+                row = table.rowCount()
+                table.insertRow(row)
+                id_cell = QTableWidgetItem(item['id'])
+                id_cell.setData(Qt.ItemDataRole.UserRole, item['id'])
+                table.setItem(row, 0, id_cell)
+                table.setItem(row, 1, QTableWidgetItem(item['name']))
+                table.setItem(row, 2, QTableWidgetItem(item['server_bin']))
+                table.setItem(row, 3, QTableWidgetItem(str(len(item['library_dirs']))))
+                if item['id'] == select_id:
+                    table.selectRow(row)
+            if table.rowCount() and table.currentRow() < 0:
+                table.selectRow(0)
+
+        def selected_id():
+            row = table.currentRow()
+            if row < 0 or table.item(row, 0) is None:
+                return None
+            return table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+
+        def edit_backend(backend_id=None):
+            try:
+                current = backend_manager.registry()
+            except Exception as exc:
+                QMessageBox.warning(dialog, T('Backend Manager'), str(exc))
+                return
+            if backend_id is None:
+                backend_id, ok = QInputDialog.getText(
+                    dialog, T('Добавить backend'), T('ID backend (латиница, цифры, . _ -):')
+                )
+                if not ok:
+                    return
+                backend_id = backend_id.strip()
+                if backend_id in current:
+                    QMessageBox.warning(dialog, T('Backend Manager'), T('Такой ID backend уже существует.'))
+                    return
+                initial = {
+                    'id': backend_id,
+                    'name': backend_id,
+                    'server_bin': '',
+                    'library_dirs': [],
+                    'env': {},
+                }
+            else:
+                initial = current.get(backend_id)
+                if initial is None:
+                    return
+
+            editor = QDialog(dialog)
+            editor.setWindowTitle(T('Настройка backend: ') + backend_id)
+            editor.resize(760, 520)
+            form = QFormLayout(editor)
+            id_label = QLabel(backend_id)
+            form.addRow(T('ID backend'), id_label)
+
+            name_edit = QLineEdit(initial.get('name', backend_id))
+            form.addRow(T('Название'), name_edit)
+
+            binary_row = QHBoxLayout()
+            binary_edit = QLineEdit(initial.get('server_bin', ''))
+            browse_binary = slim_btn(T('Выбрать…'), lambda: None)
+            def choose_binary():
+                selected, _ = QFileDialog.getOpenFileName(
+                    editor, T('Выбрать llama-server'), binary_edit.text() or str(Path.home())
+                )
+                if selected:
+                    binary_edit.setText(selected)
+            browse_binary.clicked.connect(choose_binary)
+            binary_row.addWidget(binary_edit, 1)
+            binary_row.addWidget(browse_binary)
+            form.addRow(T('Путь к llama-server'), binary_row)
+
+            library_edit = QPlainTextEdit('\n'.join(initial.get('library_dirs', [])))
+            library_edit.setPlaceholderText('/path/to/cuda-runtime/lib\n/path/to/cublas/lib')
+            library_edit.setMaximumHeight(115)
+            form.addRow(T('Дополнительные каталоги библиотек (по одному пути на строку)'), library_edit)
+
+            env_edit = QPlainTextEdit(json.dumps(initial.get('env', {}), ensure_ascii=False, indent=2))
+            env_edit.setPlaceholderText('{"CUDA_HOME": "/opt/cuda"}')
+            env_edit.setMaximumHeight(130)
+            form.addRow(T('Переменные окружения backend (JSON)'), env_edit)
+
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+            )
+            buttons.accepted.connect(editor.accept)
+            buttons.rejected.connect(editor.reject)
+            form.addRow(buttons)
+            if editor.exec() != QDialog.DialogCode.Accepted:
+                return
+
+            try:
+                env_data = json.loads(env_edit.toPlainText() or '{}')
+                updated = backend_manager.registry()
+                updated[backend_id] = {
+                    'name': name_edit.text().strip(),
+                    'server_bin': binary_edit.text().strip(),
+                    'library_dirs': [
+                        line.strip() for line in library_edit.toPlainText().splitlines()
+                        if line.strip()
+                    ],
+                    'env': env_data,
+                }
+                backend_manager.save_registry(updated)
+                self.settings_data = core.settings()
+                self.populate_backend_choices()
+                self.refresh_backend_summary()
+                reload_table(backend_id)
+            except Exception as exc:
+                QMessageBox.warning(editor, T('Ошибка backend'), str(exc))
+
+        def remove_backend():
+            backend_id = selected_id()
+            if not backend_id:
+                return
+            if backend_id == backend_manager.DEFAULT_BACKEND_ID:
+                QMessageBox.information(dialog, T('Backend Manager'), T('Upstream — обязательный backend, его нельзя удалить.'))
+                return
+            used = [
+                profile.get('id', '?') for profile in self.cfg.get('models', [])
+                if (profile.get('backend') or backend_manager.DEFAULT_BACKEND_ID) == backend_id
+            ]
+            running = [
+                alias for alias, state in multi.active_instances().items()
+                if state.get('backend_id') == backend_id
+            ]
+            if used or running:
+                details = []
+                if used:
+                    details.append(T('Профили: ') + ', '.join(used))
+                if running:
+                    details.append(T('Работающие модели: ') + ', '.join(running))
+                QMessageBox.warning(
+                    dialog, T('Backend используется'),
+                    T('Нельзя удалить backend, пока на него ссылаются профили или процессы.') +
+                    '\n' + '\n'.join(details)
+                )
+                return
+            answer = QMessageBox.question(
+                dialog, T('Удаление backend'),
+                T(f'Удалить backend {backend_id}? Настройки профилей и файлы моделей не изменятся.')
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                updated = backend_manager.registry()
+                updated.pop(backend_id, None)
+                backend_manager.save_registry(updated)
+                self.settings_data = core.settings()
+                self.populate_backend_choices()
+                self.refresh_backend_summary()
+                reload_table()
+            except Exception as exc:
+                QMessageBox.warning(dialog, T('Ошибка backend'), str(exc))
+
+        def probe_backend():
+            backend_id = selected_id()
+            if not backend_id:
+                return
+            def run_probe():
+                result = backend_manager.probe(backend_id)
+                caps = ', '.join(key for key, enabled in result['capabilities'].items() if enabled) or T('не обнаружены')
+                devices = '\n'.join(result['devices']) or T('Устройства не обнаружены')
+                return (
+                    f"{result['name']}\n{result['version']}\n"
+                    f"CUDA: {'да' if result['cuda_detected'] else 'нет / не определено'}\n"
+                    f"{T('Возможности')}: {caps}\n\n{devices}"
+                )
+            self.async_call(T('Проверка backend: ') + backend_id, run_probe)
+
+        actions = QHBoxLayout()
+        actions.addWidget(slim_btn(T('＋ Добавить backend'), lambda: edit_backend()))
+        actions.addWidget(slim_btn(T('Редактировать'), lambda: edit_backend(selected_id()) if selected_id() else None))
+        actions.addWidget(slim_btn(T('Удалить'), remove_backend, danger=True))
+        actions.addWidget(slim_btn(T('Проверить backend'), probe_backend, primary=True))
+        actions.addStretch(1)
+        actions.addWidget(btn(T('Закрыть'), dialog.accept))
+        layout.addLayout(actions)
+        reload_table()
+        dialog.exec()
+
     def editor_scroll_tab(self, name, widget):
         scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(widget)
         self.editor_tabs.addTab(scroll,name)
@@ -2169,6 +2435,10 @@ class Window(QMainWindow):
         ef['purpose']=QPlainTextEdit(); ef['purpose'].setMaximumHeight(90); f.addRow(T('Назначение'),ef['purpose'])
         f.addRow(T('Контекст (токены)'),spin('context',4096,524288,32768))
         f.addRow(T('Порт API'),spin('port',1024,65535,8080))
+        ef['backend'] = QComboBox()
+        self.populate_backend_choices()
+        ef['backend'].setToolTip(T('Выбирает отдельный бинарник llama.cpp и его библиотеки для этого профиля.'))
+        f.addRow(T('Вычислительный backend'), ef['backend'])
         ef['gpu'] = QComboBox()
         ef['gpu'].setEditable(True)
         ef['gpu'].setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -2289,6 +2559,7 @@ class Window(QMainWindow):
             else:
                 ef['gpu'].setEditText(current_gpu)
             ef['purpose'].setPlainText(profile.get('purpose',''))
+            self.populate_backend_choices(str(profile.get('backend') or backend_manager.DEFAULT_BACKEND_ID))
             preferred = client_launcher.preferred_client(profile)
             choice = ef['preferred_client'].findData(preferred)
             ef['preferred_client'].setCurrentIndex(max(choice, 0))
@@ -2346,6 +2617,9 @@ class Window(QMainWindow):
             value=ef[k].toPlainText().strip() if k=='purpose' else ef[k].text().strip()
             profile[k]=value
         profile['gpu'] = self.editor_gpu_value()
+        backend_id = str(ef['backend'].currentData() or backend_manager.DEFAULT_BACKEND_ID)
+        backend_manager.resolve(backend_id=backend_id)
+        profile['backend'] = backend_id
         profile['id']=alias
         profile['preferred_client'] = str(ef['preferred_client'].currentData())
         if profile['preferred_client'] not in client_launcher.CLIENTS:
