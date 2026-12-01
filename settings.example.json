@@ -16,5 +16,6 @@
     "webui": "tab",
     "office": "tab",
     "comfy": "tab"
-  }
+  },
+  "backends": {}
 }

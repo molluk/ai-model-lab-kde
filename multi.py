@@ -17,6 +17,7 @@ import subprocess
 import time
 
 import core
+import backend_manager
 
 INSTANCES = core.DATA / 'instances'
 _CHILDREN = {}  # Hold Popen handles until graceful shutdown; prevents zombies/warnings.
@@ -164,7 +165,8 @@ def launch(alias):
     port = port_of(p)
     gpu = gpu_of(p)
     verify_gpu_selection(gpu)
-    cmd = core.server_command(p)
+    backend = backend_manager.resolve(profile=p)
+    cmd = core.server_command(p, backend=backend)
     core.prepare()
     with locked():
         prior = metadata(alias)
@@ -178,10 +180,7 @@ def launch(alias):
             if rec.stem != alias and owned(other) and int(other.get('port', 0)) == port:
                 raise RuntimeError(f'Порт {port} назначен работающему экземпляру {rec.stem}')
         log = core.LOGS / f'llama_{alias}_{dt.datetime.now():%Y%m%d_%H%M%S}.log'
-        env = os.environ.copy()
-        if gpu:
-            env['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
-            env['CUDA_VISIBLE_DEVICES'] = gpu
+        env = backend_manager.build_environment(backend, gpu=gpu)
         with log.open('ab', buffering=0) as stream:
             child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stream,
                                      stderr=subprocess.STDOUT, start_new_session=True, env=env)
@@ -198,6 +197,8 @@ def launch(alias):
         meta = {'alias': alias, 'pid': child.pid, 'ticks': ticks,
                 'exe': str(Path(f'/proc/{child.pid}/exe').resolve()),
                 'gpu': gpu, 'port': port, 'context': int(p['context']),
+                'backend_id': backend['id'], 'backend_name': backend['name'],
+                'backend_bin': backend['server_bin'],
                 'log': str(log), 'state': 'starting', 'started_at': dt.datetime.now().isoformat()}
         core.atomic_json(meta_path(alias), meta)
         _CHILDREN[alias] = child
@@ -212,7 +213,7 @@ def launch(alias):
                 record(alias, state='error', error='Не совпадает alias /props')
                 raise RuntimeError('Несовпадение alias загруженной модели')
             record(alias, state='running', error='')
-            return f'✅ {alias} работает: GPU={gpu or "авто"}, порт={port}, лог={log}'
+            return f'✅ {alias} работает: backend={backend["name"]}, GPU={gpu or "авто"}, порт={port}, лог={log}'
         time.sleep(1)
     return f'{alias}: сервер ещё загружается; GPU={gpu or "авто"}, порт={port}; лог={log}'
 
