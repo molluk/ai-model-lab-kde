@@ -2190,7 +2190,12 @@ class Window(QMainWindow):
         blocked = picker.blockSignals(True)
         try:
             picker.clear()
-            for item in backend_manager.list_backends():
+            try:
+                items = backend_manager.list_backends()
+            except Exception as exc:
+                picker.addItem(T('Ошибка конфигурации backend: ') + str(exc), backend_manager.DEFAULT_BACKEND_ID)
+                return
+            for item in items:
                 picker.addItem(f"{item['name']} ({item['id']})", item['id'])
             if selected and picker.findData(selected) < 0:
                 picker.addItem(T('⚠ Backend не найден: ') + str(selected), selected)

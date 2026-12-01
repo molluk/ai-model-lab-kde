@@ -1,6 +1,7 @@
 """Multi-instance safety tests with two real local mock HTTP servers, no GPUs required."""
 from pathlib import Path
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ a=p.parse_args()
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
-        body=json.dumps({'status':'ok'} if self.path=='/health' else {'model_alias':a.alias,'visible_gpu':os.environ.get('CUDA_VISIBLE_DEVICES'),'device_order':os.environ.get('CUDA_DEVICE_ORDER')})
+        body=json.dumps({'status':'ok'} if self.path=='/health' else {'model_alias':a.alias,'visible_gpu':os.environ.get('CUDA_VISIBLE_DEVICES'),'device_order':os.environ.get('CUDA_DEVICE_ORDER'),'library_path':os.environ.get('LD_LIBRARY_PATH'),'preload':os.environ.get('LD_PRELOAD')})
         self.send_response(200)
         self.send_header('Content-Type','application/json')
         self.end_headers()
@@ -70,7 +71,8 @@ class TestMulti(unittest.TestCase):
                 selected = backend_id or (profile or {}).get('backend') or 'upstream'
                 return {'id':selected, 'name':selected.title(), 'server_bin':str(root/'llama-server'),
                         'library_dirs':[], 'env':{}}
-            with mock.patch.object(multi,'INSTANCES',root/'data'/'instances'),\
+            with mock.patch.dict(os.environ, {'LD_LIBRARY_PATH':'/foreign/prism/lib', 'LD_PRELOAD':'/foreign/preload.so'}),\
+                 mock.patch.object(multi,'INSTANCES',root/'data'/'instances'),\
                  mock.patch.object(core,'DATA',root/'data'),\
                  mock.patch.object(core,'LOGS',root/'data'/'logs'),\
                  mock.patch.object(core,'REPORTS',root/'data'/'reports'),\
@@ -99,6 +101,10 @@ class TestMulti(unittest.TestCase):
                     self.assertEqual(core.json_api(f'http://127.0.0.1:{a}/props')['visible_gpu'],'0')
                     self.assertEqual(core.json_api(f'http://127.0.0.1:{b}/props')['visible_gpu'],'GPU-12345678-aaaa-bbbb-cccc-111111111111')
                     self.assertEqual(core.json_api(f'http://127.0.0.1:{b}/props')['device_order'],'PCI_BUS_ID')
+                    self.assertEqual(core.json_api(f'http://127.0.0.1:{a}/props')['library_path'], str(root))
+                    self.assertEqual(core.json_api(f'http://127.0.0.1:{b}/props')['library_path'], str(root))
+                    self.assertIsNone(core.json_api(f'http://127.0.0.1:{a}/props')['preload'])
+                    self.assertIsNone(core.json_api(f'http://127.0.0.1:{b}/props')['preload'])
                     # A forged PID start tick must never allow stopping another service.
                     wrong=dict(one,ticks=0)
                     self.assertFalse(multi.owned(wrong))
