@@ -9,6 +9,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import multi
 import core
+import backend_manager
 
 FAKE_SERVER = r'''import argparse,json,os
 from http.server import HTTPServer,BaseHTTPRequestHandler
@@ -60,17 +61,22 @@ class TestMulti(unittest.TestCase):
             root=Path(tmp)
             (root/'llama-server').write_text(FAKE_SERVER)
             (root/'llama-server').chmod(0o700)
-            profiles=[{'id':'one','port':a,'gpu':'0','context':8192,'name':'One'},
-                      {'id':'two','port':b,'gpu':'GPU-12345678-aaaa-bbbb-cccc-111111111111','context':8192,'name':'Two'},
-                      {'id':'three','port':a,'gpu':'1','context':8192,'name':'Same-port'}]
-            def server_command(profile):
+            profiles=[{'id':'one','port':a,'gpu':'0','context':8192,'name':'One','backend':'upstream'},
+                      {'id':'two','port':b,'gpu':'GPU-12345678-aaaa-bbbb-cccc-111111111111','context':8192,'name':'Two','backend':'prism'},
+                      {'id':'three','port':a,'gpu':'1','context':8192,'name':'Same-port','backend':'prism'}]
+            def server_command(profile, backend=None):
                 return [sys.executable,str(root/'llama-server'),'--port',str(profile['port']),'--alias',profile['id']]
+            def resolve_backend(profile=None, backend_id=None):
+                selected = backend_id or (profile or {}).get('backend') or 'upstream'
+                return {'id':selected, 'name':selected.title(), 'server_bin':str(root/'llama-server'),
+                        'library_dirs':[], 'env':{}}
             with mock.patch.object(multi,'INSTANCES',root/'data'/'instances'),\
                  mock.patch.object(core,'DATA',root/'data'),\
                  mock.patch.object(core,'LOGS',root/'data'/'logs'),\
                  mock.patch.object(core,'REPORTS',root/'data'/'reports'),\
                  mock.patch.object(multi,'profile_by_id',side_effect=lambda alias:next((x for x in profiles if x['id']==alias),None)),\
                  mock.patch.object(core,'server_command',side_effect=server_command),\
+                 mock.patch.object(backend_manager,'resolve',side_effect=resolve_backend),\
                  mock.patch.object(core,'verified',return_value=None),\
                  mock.patch.object(multi,'gpu_inventory',return_value=[{'index':0,'name':'Mock RTX','uuid':'GPU-12345678-aaaa-bbbb-cccc-000000000000','memory':'22 GiB'}, {'index':1,'name':'Mock RTX','uuid':'GPU-12345678-aaaa-bbbb-cccc-111111111111','memory':'22 GiB'}]):
                 try:
@@ -80,6 +86,9 @@ class TestMulti(unittest.TestCase):
                     self.assertIn('работает',y)
                     self.assertTrue(multi.inspect('one')['managed'])
                     self.assertTrue(multi.inspect('two')['managed'])
+                    self.assertEqual(multi.metadata('one')['backend_id'], 'upstream')
+                    self.assertEqual(multi.metadata('two')['backend_id'], 'prism')
+                    self.assertEqual(multi.inspect('two')['backend_name'], 'Prism')
                     self.assertEqual(multi.inspect('three')['state'],'port_conflict')
                     with self.assertRaises(RuntimeError):multi.launch('three')
                     # Cannot launch an alias twice.

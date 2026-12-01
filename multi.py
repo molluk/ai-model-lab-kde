@@ -147,10 +147,10 @@ def inspect(alias):
             for file in INSTANCES.glob('*.json'):
                 other = core.load_json(file, {}) or {}
                 if other.get('alias') != alias and owned(other) and int(other.get('port',0)) == port:
-                    return {**m, 'state':'port_conflict', 'other_alias':other['alias'], 'managed':False, 'port':port, 'alive':False}
+                    return {**m, **backend_info, 'state':'port_conflict', 'other_alias':other['alias'], 'managed':False, 'port':port, 'alive':False}
         if legacy and legacy.get('alias') != alias and port == 8080:
-            return {**m, 'state':'port_conflict', 'other_alias':legacy['alias'], 'managed':False, 'port':port, 'alive':False}
-        return {**m, 'state': 'external', 'managed': False, 'port': port, 'alive': False}
+            return {**m, **backend_info, 'state':'port_conflict', 'other_alias':legacy['alias'], 'managed':False, 'port':port, 'alive':False}
+        return {**m, **backend_info, 'state': 'external', 'managed': False, 'port': port, 'alive': False}
     return {**m, **backend_info, 'state': stage, 'managed': False, 'port': port, 'alive': False}
 
 

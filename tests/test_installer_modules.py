@@ -64,9 +64,10 @@ class TestInstallerModules(unittest.TestCase):
                            capture_output=True, text=True, timeout=45)
             self.assertTrue((dest / "model_maintenance.py").is_file())
             self.assertTrue((dest / "model_catalog.py").is_file())
+            self.assertTrue((dest / "backend_manager.py").is_file())
             self.assertTrue((dest / "gui.py").is_file())
             subprocess.run(
-                [sys.executable, "-c", "import model_catalog; import model_maintenance"],
+                [sys.executable, "-c", "import backend_manager; import model_catalog; import model_maintenance"],
                 cwd=dest, env={**env, "PYTHONPATH": str(dest)},
                 capture_output=True, text=True, check=True, timeout=15)
             original = dest / "models.json"

@@ -28,7 +28,7 @@ except ImportError:
             QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
             QComboBox, QLineEdit, QSpinBox, QFileDialog, QMessageBox, QTextEdit, QSplitter,
             QTableWidget, QTableWidgetItem, QHeaderView, QFormLayout, QAbstractItemView,
-            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton
+            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog
         )
     except ImportError:
         print('Qt6 Python required. On CachyOS/Arch run: sudo pacman -S pyside6', file=sys.stderr)
@@ -1430,7 +1430,8 @@ class Window(QMainWindow):
         try:
             selected_backend = backend_manager.resolve(profile=p)
             backend_label = state.get('backend_name') or selected_backend['name']
-            backend_line = f"Backend: {backend_label} ({selected_backend['id']})\n"
+            backend_id = state.get('backend_id') or selected_backend['id']
+            backend_line = f"Backend: {backend_label} ({backend_id})\n"
             backend_line += f"Server: {state.get('backend_bin') or selected_backend['server_bin']}\n"
         except Exception as exc:
             backend_line = T('Ошибка backend: ') + str(exc) + '\n'
@@ -2399,7 +2400,11 @@ class Window(QMainWindow):
                     f"CUDA: {'да' if result['cuda_detected'] else 'нет / не определено'}\n"
                     f"{T('Возможности')}: {caps}\n\n{devices}"
                 )
-            self.async_call(T('Проверка backend: ') + backend_id, run_probe)
+            self.async_call(
+                T('Проверка backend: ') + backend_id,
+                run_probe,
+                after=lambda ok, result: QMessageBox.information(dialog, T('Результат проверки backend'), result) if ok else None
+            )
 
         actions = QHBoxLayout()
         actions.addWidget(slim_btn(T('＋ Добавить backend'), lambda: edit_backend()))
