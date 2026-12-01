@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import stat
@@ -100,7 +99,6 @@ class AgentToolsTests(unittest.TestCase):
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertNotIn("ANTHROPIC_API_KEY", env)
             self.assertNotIn("HTTP_PROXY", env)
-            self.assertNotIn("OCR_LLM_TOKEN", {})  # Existing provider token is not copied through.
             config_path, config = save.call_args.args
             self.assertEqual(config_path, data / "ocr_home" / ".opencodereview" / "config.json")
             self.assertEqual(config["model"], "blend-q4")
