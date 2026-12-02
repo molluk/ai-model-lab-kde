@@ -2705,9 +2705,21 @@ class Window(QMainWindow):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, record)
                 if column == 3:
-                    color = COLORS['good'] if record.get('status') in ('completed', 'PASS') else (
-                        COLORS['warn'] if record.get('status') in ('completed_with_errors', 'partial') else COLORS['bad']
-                    )
+                    suites = (record.get('summary') or {}).get('suites') or {}
+                    suite_states = {
+                        str(value.get('status', '')).upper()
+                        for value in suites.values() if isinstance(value, dict)
+                    }
+                    has_suite_failure = bool(suite_states & {
+                        'FAIL', 'FAILED', 'ERROR', 'TIMEOUT', 'CANCELLED',
+                        'COMPILE_FAILED', 'REVIEW_REQUIRED'
+                    })
+                    if record.get('status') in ('completed_with_errors', 'partial') or has_suite_failure:
+                        color = COLORS['warn']
+                    elif record.get('status') in ('completed', 'PASS'):
+                        color = COLORS['good']
+                    else:
+                        color = COLORS['bad']
                     item.setForeground(QBrush(QColor(color)))
                 self.lab_history.setItem(row, column, item)
         self.lab_history.blockSignals(False)
@@ -2822,7 +2834,7 @@ class Window(QMainWindow):
                     T('MTP по счётчикам сервера: ') +
                     f"{server_mtp.get('accepted_tokens')} / {server_mtp.get('draft_tokens')} · " +
                     (f"{server_mtp.get('acceptance_rate') * 100:.1f}%" if server_mtp.get('acceptance_rate') is not None else '—') +
-                    (f" · verification steps: {server_mtp.get('drafts')}" if server_mtp.get('drafts') is not None else '')
+                    (f" · шагов проверки: {server_mtp.get('drafts')}" if server_mtp.get('drafts') is not None else '')
                 )
         else:
             lines.extend(['', T('Для этого профиля пока нет сохранённых испытаний.')])
