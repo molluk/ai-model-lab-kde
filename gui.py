@@ -2901,6 +2901,31 @@ class Window(QMainWindow):
                 lines.append(f"{label}: {left:.3f} → {right:.3f} ({delta:+.3f}){suffix}")
             else:
                 lines.append(f"{label}: {self._lab_number(left)} → {self._lab_number(right)}")
+        first_summary = first.get('summary') or {}
+        second_summary = second.get('summary') or {}
+        first_profile = first_summary.get('profile') if isinstance(first_summary.get('profile'), dict) else None
+        second_profile = second_summary.get('profile') if isinstance(second_summary.get('profile'), dict) else None
+        lines.extend(['', T('Изменения конфигурации') + ':'])
+        if first_profile is not None and second_profile is not None:
+            config_keys = (
+                'context', 'gpu', 'backend', 'ngl', 'n_cpu_moe', 'parallel', 'batch',
+                'ubatch', 'flash_attn', 'no_kv_offload', 'cache_type_k', 'cache_type_v',
+                'jinja', 'reasoning_off', 'thinking_off', 'mmproj', 'image_min_tokens', 'sampling'
+            )
+            changes = []
+            for key in config_keys:
+                left, right = first_profile.get(key), second_profile.get(key)
+                if left != right:
+                    changes.append(f"{key}: {left if left is not None else '—'} → {right if right is not None else '—'}")
+            first_backend = first_summary.get('backend') or {}
+            second_backend = second_summary.get('backend') or {}
+            for key in ('id', 'server_bin', 'version', 'mtp_configuration_sources'):
+                left, right = first_backend.get(key), second_backend.get(key)
+                if left != right:
+                    changes.append(f"backend.{key}: {left if left is not None else '—'} → {right if right is not None else '—'}")
+            lines.extend(changes or [T('Конфигурация не изменилась по сохранённым полям.')])
+        else:
+            lines.append(T('Снимки конфигурации недоступны для одной или обеих записей.'))
         lines.extend([
             '',
             T('Сравнение показывает разницу сохранённых измерений. Для строгого вывода проверь одинаковый тип теста, промпт, бюджет, backend и настройки профиля.')

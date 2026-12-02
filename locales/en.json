@@ -551,6 +551,9 @@
     "по текущему запуску": "from current run",
     "приблизительно": "approximate",
     "История испытаний": "Test history",
-    "MTP по Speed timings: ": "MTP from Speed timings: "
+    "MTP по Speed timings: ": "MTP from Speed timings: ",
+    "Изменения конфигурации": "Configuration changes",
+    "Конфигурация не изменилась по сохранённым полям.": "No changes in the saved configuration fields.",
+    "Снимки конфигурации недоступны для одной или обеих записей.": "Configuration snapshots are unavailable for one or both records."
   }
 }
