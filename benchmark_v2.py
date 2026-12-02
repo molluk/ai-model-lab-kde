@@ -201,9 +201,19 @@ class Progress:
                 f"Всего: {_format_duration(now - self.started)} | "
                 f"Осталось: ~{max(1, int(total_eta / 60 + .5))} мин"
             )
-        sources = [self._estimate(self.current_alias, stage)[1]
-                   for stage in STAGES] if self.current_alias else []
-        eta_source = "history" if "history" in sources else (
+        sources = []
+        if self.current_alias:
+            current_done = self.model_stage_done.get(self.current_alias, 0)
+            sources.extend(self._estimate(self.current_alias, stage)[1]
+                           for stage in STAGES[current_done:])
+            later_profiles = self.profiles[self.current_model_index + 1:]
+        else:
+            later_profiles = self.profiles[self.model_done:]
+        for later_alias, _later_name in later_profiles:
+            later_done = self.model_stage_done.get(later_alias, 0)
+            sources.extend(self._estimate(later_alias, stage)[1]
+                           for stage in STAGES[later_done:])
+        eta_source = "history" if sources and all(x == "history" for x in sources) else (
             "current_run" if "current_run" in sources else "approximate"
         )
         emit(
