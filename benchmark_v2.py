@@ -7,6 +7,7 @@ import urllib.request, zlib
 from pathlib import Path
 import backend_manager
 import core
+import model_dashboard
 
 STOP = threading.Event()
 OUT_LOCK = threading.Lock()
@@ -182,9 +183,15 @@ class Progress:
         model_index = self.profile_indexes.get(self.current_alias, self.current_model_index)
         model_name = self.model_names.get(self.current_alias, self.current_alias or "—")
         completed_for_display = self.model_stage_done.get(self.current_alias, 0)
-        if self.current_stage and self.current_stage_started is not None:
+        stage_running = bool(self.current_stage and self.current_stage_started is not None)
+        if stage_running:
             completed_for_display += 1
         models_percent = int(self.model_done * 100 / self.model_total)
+        stage_percent = int(stage_fraction * 100) if stage_running else (100 if self.current_stage else 0)
+        model_percent = int(
+            (self.model_stage_done.get(self.current_alias, 0) + (stage_fraction if stage_running else 0))
+            * 100 / max(1, len(STAGES))
+        ) if self.current_alias else 0
         if message is None:
             current = f"{model_name} — {completed_for_display}/{len(STAGES)} этапов" if self.current_alias else "—"
             message = (
@@ -204,6 +211,7 @@ class Progress:
             message=message, model_index=model_index + 1, model_total=self.model_total,
             models_done=self.model_done, models_percent=models_percent,
             model_stage_done=completed_for_display, model_stage_total=len(STAGES),
+            model_percent=model_percent, stage_percent=stage_percent,
             stages_done=self.done, stages_total=self.total,
             model_elapsed_s=round(model_elapsed, 1), model_eta_s=round(max(0, model_eta), 1),
             elapsed_s=round(now - self.started, 1), eta_s=round(max(0, total_eta), 1),
@@ -322,6 +330,80 @@ def chat(port, alias, messages, timeout, max_tokens, tools=None):
             "input_tokens": usage.get("prompt_tokens"), "output_tokens": tokens,
             "tokens_per_wall_s": round(tokens / elapsed, 3) if isinstance(tokens, (int, float)) and elapsed else None,
             "timings": response.get("timings")}
+
+
+def read_server_metrics(port):
+    """Read one Prometheus snapshot without failing the benchmark if metrics are unavailable."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/metrics", timeout=1.5) as response:
+            payload = response.read(2_000_000).decode("utf-8", "replace")
+        return model_dashboard.parse_prometheus_metrics(payload)
+    except (OSError, ValueError, urllib.error.URLError, TimeoutError):
+        return None
+
+
+def backend_snapshot(profile):
+    """Capture the selected isolated backend and its executable version for the passport."""
+    try:
+        backend = backend_manager.resolve(profile=profile)
+    except Exception as exc:
+        return {
+            "id": str(profile.get("backend") or backend_manager.DEFAULT_BACKEND_ID),
+            "name": "backend недоступен",
+            "server_bin": "",
+            "version": f"ошибка разрешения backend: {type(exc).__name__}: {exc}"[:240],
+            "mtp_configured": False,
+            "mtp_configuration_sources": [],
+        }
+    version = "не удалось определить"
+    try:
+        env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
+        probe = subprocess.run(
+            [backend["server_bin"], "--version"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            errors="replace", timeout=5, check=False, env=env,
+        )
+        output = (probe.stdout or probe.stderr or "").strip()
+        if output:
+            version = output.splitlines()[0][:240]
+    except Exception as exc:
+        version = f"ошибка проверки: {type(exc).__name__}: {exc}"[:240]
+
+    extra = profile.get("extra_args") or []
+    if isinstance(extra, str):
+        extra_text = extra
+    elif isinstance(extra, list):
+        extra_text = " ".join(str(item) for item in extra)
+    else:
+        extra_text = ""
+    sources = []
+    if "draft-mtp" in extra_text.lower():
+        sources.append("--spec-type draft-mtp")
+    env_value = str((backend.get("env") or {}).get("BONSAI_SPECULATIVE")
+                     or os.environ.get("BONSAI_SPECULATIVE", "")).strip().lower()
+    if env_value in ("1", "true", "yes", "on"):
+        sources.append("BONSAI_SPECULATIVE")
+    spec_type_env = str((backend.get("env") or {}).get("LLAMA_ARG_SPEC_TYPE")
+                        or os.environ.get("LLAMA_ARG_SPEC_TYPE", "")).strip().lower()
+    if "draft-mtp" in spec_type_env:
+        sources.append("LLAMA_ARG_SPEC_TYPE=draft-mtp")
+    return {
+        "id": backend["id"],
+        "name": backend["name"],
+        "server_bin": backend["server_bin"],
+        "version": version,
+        "mtp_configured": bool(sources),
+        "mtp_configuration_sources": sources,
+    }
+
+
+def _timing_number(timing, *keys):
+    for key in keys:
+        value = timing.get(key) if isinstance(timing, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return None
+
 
 def safe_name(value):
     slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value)).strip("-.")[:80] or "model"
@@ -808,22 +890,60 @@ def speed_suite(port,alias,args,remaining):
     for _ in range(args.speed_repeats):
         if STOP.is_set() or remaining()<=0: break
         runs.append(chat(port,alias,[{"role":"user","content":prompt}],min(args.speed_timeout,remaining()),args.speed_tokens))
-    rates=[x["tokens_per_wall_s"] for x in runs if isinstance(x.get("tokens_per_wall_s"),(int,float))]
-    elapsed=sum(x.get("elapsed_s",0) for x in runs); tokens=sum(x.get("output_tokens") or 0 for x in runs)
-    return {"status":"completed" if len(runs)==args.speed_repeats else "partial","runs":runs,
-            "valid_runs":len(runs),"total_runs":args.speed_repeats,
-            "generation_tps":round(sum(rates)/len(rates),3) if rates else None,
-            "wall_tps":round(tokens/max(.001,elapsed),3) if runs else None}
+    wall_rates=[x["tokens_per_wall_s"] for x in runs if isinstance(x.get("tokens_per_wall_s"),(int,float))]
+    prompt_rates=[]; server_generation_rates=[]
+    draft_values=[]; accepted_values=[]; has_mtp_timing=False
+    for run in runs:
+        timing=run.get("timings") or {}
+        prompt_rate=_timing_number(timing,"prompt_per_second","prompt_tokens_seconds")
+        generation_rate=_timing_number(timing,"predicted_per_second","predicted_tokens_seconds")
+        if prompt_rate is not None: prompt_rates.append(prompt_rate)
+        if generation_rate is not None: server_generation_rates.append(generation_rate)
+        if "draft_n" in timing or "draft_n_accepted" in timing:
+            has_mtp_timing=True
+            draft=_timing_number(timing,"draft_n")
+            accepted=_timing_number(timing,"draft_n_accepted")
+            if draft is not None: draft_values.append(draft)
+            if accepted is not None: accepted_values.append(accepted)
+    elapsed=sum(x.get("elapsed_s",0) for x in runs)
+    tokens=sum(x.get("output_tokens") or 0 for x in runs)
+    draft_tokens=sum(draft_values) if draft_values else None
+    accepted_tokens=sum(accepted_values) if accepted_values else None
+    mtp={
+        "available":has_mtp_timing,
+        "source":"response_timings",
+        "draft_tokens":draft_tokens,
+        "accepted_tokens":accepted_tokens,
+        "acceptance_rate":round(accepted_tokens/draft_tokens,6)
+            if draft_tokens and accepted_tokens is not None else None,
+    }
+    return {
+        "status":"completed" if len(runs)==args.speed_repeats else "partial",
+        "runs":runs,
+        "valid_runs":len(runs),
+        "total_runs":args.speed_repeats,
+        "generation_tps":round(sum(server_generation_rates)/len(server_generation_rates),3)
+            if server_generation_rates else (round(sum(wall_rates)/len(wall_rates),3) if wall_rates else None),
+        "wall_tps":round(tokens/max(.001,elapsed),3) if runs else None,
+        "prompt_tps":round(sum(prompt_rates)/len(prompt_rates),3) if prompt_rates else None,
+        "mtp":mtp,
+    }
 
 def run_model(profile,index,total,root,progress,args):
     alias=str(profile["id"]); name=str(profile.get("name") or alias)
     folder=root/"models"/safe_name(alias); folder.mkdir(parents=True,mode=0o700)
     (folder/"suites").mkdir()
     samples=[]; telemetry_start=time.monotonic()
+    backend_info=backend_snapshot(profile)
+    profile_fields=("context","port","gpu","backend","path","match","mmproj","ngl","n_cpu_moe",
+                    "parallel","batch","ubatch","flash_attn","no_kv_offload","cache_type_k",
+                    "cache_type_v","jinja","reasoning_off","thinking_off","image_min_tokens","sampling")
+    profile_snapshot={key:profile.get(key) for key in profile_fields}
     result={"alias":alias,"name":name,"status":"running","suites":{},"report_dir":str(folder),
-            "profile":{k:profile.get(k) for k in ("context","port","gpu","backend","path","mmproj","ngl","batch")},
+            "profile":profile_snapshot,"backend":backend_info,
             "started_at":dt.datetime.now().astimezone().isoformat()}
     server=None
+    metrics_before=None
     def tick(): sample_hardware(samples,str(profile.get("gpu") or ""),telemetry_start)
     try:
         server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
@@ -831,7 +951,7 @@ def run_model(profile,index,total,root,progress,args):
         result.update(started_by_benchmark=server["owned"],pid=server["process"].pid if server["process"] else None,
                       port=server["port"],startup_s=round(time.monotonic()-telemetry_start,2),
                       actual_command=server["command"],server_log=server["log"])
-        port=server["port"]; budget_start=time.monotonic()
+        port=server["port"]; metrics_before=read_server_metrics(port); budget_start=time.monotonic()
         def remaining(): return max(0,args.profile_budget-(time.monotonic()-budget_start))
         def execute(stage,label,limit,fn):
             if STOP.is_set():
@@ -890,16 +1010,27 @@ def run_model(profile,index,total,root,progress,args):
                 progress.skip(alias,stage,f"{stage}: пропуск после ошибки")
                 result["suites"][stage]={"status":"SKIPPED","reason":result["error"]}
     finally:
+        metrics_after=read_server_metrics(server["port"]) if server and server.get("port") else None
+        speed_result=(result.get("suites") or {}).get("speed") or {}
+        speed_mtp=speed_result.get("mtp") if isinstance(speed_result.get("mtp"),dict) else {}
+        result["mtp"]={
+            "configured":bool(backend_info.get("mtp_configured")),
+            "configuration_sources":backend_info.get("mtp_configuration_sources") or [],
+            "request_timings":speed_mtp,
+            "server_metrics_delta":model_dashboard.speculative_delta(metrics_before,metrics_after),
+        }
         progress.run(alias,"shutdown","Остановка сервера (если запущен бенчмарком)",30,
                      lambda:stop_owned(server["process"]) if server and server["owned"] else "reused_server_left_running")
         if not samples: tick()
         write_telemetry(folder/"telemetry.csv",samples)
         result["hardware"]=hardware_summary(samples); result["telemetry_samples"]=len(samples)
+        result["stage_durations_s"]=dict(progress.stage_durations.get(alias,{ }))
         result["finished_at"]=dt.datetime.now().astimezone().isoformat()
         if result["status"]=="running": result["status"]="completed"
         core.atomic_json(folder/"summary.json",result)
         emit("model_result",alias=alias,name=name,status=result["status"],report_dir=str(folder),
              suites={k:v.get("status") for k,v in result["suites"].items()})
+    progress.model_finished(alias)
     return result
 
 def parse_args(argv=None):
@@ -932,12 +1063,15 @@ def main(argv=None):
         if missing: print("Не найдены профили: "+", ".join(missing),file=sys.stderr); return 2
         seen=set(); profiles=[by_id[x] for x in args.profile if not (x in seen or seen.add(x))]
     if not profiles: print("Нет профилей моделей в models.json.",file=sys.stderr); return 2
-    root=report_root(); started=dt.datetime.now().astimezone(); progress=Progress(len(profiles))
-    emit("progress",percent=0,model="",stage="queued",message=f"Подготовлено моделей: {len(profiles)} · последовательно")
+    root=report_root(); started=dt.datetime.now().astimezone()
+    progress=Progress(len(profiles),profiles=profiles,history=load_stage_history())
+    progress._emit_progress(message=f"Подготовлено моделей: {len(profiles)} · последовательно")
     log(f"Benchmark v2: {len(profiles)} моделей; бюджет профиля {args.profile_budget} с; Kotlin + DI {args.di_timeout} с.")
     results=[]
     for i,profile in enumerate(profiles,1):
         if STOP.is_set(): break
+        alias=str(profile.get("id") or "")
+        progress.begin_model(alias,profile.get("name") or alias,index=i,total=len(profiles))
         log(f"[{i}/{len(profiles)}] {profile.get('name') or profile.get('id')}")
         results.append(run_model(profile,i,len(profiles),root,progress,args))
     status="cancelled" if STOP.is_set() else ("completed" if len(results)==len(profiles) and all(x["status"]=="completed" for x in results) else "completed_with_errors")

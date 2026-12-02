@@ -84,6 +84,10 @@ class QtStartupSmokeTest(unittest.TestCase):
                     invalid_item = models[aliases.index(bad)]
                     self.assertIn("Исправить ID", invalid_item.text(2))
                     self.assertIsNotNone(invalid_item.parent())
+                    self.assertTrue(hasattr(window, 'tab_lab'))
+                    self.assertTrue(hasattr(window, 'lab_history'))
+                    self.assertGreaterEqual(window.tabs.count(), 6)
+                    window.refresh_lab_dashboard()
                     window.refresh_status()
                 finally:
                     window.exit_requested = True

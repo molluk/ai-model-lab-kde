@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -113,6 +115,37 @@ class BenchmarkV2Tests(unittest.TestCase):
         values = [event["percent"] for event in events]
         self.assertEqual(values, sorted(values))
         self.assertEqual(values[-1], 100)
+
+    def test_speed_suite_collects_mtp_response_timings(self):
+        args = SimpleNamespace(speed_repeats=2, speed_timeout=10, speed_tokens=32)
+        replies = [
+            {"elapsed_s": 2.0, "output_tokens": 80, "tokens_per_wall_s": 40.0,
+             "timings": {"prompt_per_second": 100.0, "predicted_per_second": 45.0,
+                         "draft_n": 8, "draft_n_accepted": 5}},
+            {"elapsed_s": 2.0, "output_tokens": 100, "tokens_per_wall_s": 50.0,
+             "timings": {"prompt_per_second": 120.0, "predicted_per_second": 50.0,
+                         "draft_n": 12, "draft_n_accepted": 9}},
+        ]
+        with mock.patch.object(bench, "chat", side_effect=replies):
+            result = bench.speed_suite(8080, "test-model", args, lambda: 100)
+        self.assertEqual(result["generation_tps"], 47.5)
+        self.assertEqual(result["prompt_tps"], 110.0)
+        self.assertEqual(result["mtp"]["draft_tokens"], 20)
+        self.assertEqual(result["mtp"]["accepted_tokens"], 14)
+        self.assertEqual(result["mtp"]["acceptance_rate"], 0.7)
+
+    def test_progress_emits_model_and_stage_percentages(self):
+        progress = bench.Progress(1, profiles=[{"id": "m", "name": "Model"}])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            progress.begin_model("m", "Model", index=1, total=1)
+            progress.skip("m", "startup", "start")
+            progress.model_finished("m")
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertIn("model_percent", events[1])
+        self.assertIn("stage_percent", events[1])
+        self.assertEqual(events[1]["stage_percent"], 100)
+        self.assertEqual(events[-1]["models_done"], 1)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 | Model folders / Папки и фильтры | [Russian guide](MODEL_FOLDERS_RU.md) | [MODEL_FOLDERS_RU.md](MODEL_FOLDERS_RU.md) |
 | Compute backends / Вычислительные backend | [BACKENDS_RU.md](BACKENDS_RU.md) | [BACKENDS_RU.md](BACKENDS_RU.md) |
 | Benchmarks / Тесты | [BENCHMARKS.md](BENCHMARKS.md) | [BENCHMARKS_RU.md](BENCHMARKS_RU.md) |
+| Model passports / Паспорта моделей | [Model passports](MODEL_PASSPORTS_RU.md) | [MODEL_PASSPORTS_RU.md](MODEL_PASSPORTS_RU.md) |
 | Localization / Переводы | [LOCALIZATION.md](LOCALIZATION.md) | [LOCALIZATION.md](LOCALIZATION.md) |
 | Pi Office Bridge | [PI_OFFICE_BRIDGE.md](PI_OFFICE_BRIDGE.md) | [PI_OFFICE_BRIDGE_RU.md](PI_OFFICE_BRIDGE_RU.md) |
 | Licensing / Лицензия | [LICENSING_GUIDE.md](LICENSING_GUIDE.md) | [LICENSING_GUIDE_RU.md](LICENSING_GUIDE_RU.md) |

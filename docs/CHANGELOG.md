@@ -3,6 +3,13 @@
 **Provenance:** the commit history is reconstructed; entries describe observed
 features/changes in the corresponding ZIP, not claims about original commit dates.
 
+## Unreleased — visual model passports and MTP telemetry
+- Add a dedicated Model Passports tab with per-profile configuration, backend/runtime version, measured generation and prompt throughput, VRAM/RAM peaks, power, temperature and verified context.
+- Add historical run table, per-run telemetry charts and two-record comparison; distinguish missing measurements from zero values.
+- Capture speculative-decoding draft/accepted-token counts from completion timings and per-run /metrics counter deltas when the selected backend exposes them.
+- Add separate Benchmark v2 progress bars for all models, current model and current stage, plus elapsed time and ETA.
+- Package the dashboard reader, add headless telemetry/report tests and Qt startup smoke assertions.
+
 ## Unreleased — Benchmark v2 integrated multi-profile runner
 - Add one/multiple/all profile selection with sequential model startup, API verification, telemetry and safe cleanup of only benchmark-owned server processes.
 - Add overall percentage progress and a replaceable live status line, separate from the append-only event log.
