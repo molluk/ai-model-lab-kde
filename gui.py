@@ -2,6 +2,7 @@
 """AI Model Lab KDE — Qt6 frontend for standalone local AI laboratory."""
 from __future__ import annotations
 import json
+import codecs
 import sys
 import shutil
 import subprocess
@@ -311,6 +312,7 @@ class Window(QMainWindow):
         self.jobs = []
         self.proc = None
         self.benchmark_v2_buffer = ""
+        self.benchmark_v2_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.benchmark_v2_cancel_requested = False
         self.benchmark_v2_active = False
         self.model_action_busy = False
@@ -2086,6 +2088,7 @@ class Window(QMainWindow):
             args.append('--run-generated-code')
 
         self.benchmark_v2_buffer = ''
+        self.benchmark_v2_decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.benchmark_v2_cancel_requested = False
         self.bench_v2_progress.setValue(0)
         self.bench_v2_status.setText(T('Подготовка Benchmark v2…'))
@@ -2112,7 +2115,7 @@ class Window(QMainWindow):
     def benchmark_v2_pipe(self):
         if not self.proc:
             return
-        raw = bytes(self.proc.readAllStandardOutput()).decode('utf-8', 'replace')
+        raw = self.benchmark_v2_decoder.decode(bytes(self.proc.readAllStandardOutput()))
         self.benchmark_v2_buffer += raw
         while '\n' in self.benchmark_v2_buffer:
             line, self.benchmark_v2_buffer = self.benchmark_v2_buffer.split('\n', 1)
@@ -2141,6 +2144,7 @@ class Window(QMainWindow):
 
     def benchmark_v2_finished(self, exit_code, exit_status):
         self.benchmark_v2_pipe()
+        self.benchmark_v2_buffer += self.benchmark_v2_decoder.decode(b'', final=True)
         if self.benchmark_v2_buffer.strip():
             self.bench_v2_output.appendPlainText(self.benchmark_v2_buffer.strip())
         self.benchmark_v2_buffer = ''

@@ -435,8 +435,14 @@ def compile_kotlin(files, folder, args, timeout):
     needed={"Player.kt","SimplePlayer.kt","HelloWorldScreen.kt","AppBootstrap.kt"}
     if not needed <= set(src): return {"status":"NOT_RUN","compiled":None,"reason":"Не все Kotlin-файлы распознаны."}
     work=folder/"kotlin_di"/"trusted_build"
-    root=work/"src/main/kotlin/benchmark"; root.mkdir(parents=True,exist_ok=True)
-    for name in needed: (root/name).write_text(src[name],encoding="utf-8")
+    player_root=work/"player/src/main/kotlin/benchmark"
+    screen_root=work/"hello-screen/src/main/kotlin/benchmark"
+    player_root.mkdir(parents=True,exist_ok=True)
+    screen_root.mkdir(parents=True,exist_ok=True)
+    for name in ("Player.kt","SimplePlayer.kt"):
+        (player_root/name).write_text(src[name],encoding="utf-8")
+    for name in ("HelloWorldScreen.kt","AppBootstrap.kt"):
+        (screen_root/name).write_text(src[name],encoding="utf-8")
     harness='''package benchmark
 fun main() {
  val c=Class.forName("benchmark.AppBootstrapKt")
@@ -450,16 +456,22 @@ fun main() {
  println("AI_LAB_RUNTIME_PASS")
 }
 '''
-    (root/"BenchmarkHarness.kt").write_text(harness,encoding="utf-8")
-    (work/"settings.gradle.kts").write_text('pluginManagement { repositories { gradlePluginPortal(); mavenCentral() } }\nrootProject.name="ai-lab-kotlin-di"\n',encoding="utf-8")
-    (work/"build.gradle.kts").write_text('''plugins { kotlin("jvm") version "1.9.24" }
-repositories { mavenCentral() }
-dependencies { implementation("io.insert-koin:koin-core:3.5.3") }
+    (screen_root/"BenchmarkHarness.kt").write_text(harness,encoding="utf-8")
+    (work/"settings.gradle.kts").write_text('pluginManagement { repositories { gradlePluginPortal(); mavenCentral() } }\nrootProject.name="ai-lab-kotlin-di"\ninclude(":player", ":hello-screen")\n',encoding="utf-8")
+    (work/"build.gradle.kts").write_text('plugins { kotlin("jvm") version "1.9.24" apply false }\n',encoding="utf-8")
+    (work/"player").mkdir(exist_ok=True)
+    (work/"player"/"build.gradle.kts").write_text('plugins { kotlin("jvm") }\n',encoding="utf-8")
+    (work/"hello-screen").mkdir(exist_ok=True)
+    (work/"hello-screen"/"build.gradle.kts").write_text('''plugins { kotlin("jvm") }
+dependencies {
+ implementation(project(":player"))
+ implementation("io.insert-koin:koin-core:3.5.3")
+}
 tasks.register("printBenchmarkClasspath") { doLast { println("AI_LAB_CLASSPATH=" + sourceSets.main.get().runtimeClasspath.asPath) } }
 ''',encoding="utf-8")
     cmd=[gradle,"--no-daemon","--console=plain"]
     if not args.allow_network_deps: cmd.append("--offline")
-    cmd += ["compileKotlin","printBenchmarkClasspath"]
+    cmd += [":hello-screen:compileKotlin",":hello-screen:printBenchmarkClasspath"]
     try: proc=subprocess.run(cmd,cwd=work,capture_output=True,text=True,timeout=max(1,timeout),check=False)
     except subprocess.TimeoutExpired: return {"status":"TIMEOUT","compiled":None,"reason":"Gradle compilation timed out."}
     output=(proc.stdout or "")+"\n"+(proc.stderr or "")
