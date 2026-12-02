@@ -53,7 +53,7 @@ class BenchmarkV2Tests(unittest.TestCase):
 
     def test_markdown_comment_filename_fallback(self):
         fence = chr(96) * 3
-        answer = fence + "kotlin\\n// Player.kt\\npackage benchmark\\ninterface Player\\n" + fence
+        answer = fence + "kotlin\n// Player.kt\npackage benchmark\ninterface Player\n" + fence
         parsed = bench.extract_files(answer)
         self.assertIn("player/src/main/kotlin/benchmark/Player.kt", parsed)
         self.assertIn("interface Player", parsed["player/src/main/kotlin/benchmark/Player.kt"])
