@@ -20,6 +20,14 @@ DEFAULTS = dict(profile_budget=600, startup_timeout=180, request_timeout=60,
 
 def emit(event, **data):
     with OUT_LOCK:
+        is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+        if event == "progress" and is_tty:
+            message = str(data.get("message") or "")
+            sys.stdout.write("\r" + message[:220].ljust(220))
+            sys.stdout.flush()
+            return
+        if is_tty and event in ("log", "model_result", "summary"):
+            sys.stdout.write("\n")
         print(json.dumps({"event": event, **data}, ensure_ascii=False, separators=(",", ":")), flush=True)
 
 def log(message, level="info"):
@@ -34,44 +42,250 @@ def on_signal(_sig, _frame):
 signal.signal(signal.SIGTERM, on_signal)
 signal.signal(signal.SIGINT, on_signal)
 
+def _format_duration(seconds):
+    seconds = max(0, int(seconds or 0))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def load_stage_history(limit=12):
+    """Load completed stage timings from previous Benchmark v2 reports."""
+    by_alias, global_values = {}, {}
+    try:
+        reports = sorted(core.REPORTS.glob("benchmark_v2_*/summary.json"),
+                         key=lambda item: item.stat().st_mtime)[-limit:]
+    except (OSError, AttributeError):
+        reports = []
+    for report_path in reports:
+        try:
+            summary = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for model in summary.get("models", []):
+            alias = str(model.get("alias") or "")
+            if not alias:
+                continue
+            durations = dict(model.get("stage_durations_s") or {})
+            suites = model.get("suites") or {}
+            for stage in STAGES:
+                value = durations.get(stage)
+                if not isinstance(value, (int, float)) or value <= 0:
+                    suite = suites.get(stage) or {}
+                    if stage == "startup":
+                        value = model.get("startup_s")
+                    elif stage == "shutdown":
+                        value = model.get("shutdown_s")
+                    elif stage == "speed":
+                        value = sum((x.get("elapsed_s") or 0) for x in suite.get("runs", []))
+                    elif stage == "tool_calling":
+                        value = sum((x.get("elapsed_s") or 0) for x in suite.get("steps", []))
+                    elif stage == "kotlin_di":
+                        value = ((suite.get("run") or {}).get("elapsed_s") or 0) + (suite.get("compile_elapsed_s") or 0)
+                    else:
+                        value = suite.get("elapsed_s") or (suite.get("run") or {}).get("elapsed_s")
+                if isinstance(value, (int, float)) and value > 0:
+                    by_alias.setdefault(alias, {}).setdefault(stage, []).append(float(value))
+                    global_values.setdefault(stage, []).append(float(value))
+    result = {"__global__": {}}
+    for alias, stages in by_alias.items():
+        result[alias] = {stage: sum(values) / len(values) for stage, values in stages.items()}
+    result["__global__"] = {stage: sum(values) / len(values) for stage, values in global_values.items()}
+    return result
+
+
 class Progress:
-    def __init__(self, models):
-        self.total = max(1, models * len(STAGES))
+    """Progress and ETA model. Time is measured exclusively with monotonic clocks."""
+
+    def __init__(self, models, profiles=None, history=None):
+        self.model_total = max(1, int(models))
+        self.total = max(1, self.model_total * len(STAGES))
         self.done = 0
         self.last = 0
+        self.model_done = 0
+        self.started = time.monotonic()
+        self.profiles = [
+            (str(item.get("id") or ""), str(item.get("name") or item.get("id") or ""))
+            for item in (profiles or [])
+        ]
+        self.profile_indexes = {alias: index for index, (alias, _name) in enumerate(self.profiles)}
+        self.model_names = {alias: name for alias, name in self.profiles}
+        self.model_started = {}
+        self.model_stage_done = {}
+        self.stage_durations = {}
+        self.observed = {}
+        self.history = history or {}
+        self.current_alias = ""
+        self.current_stage = ""
+        self.current_stage_started = None
+        self.current_model_index = 0
 
-    def _percent(self, fraction=0):
-        value = min(99, int((self.done + min(.95, max(0, fraction))) * 100 / self.total))
-        self.last = max(self.last, value)
-        return self.last
+    def _estimate(self, alias, stage):
+        alias_values = self.history.get(alias, {})
+        global_values = self.history.get("__global__", {})
+        if isinstance(alias_values.get(stage), (int, float)) and alias_values[stage] > 0:
+            return float(alias_values[stage]), "history"
+        if isinstance(global_values.get(stage), (int, float)) and global_values[stage] > 0:
+            return float(global_values[stage]), "history"
+        observed = self.observed.get(stage) or []
+        if observed:
+            return sum(observed) / len(observed), "current_run"
+        defaults = {
+            "startup": 25, "warmup": 4, "speed": 25, "qa_logic_instructions": 12,
+            "kotlin_di": 90, "text_4096": 18, "code_16384": 35,
+            "logs": 12, "tool_calling": 30, "vision": 15, "shutdown": 3,
+        }
+        return float(defaults.get(stage, 15)), "approximate"
+
+    def _profile_remaining(self, alias, start_index):
+        return sum(self._estimate(alias, stage)[0] for stage in STAGES[start_index:])
+
+    def _model_remaining(self, alias):
+        completed = self.model_stage_done.get(alias, 0)
+        if self.current_alias == alias and self.current_stage and self.current_stage_started is not None:
+            try:
+                stage_index = STAGES.index(self.current_stage)
+            except ValueError:
+                stage_index = completed
+            estimate = self._estimate(alias, self.current_stage)[0]
+            elapsed = max(0, time.monotonic() - self.current_stage_started)
+            current_remaining = max(0, estimate - elapsed)
+            return current_remaining + self._profile_remaining(alias, stage_index + 1)
+        return self._profile_remaining(alias, completed)
+
+    def _eta(self):
+        if self.current_alias:
+            current = self._model_remaining(self.current_alias)
+            later = 0
+            for alias, _name in self.profiles[self.current_model_index + 1:]:
+                later += self._profile_remaining(alias, 0)
+            if not self.profiles:
+                later = max(0, self.model_total - self.model_done - 1) * sum(
+                    self._estimate(self.current_alias, stage)[0] for stage in STAGES
+                )
+            return current, current + later
+        remaining = 0
+        if self.profiles:
+            for alias, _name in self.profiles[self.model_done:]:
+                remaining += self._profile_remaining(alias, self.model_stage_done.get(alias, 0))
+        else:
+            remaining = max(0, self.total - self.done) * 15
+        return 0, remaining
+
+    def _emit_progress(self, message=None, fraction=0):
+        now = time.monotonic()
+        stage_fraction = min(.90, max(0, fraction))
+        percent = min(99, int((self.done + stage_fraction) * 100 / self.total))
+        self.last = max(self.last, percent)
+        model_elapsed = (now - self.model_started.get(self.current_alias, now)) if self.current_alias else 0
+        model_eta, total_eta = self._eta()
+        model_index = self.profile_indexes.get(self.current_alias, self.current_model_index)
+        model_name = self.model_names.get(self.current_alias, self.current_alias or "—")
+        completed_for_display = self.model_stage_done.get(self.current_alias, 0)
+        if self.current_stage and self.current_stage_started is not None:
+            completed_for_display += 1
+        models_percent = int(self.model_done * 100 / self.model_total)
+        if message is None:
+            current = f"{model_name} — {completed_for_display}/{len(STAGES)} этапов" if self.current_alias else "—"
+            message = (
+                f"Модели: {self.model_done}/{self.model_total} ({models_percent}%) | "
+                f"Текущая: {current} | Этапы: {self.done}/{self.total} | "
+                f"Модель: {_format_duration(model_elapsed)} | "
+                f"Всего: {_format_duration(now - self.started)} | "
+                f"Осталось: ~{max(1, int(total_eta / 60 + .5))} мин"
+            )
+        sources = [self._estimate(self.current_alias, stage)[1]
+                   for stage in STAGES] if self.current_alias else []
+        eta_source = "history" if "history" in sources else (
+            "current_run" if "current_run" in sources else "approximate"
+        )
+        emit(
+            "progress", percent=self.last, model=self.current_alias, stage=self.current_stage,
+            message=message, model_index=model_index + 1, model_total=self.model_total,
+            models_done=self.model_done, models_percent=models_percent,
+            model_stage_done=completed_for_display, model_stage_total=len(STAGES),
+            stages_done=self.done, stages_total=self.total,
+            model_elapsed_s=round(model_elapsed, 1), model_eta_s=round(max(0, model_eta), 1),
+            elapsed_s=round(now - self.started, 1), eta_s=round(max(0, total_eta), 1),
+            eta_source=eta_source,
+        )
+
+    def begin_model(self, alias, name, index=None, total=None):
+        self.current_alias = str(alias)
+        self.model_names[self.current_alias] = str(name or alias)
+        if index is not None:
+            self.current_model_index = max(0, int(index) - 1)
+        else:
+            self.current_model_index = self.profile_indexes.get(self.current_alias, self.model_done)
+        self.model_started[self.current_alias] = time.monotonic()
+        self.model_stage_done.setdefault(self.current_alias, 0)
+        self.stage_durations.setdefault(self.current_alias, {})
+        self.current_stage = ""
+        self.current_stage_started = None
+        self._emit_progress()
 
     def skip(self, alias, stage, message):
+        alias = str(alias)
+        self.current_alias = alias
+        self.model_names.setdefault(alias, alias)
+        self.model_started.setdefault(alias, time.monotonic())
+        self.model_stage_done[alias] = self.model_stage_done.get(alias, 0) + 1
+        self.stage_durations.setdefault(alias, {})[stage] = 0.0
         self.done += 1
-        emit("progress", percent=self._percent(), model=alias, stage=stage, message=message)
+        self.current_stage = stage
+        self.current_stage_started = None
+        self._emit_progress(message=message)
 
     def run(self, alias, stage, message, timeout, fn, tick=None):
-        started = time.monotonic()
+        alias = str(alias)
+        self.current_alias = alias
+        self.model_names.setdefault(alias, alias)
+        self.model_started.setdefault(alias, time.monotonic())
+        self.current_stage = stage
+        self.current_stage_started = time.monotonic()
         result, error = {}, []
-        emit("progress", percent=self._percent(), model=alias, stage=stage, message=message)
+        started = self.current_stage_started
+        self._emit_progress(message=message)
         def work():
-            try: result["value"] = fn()
-            except BaseException as exc: error.append(exc)
+            try:
+                result["value"] = fn()
+            except BaseException as exc:
+                error.append(exc)
         thread = threading.Thread(target=work, name=f"benchmark-{stage}", daemon=True)
         thread.start()
         while thread.is_alive():
             elapsed = time.monotonic() - started
-            fraction = min(.95, elapsed / max(1, timeout))
-            emit("progress", percent=self._percent(fraction), model=alias, stage=stage,
-                 message=f"{message} · {elapsed:.0f}/{timeout:.0f} с")
+            estimate = self._estimate(alias, stage)[0]
+            fraction = elapsed / max(1, estimate)
+            self._emit_progress(
+                message=f"{message} · {elapsed:.0f} с · ETA этапа ~{max(0, int(estimate - elapsed))} с",
+                fraction=fraction,
+            )
             if tick:
-                try: tick()
-                except Exception: pass
+                try:
+                    tick()
+                except Exception:
+                    pass
             thread.join(1)
+        elapsed = max(0, time.monotonic() - started)
+        self.stage_durations.setdefault(alias, {})[stage] = round(elapsed, 3)
+        if elapsed > 0:
+            self.observed.setdefault(stage, []).append(elapsed)
         self.done += 1
-        emit("progress", percent=self._percent(), model=alias, stage=stage,
-             message=f"{alias} · {message} — завершено")
-        if error: raise error[0]
+        self.model_stage_done[alias] = self.model_stage_done.get(alias, 0) + 1
+        self.current_stage_started = None
+        self._emit_progress(message=f"{alias} · {message} — завершено")
+        if error:
+            raise error[0]
         return result.get("value")
+
+    def model_finished(self, alias):
+        self.model_done = min(self.model_total, self.model_done + 1)
+        if self.current_alias == str(alias):
+            self.current_alias = ""
+            self.current_stage = ""
+            self.current_stage_started = None
+        self._emit_progress()
 
     def finish(self, message, complete=True):
         if complete:
@@ -79,7 +293,10 @@ class Progress:
             self.last = 100
         else:
             self.last = max(self.last, int(self.done * 100 / self.total))
-        emit("progress", percent=self.last, model="", stage="finished", message=message)
+        emit("progress", percent=self.last, model="", stage="finished", message=message,
+             models_done=self.model_done, models_total=self.model_total,
+             stages_done=self.done, stages_total=self.total,
+             elapsed_s=round(time.monotonic() - self.started, 1), eta_s=0 if complete else None)
 
 def post_json(url, payload, timeout):
     raw = json.dumps(payload, ensure_ascii=False).encode()
@@ -219,16 +436,41 @@ def json_value(text):
         try: return json.JSONDecoder().raw_decode(text[start:])[0]
         except ValueError: return None
 
-def score_json(answer, expected):
+def score_json(answer, expected, normalizers=None):
     value = json_value(answer)
     checks = []
+    normalizers = normalizers or {}
     for key, wanted in expected.items():
         actual = value.get(key) if isinstance(value, dict) else None
-        ok = type(actual) is type(wanted) and actual == wanted
-        checks.append({"id": key, "expected": wanted, "actual": actual, "status": "PASS" if ok else "FAIL"})
+        normalize = normalizers.get(key)
+        compared_actual = normalize(actual) if normalize else actual
+        compared_expected = normalize(wanted) if normalize else wanted
+        ok = type(compared_actual) is type(compared_expected) and compared_actual == compared_expected
+        check = {"id": key, "expected": wanted, "actual": actual, "status": "PASS" if ok else "FAIL"}
+        if normalize:
+            check["normalized_expected"] = compared_expected
+            check["normalized_actual"] = compared_actual
+        checks.append(check)
     passed = sum(x["status"] == "PASS" for x in checks)
     return {"json_parseable": isinstance(value, dict), "strict_json_schema": isinstance(value, dict) and set(value)==set(expected),
             "checks": checks, "passed": passed, "total": len(expected), "parsed": value}
+
+
+def normalize_color(value):
+    if not isinstance(value, str):
+        return None
+    token = re.sub(r"\s+", "", value.strip().lower())
+    aliases = {
+        "red": "red", "красный": "red", "красная": "red", "красное": "red",
+        "green": "green", "зелёный": "green", "зеленый": "green", "зелёная": "green", "зеленая": "green",
+        "blue": "blue", "синий": "blue", "синяя": "blue", "голубой": "blue", "голубая": "blue",
+        "yellow": "yellow", "жёлтый": "yellow", "желтый": "yellow", "жёлтая": "yellow", "желтая": "yellow",
+        "#ff0000": "red", "#f00": "red", "0xff0000": "red", "ff0000": "red",
+        "#00ff00": "green", "#0f0": "green", "0x00ff00": "green", "00ff00": "green",
+        "#0000ff": "blue", "#00f": "blue", "0x0000ff": "blue", "0000ff": "blue",
+        "#ffff00": "yellow", "#ff0": "yellow", "0xffff00": "yellow", "ffff00": "yellow",
+    }
+    return aliases.get(token, token)
 
 def qa_suite(port, alias, timeout):
     expected = {"arithmetic_1":1339, "arithmetic_2":267, "arithmetic_3":313,
@@ -340,10 +582,11 @@ def vision_png():
     return "data:image/png;base64,"+base64.b64encode(png).decode()
 
 def vision_suite(port,alias,timeout):
-    messages=[{"role":"user","content":[{"type":"text","text":"Верни только JSON top_left, top_right, bottom_left, bottom_right с цветами четырёх квадрантов."},
+    messages=[{"role":"user","content":[{"type":"text","text":"Верни только JSON top_left, top_right, bottom_left, bottom_right с цветами четырёх квадрантов. Можно использовать названия цветов на русском или английском, а также HEX-коды."},
                {"type":"image_url","image_url":{"url":vision_png()}}]}]
     run=chat(port,alias,messages,timeout,128)
-    score=score_json(run["answer"],{"top_left":"red","top_right":"green","bottom_left":"blue","bottom_right":"yellow"})
+    expected={"top_left":"red","top_right":"green","bottom_left":"blue","bottom_right":"yellow"}
+    score=score_json(run["answer"],expected,normalizers={key:normalize_color for key in expected})
     return {"status":"PASS" if score["passed"]==4 and score["strict_json_schema"] else "FAIL","run":run,**score}
 
 KOTLIN_PROMPT = """Создай минимальный Kotlin/JVM Gradle multi-module проект :player и :hello-screen.
@@ -458,7 +701,12 @@ fun main() {
 '''
     (screen_root/"BenchmarkHarness.kt").write_text(harness,encoding="utf-8")
     (work/"settings.gradle.kts").write_text('pluginManagement { repositories { gradlePluginPortal(); mavenCentral() } }\nrootProject.name="ai-lab-kotlin-di"\ninclude(":player", ":hello-screen")\n',encoding="utf-8")
-    (work/"build.gradle.kts").write_text('plugins { kotlin("jvm") version "1.9.24" apply false }\n',encoding="utf-8")
+    (work/"build.gradle.kts").write_text('''plugins { kotlin("jvm") version "1.9.24" apply false }
+
+allprojects {
+    repositories { mavenCentral() }
+}
+''',encoding="utf-8")
     (work/"player").mkdir(exist_ok=True)
     (work/"player"/"build.gradle.kts").write_text('plugins { kotlin("jvm") }\n',encoding="utf-8")
     (work/"hello-screen").mkdir(exist_ok=True)
@@ -472,17 +720,37 @@ tasks.register("printBenchmarkClasspath") { doLast { println("AI_LAB_CLASSPATH="
     cmd=[gradle,"--no-daemon","--console=plain"]
     if not args.allow_network_deps: cmd.append("--offline")
     cmd += [":hello-screen:compileKotlin",":hello-screen:printBenchmarkClasspath"]
-    try: proc=subprocess.run(cmd,cwd=work,capture_output=True,text=True,timeout=max(1,timeout),check=False)
-    except subprocess.TimeoutExpired: return {"status":"TIMEOUT","compiled":None,"reason":"Gradle compilation timed out."}
+    compile_started = time.monotonic()
+    try:
+        proc=subprocess.run(cmd,cwd=work,capture_output=True,text=True,timeout=max(1,timeout),check=False)
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        output = stdout + "\n" + stderr + "\nGradle compilation timed out."
+        (folder/"kotlin_di"/"gradle.log").write_text(output,encoding="utf-8")
+        return {"status":"TIMEOUT","compiled":None,"elapsed_s":round(time.monotonic()-compile_started,3),
+                "reason":"Gradle-компиляция превысила установленный лимит времени."}
     output=(proc.stdout or "")+"\n"+(proc.stderr or "")
+    compile_elapsed = round(time.monotonic()-compile_started,3)
     (folder/"kotlin_di"/"gradle.log").write_text(output,encoding="utf-8")
     if proc.returncode:
-        offline=not args.allow_network_deps and any(x in output.lower() for x in ("no cached version","offline mode","could not resolve"))
-        return {"status":"DEPENDENCY_UNAVAILABLE" if offline else "COMPILE_FAILED",
-                "compiled":None if offline else False,"reason":"Зависимости отсутствуют в Gradle cache; сеть выключена." if offline else "Gradle compilation failed."}
+        dependency_error = any(x in output.lower() for x in (
+            "no repositories are defined", "no repository is defined",
+            "could not resolve org.jetbrains.kotlin:kotlin-stdlib",
+            "could not resolve io.insert-koin:", "could not find org.jetbrains.kotlin",
+            "could not find io.insert-koin", "no cached version", "offline mode"
+        ))
+        return {"status":"DEPENDENCY_UNAVAILABLE" if dependency_error else "COMPILE_FAILED",
+                "compiled":None if dependency_error else False,
+                "compile_elapsed_s":compile_elapsed,
+                "reason":"Сбой разрешения Gradle-зависимостей или репозитория; см. полный gradle.log." if dependency_error
+                         else "Gradle не смог скомпилировать исходники модели; см. полный gradle.log."}
     match=re.search(r"AI_LAB_CLASSPATH=(.+)",output)
-    if not match: return {"status":"COMPILE_FAILED","compiled":True,"reason":"Gradle не вернул runtime classpath."}
-    result={"status":"COMPILED","compiled":True,"runtime_passed":None,"reason":"Kotlin sources compiled."}
+    if not match:
+        return {"status":"COMPILE_FAILED","compiled":True,"compile_elapsed_s":compile_elapsed,
+                "reason":"Gradle не вернул runtime classpath; см. полный gradle.log."}
+    result={"status":"COMPILED","compiled":True,"runtime_passed":None,
+            "compile_elapsed_s":compile_elapsed,"reason":"Kotlin-исходники успешно скомпилированы."}
     if not args.run_generated_code:
         result["runtime_status"]="NOT_REQUESTED"; return result
     bwrap,java=shutil.which("bwrap"),shutil.which("java")
@@ -523,7 +791,9 @@ def kotlin_suite(port,alias,folder,args,generation_timeout,compile_timeout):
     if static["passed_indicators"] < static["total_indicators"]:
         return {"status":"REVIEW_REQUIRED","run":run,"compiled":None,**static}
     compiled=compile_kotlin(files,folder,args,compile_timeout)
-    if compiled.get("compiled") and compiled.get("runtime_passed") is True: status="PASS"
+    if compiled.get("status") in ("DEPENDENCY_UNAVAILABLE", "UNAVAILABLE", "NOT_RUN"):
+        status="STAND_FAILURE"
+    elif compiled.get("compiled") and compiled.get("runtime_passed") is True: status="PASS"
     elif compiled.get("compiled") and compiled.get("runtime_passed") is False: status="RUNTIME_FAILED"
     elif compiled.get("status")=="TIMEOUT": status="COMPILE_TIMEOUT"
     elif compiled.get("compiled") is True: status="COMPILED_REVIEW"
