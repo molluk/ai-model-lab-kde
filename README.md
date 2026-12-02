@@ -13,7 +13,7 @@ AI Model Lab is an experimental desktop application built with **Python and Qt6*
 - **Local monitoring:** GPU load, VRAM, RAM, process status, live logs and benchmark history.
 - **AI clients:** open a running model with **Pi** or **OpenCode**, keeping per-model client preferences. Optional [Pi Office Bridge](docs/PI_OFFICE_BRIDGE.md) displays actual Pi sessions in Agent Office.
 - **Services:** manage compatible Open WebUI, Agent Office and ComfyUI setups, or add custom local services. Open each built-in web UI in a browser tab, regular window, or standalone Chromium-style app window without browser controls.
-- **Benchmarks:** API throughput, simple QA checks, synthetic context-recall tasks and sample Android code-navigation scenarios; results stay on your machine.
+- **Benchmarks v2:** run one, several or all model profiles sequentially; compare generation speed, QA, 4K/16K context recall, Kotlin + DI, tool calling and optional vision. Live percentage/status, GPU/RAM/VRAM telemetry and per-model reports are built in.
 - **Localization:** Russian and English UI; translation catalogs are extendable.
 - **Build identification:** footer shows the application version and exact installed Git commit (full SHA on hover).
 - **KDE system tray:** close the GUI while keeping managed servers running, or explicitly stop all owned services when exiting.

@@ -1,11 +1,71 @@
-# Встроенные испытания AI Model Lab v3
+# AI Model Lab Benchmark v2
 
-- API speed: 256/512 выходных токенов, скорость от полного времени, VRAM, GPU, энергия.
-- QA: 3 небольших задачи с детерминированными числовыми ответами. Это не оценка разработки Android.
-- Context recall: синтетические контрольные факты на 5/50/95% текста, грубая оценка размера без абсолютной гарантии числа токенов.
-- Android P1/P2: новый набор заданий v3 (отдельный SHA256!), Pi read/grep/find/ls, жёсткий бюджет вызовов, журнал Pi, телеметрия, отчёты.
+Benchmark v2 is integrated into the **Tests** tab. It can test one profile, any checked subset, or all configured model profiles.
 
-ВАЖНО: новые P1/P2 не совпадают бит-в-бит со старыми v3 промптами и не являются прямым рейтингом прежних результатов.
-Pi инструменты могут получить доступ к файлам вне проекта, несмотря на ограничения промпта. Перед использованием на закрытых исходниках нужна ОС-песочница.
+## Execution model
 
-Всё ПО лаборатории и результаты живут в каталоге ~/AI/AI-Model-Lab. GGUF и установленные приложения остаются в своих папках — не копируем десятки гигабайт моделей.
+- Profiles run **sequentially**, one server at a time. This avoids VRAM contention and makes model-to-model measurements more comparable.
+- If a matching server is already healthy on the profile's configured port, the benchmark reuses it and leaves it running.
+- If the benchmark starts a server itself, it stops only that exact child process after the profile finishes. Other AI Lab servers and unrelated processes are never stopped.
+- A port occupied by a different model is treated as a conflict; the process is not touched.
+- The progress bar reports overall completion. The status line below it is updated in place every second; it is not appended to the text log.
+- Each profile has a separate report directory and telemetry CSV.
+
+## Test suites
+
+| Suite | What it measures |
+|---|---|
+| Warm-up | API readiness and first response |
+| Speed | Two repeatable generation requests; output tokens, wall time and tokens/s |
+| QA / logic | Deterministic arithmetic, logic and instruction-following checks |
+| Kotlin + DI | Multi-module Kotlin/JVM project generation, required-file and architecture checks, Gradle compilation, optional isolated runtime smoke test |
+| Text context 4K | Retrieval of facts placed at different positions in a synthetic context |
+| Code context 16K | Retrieval of factory, implementation, call-chain and DRM facts from a synthetic Kotlin code context |
+| Logs | Root-cause and action extraction from a deterministic Android playback log |
+| Tool Calling | Two-step local function-call flow using deterministic fake episode/stream functions |
+| Vision | Four-quadrant image recognition; runs only when a valid `mmproj` is configured |
+
+Context fixtures are approximate by character count. The actual `prompt_tokens` reported by the server are recorded for every request. Context acceptance is not proof of perfect attention or recall.
+
+## Default time limits
+
+| Limit | Default |
+|---|---:|
+| Ordinary API request | 60 s |
+| Speed request | 90 s |
+| Kotlin + DI generation | **240 s** |
+| Kotlin + DI Gradle compilation | 120 s |
+| Context request | 120 s |
+| One Tool Calling request | 90 s |
+| Per-profile test budget | **600 s** |
+| Model startup | 180 s |
+
+The per-profile budget covers the test suites after server startup. A suite that cannot start within the remaining budget is marked `SKIPPED_BUDGET`; a request timeout is recorded separately. Limits can be adjusted in the Tests tab.
+
+## Kotlin + DI safety and verification
+
+- The model must return a JSON file map. A Markdown code-fence parser is retained as a fallback.
+- The model's Gradle build files are saved and inspected, but **never executed**.
+- Compilation uses a benchmark-owned, trusted Gradle build script and the extracted Kotlin source files.
+- Gradle is offline by default. If Koin/Kotlin artifacts are not already cached, the report records `DEPENDENCY_UNAVAILABLE`; no network request is made.
+- The checkbox **Allow Gradle to download dependencies** explicitly opts in to Maven/Gradle network access.
+- Running generated Kotlin is a separate opt-in. Runtime checks are attempted only through `bubblewrap` (`bwrap`) with network namespaces disabled. If the sandbox is unavailable, generated code is not executed and the report says so.
+- Runtime smoke checks cover DI construction plus `hello()`, initial `Idle`, `play()` → `Playing`, and `pause()` → `Paused`.
+
+This distinction is intentional: static indicators are not a compilation result, compilation is not a runtime result, and a timeout is not the same as a failed implementation.
+
+## Reports
+
+Reports are stored locally under:
+
+`data/reports/benchmark_v2_<timestamp>_<pid>/`
+
+- `summary.json` — full run metadata and all model results
+- `summary.md` — concise comparison table
+- `overview.csv` — spreadsheet-friendly model comparison
+- `models/<profile>/summary.json` — per-profile result
+- `models/<profile>/telemetry.csv` — GPU, VRAM, power, temperature and RAM samples
+- `models/<profile>/suites/` — individual suite results
+- `models/<profile>/kotlin_di/` — generated answer, parsed files, Gradle log and optional runtime log
+
+The original single-instance tests remain available for quick manual checks. Benchmark v2 does not replace or delete existing reports.

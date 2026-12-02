@@ -16,7 +16,7 @@ try:
         QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
         QComboBox, QLineEdit, QSpinBox, QFileDialog, QMessageBox, QTextEdit, QSplitter,
         QTableWidget, QTableWidgetItem, QHeaderView, QFormLayout, QAbstractItemView,
-        QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog, QWidgetAction
+        QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog, QWidgetAction, QListWidget, QListWidgetItem, QProgressBar
     )
     from PySide6.QtCore import QUrl
 except ImportError:
@@ -28,7 +28,7 @@ except ImportError:
             QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
             QComboBox, QLineEdit, QSpinBox, QFileDialog, QMessageBox, QTextEdit, QSplitter,
             QTableWidget, QTableWidgetItem, QHeaderView, QFormLayout, QAbstractItemView,
-            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog
+            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog, QListWidget, QListWidgetItem, QProgressBar
         )
     except ImportError:
         print('Qt6 Python required. On CachyOS/Arch run: sudo pacman -S pyside6', file=sys.stderr)
@@ -310,6 +310,9 @@ class Window(QMainWindow):
         self.browser_mode_controls = {sid: [] for sid in service_browser.SERVICES}
         self.jobs = []
         self.proc = None
+        self.benchmark_v2_buffer = ""
+        self.benchmark_v2_cancel_requested = False
+        self.benchmark_v2_active = False
         self.model_action_busy = False
         self.editor_loading = False
         self.editor_dirty = False
@@ -1841,10 +1844,91 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(580)
+        content.setMinimumHeight(1120)
         l = QVBoxLayout(content)
         w.setWidget(content)
-        options = QGroupBox(T('Встроенные бенчмарки (файлы и отчёты внутри AI Model Lab)'))
+
+        # Benchmark v2: sequential, multi-profile test run with structured progress.
+        v2 = QGroupBox(T('Benchmark v2 — последовательное сравнение одной, нескольких или всех моделей'))
+        v2_layout = QVBoxLayout(v2)
+        intro = QLabel(T('Отметь одну или несколько моделей. Бенчмарк сам запустит остановленные профили, проверит их по очереди и остановит только серверы, которые запустил сам. Уже работающие модели останутся запущенными.'))
+        intro.setWordWrap(True)
+        v2_layout.addWidget(intro)
+        self.bench_v2_models = QListWidget()
+        self.bench_v2_models.setMinimumHeight(120)
+        self.bench_v2_models.setMaximumHeight(190)
+        self.bench_v2_models.setToolTip(T('Можно отметить одну модель, несколько или выбрать все.'))
+        v2_layout.addWidget(self.bench_v2_models)
+
+        select_row = QHBoxLayout()
+        select_row.addWidget(btn(T('Выбрать все модели'), self.select_all_benchmark_v2, slim=True))
+        select_row.addWidget(btn(T('Снять все отметки'), self.clear_benchmark_v2_selection, slim=True))
+        select_row.addStretch()
+        v2_layout.addLayout(select_row)
+
+        timeout_grid = QGridLayout()
+        timeout_grid.addWidget(QLabel(T('Общий бюджет на профиль, с')), 0, 0)
+        self.bench_v2_profile_budget = QSpinBox()
+        self.bench_v2_profile_budget.setRange(180, 3600)
+        self.bench_v2_profile_budget.setValue(int(self.settings_data.get('benchmark_v2_profile_budget', 600)))
+        timeout_grid.addWidget(self.bench_v2_profile_budget, 0, 1)
+        timeout_grid.addWidget(QLabel(T('Обычный запрос, с')), 0, 2)
+        self.bench_v2_request_timeout = QSpinBox()
+        self.bench_v2_request_timeout.setRange(10, 600)
+        self.bench_v2_request_timeout.setValue(int(self.settings_data.get('benchmark_v2_request_timeout', 60)))
+        timeout_grid.addWidget(self.bench_v2_request_timeout, 0, 3)
+        timeout_grid.addWidget(QLabel(T('Kotlin + DI, генерация, с')), 1, 0)
+        self.bench_v2_di_timeout = QSpinBox()
+        self.bench_v2_di_timeout.setRange(30, 1200)
+        self.bench_v2_di_timeout.setValue(int(self.settings_data.get('benchmark_v2_di_timeout', 240)))
+        timeout_grid.addWidget(self.bench_v2_di_timeout, 1, 1)
+        timeout_grid.addWidget(QLabel(T('Контекстный запрос, с')), 1, 2)
+        self.bench_v2_context_timeout = QSpinBox()
+        self.bench_v2_context_timeout.setRange(10, 600)
+        self.bench_v2_context_timeout.setValue(int(self.settings_data.get('benchmark_v2_context_timeout', 120)))
+        timeout_grid.addWidget(self.bench_v2_context_timeout, 1, 3)
+        timeout_grid.addWidget(QLabel(T('Tool Calling, один вызов, с')), 2, 0)
+        self.bench_v2_tool_timeout = QSpinBox()
+        self.bench_v2_tool_timeout.setRange(10, 600)
+        self.bench_v2_tool_timeout.setValue(int(self.settings_data.get('benchmark_v2_tool_timeout', 90)))
+        timeout_grid.addWidget(self.bench_v2_tool_timeout, 2, 1)
+        v2_layout.addLayout(timeout_grid)
+
+        self.bench_v2_allow_network = QCheckBox(T('Разрешить Gradle загружать зависимости из сети'))
+        self.bench_v2_allow_network.setChecked(bool(self.settings_data.get('benchmark_v2_allow_network', False)))
+        v2_layout.addWidget(self.bench_v2_allow_network)
+        self.bench_v2_run_code = QCheckBox(T('Разрешить Runtime-запуск сгенерированного Kotlin-кода в bubblewrap'))
+        self.bench_v2_run_code.setChecked(bool(self.settings_data.get('benchmark_v2_run_code', False)))
+        v2_layout.addWidget(self.bench_v2_run_code)
+
+        v2_buttons = QHBoxLayout()
+        self.bench_v2_run_btn = btn(T('▶ Запустить Benchmark v2'), self.launch_benchmark_v2, True)
+        self.bench_v2_cancel_btn = btn(T('⏹ Остановить Benchmark v2'), self.cancel_benchmark_v2, False, True)
+        self.bench_v2_cancel_btn.setEnabled(False)
+        v2_buttons.addWidget(self.bench_v2_run_btn)
+        v2_buttons.addWidget(self.bench_v2_cancel_btn)
+        v2_buttons.addWidget(btn(T('📁 Папка отчётов'), lambda: self.open_url(core.REPORTS.as_uri())))
+        v2_layout.addLayout(v2_buttons)
+
+        self.bench_v2_progress = QProgressBar()
+        self.bench_v2_progress.setRange(0, 100)
+        self.bench_v2_progress.setValue(0)
+        self.bench_v2_progress.setFormat('%p%')
+        v2_layout.addWidget(self.bench_v2_progress)
+        self.bench_v2_status = QLabel(T('Ожидание'))
+        self.bench_v2_status.setWordWrap(True)
+        self.bench_v2_status.setObjectName('Subheader')
+        v2_layout.addWidget(self.bench_v2_status)
+        self.bench_v2_output = QPlainTextEdit()
+        self.bench_v2_output.setReadOnly(True)
+        self.bench_v2_output.setMaximumBlockCount(3000)
+        self.bench_v2_output.setMaximumHeight(190)
+        self.bench_v2_output.setPlaceholderText(T('Здесь появятся результаты этапов. Текущий процесс и процент обновляются отдельно, без новых строк в журнале.'))
+        v2_layout.addWidget(self.bench_v2_output)
+        l.addWidget(v2)
+
+        # Preserve the original single-instance tests for focused/manual checks.
+        options = QGroupBox(T('Классические одиночные тесты (для уже запущенной модели)'))
         form = QGridLayout(options)
         form.addWidget(QLabel(T('Испытание')), 0, 0)
         self.test_kind = QComboBox()
@@ -1889,7 +1973,204 @@ class Window(QMainWindow):
         self.test_output.setReadOnly(True)
         self.test_output.setPlaceholderText(T('Здесь будет вывод теста, результаты записываются в папку data/reports/'))
         l.addWidget(self.test_output, 1)
+        self.refresh_benchmark_v2_profiles()
         return w
+
+    def refresh_benchmark_v2_profiles(self):
+        if not hasattr(self, 'bench_v2_models'):
+            return
+        previous = {}
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            previous[item.data(Qt.ItemDataRole.UserRole)] = item.checkState()
+        profiles = (core.config() or {}).get('models', [])
+        signature = tuple((p.get('id'), p.get('name'), p.get('context'), p.get('port'),
+                           p.get('gpu'), p.get('backend')) for p in profiles if isinstance(p, dict) and p.get('id'))
+        if signature == getattr(self, '_benchmark_v2_profile_signature', None):
+            return
+        self._benchmark_v2_profile_signature = signature
+        self.bench_v2_models.clear()
+        for profile in profiles:
+            if not isinstance(profile, dict) or not profile.get('id'):
+                continue
+            alias = str(profile['id'])
+            context = int(profile.get('context', 0) or 0)
+            label = (f"{profile.get('name') or alias} · {alias} · "
+                     f"{context // 1024}K · GPU {profile.get('gpu') or 'авто'} · :{profile.get('port', 8080)}")
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, alias)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(previous.get(alias, Qt.CheckState.Unchecked))
+            self.bench_v2_models.addItem(item)
+        if not self.bench_v2_models.count():
+            empty = QListWidgetItem(T('Профили моделей не найдены'))
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.bench_v2_models.addItem(empty)
+
+    def select_all_benchmark_v2(self):
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                item.setCheckState(Qt.CheckState.Checked)
+
+    def clear_benchmark_v2_selection(self):
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                item.setCheckState(Qt.CheckState.Unchecked)
+
+    def launch_benchmark_v2(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        selected = []
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            alias = item.data(Qt.ItemDataRole.UserRole)
+            if alias and item.checkState() == Qt.CheckState.Checked:
+                selected.append(str(alias))
+        if not selected:
+            QMessageBox.warning(self, T('Benchmark v2'), T('Отметь хотя бы одну модель для испытания.'))
+            return
+        script = core.ROOT / 'benchmark_v2.py'
+        if not script.is_file():
+            QMessageBox.warning(self, T('Benchmark v2'), T('Не найден benchmark_v2.py. Обнови программу из ветки feature/benchmark-v2.'))
+            return
+        allow_network = self.bench_v2_allow_network.isChecked()
+        run_generated_code = self.bench_v2_run_code.isChecked()
+        details = [
+            T(f'Будет проверено моделей: {len(selected)}. Испытания выполняются последовательно.'),
+            T('Уже работающие серверы останутся запущенными; будут остановлены только серверы, запущенные самим Benchmark v2.'),
+        ]
+        if allow_network:
+            details.append(T('Gradle сможет загружать плагины и зависимости из сети.'))
+        else:
+            details.append(T('Gradle будет работать offline; если зависимости не закэшированы, компиляция получит статус DEPENDENCY_UNAVAILABLE.'))
+        if run_generated_code:
+            details.append(T('Сгенерированный Kotlin будет запущен только через bubblewrap без сети.'))
+        if QMessageBox.question(self, T('Запуск Benchmark v2'), '\n\n'.join(details)) != QMessageBox.StandardButton.Yes:
+            return
+
+        settings = core.settings() or {}
+        settings.update({
+            'benchmark_v2_profile_budget': self.bench_v2_profile_budget.value(),
+            'benchmark_v2_request_timeout': self.bench_v2_request_timeout.value(),
+            'benchmark_v2_di_timeout': self.bench_v2_di_timeout.value(),
+            'benchmark_v2_context_timeout': self.bench_v2_context_timeout.value(),
+            'benchmark_v2_tool_timeout': self.bench_v2_tool_timeout.value(),
+            'benchmark_v2_allow_network': allow_network,
+            'benchmark_v2_run_code': run_generated_code,
+        })
+        core.atomic_json(core.SETTINGS, settings)
+        self.settings_data = settings
+
+        args = []
+        for alias in selected:
+            args.extend(['--profile', alias])
+        args += [
+            '--profile-budget', str(self.bench_v2_profile_budget.value()),
+            '--startup-timeout', '180',
+            '--request-timeout', str(self.bench_v2_request_timeout.value()),
+            '--speed-timeout', str(max(90, self.bench_v2_request_timeout.value())),
+            '--context-timeout', str(self.bench_v2_context_timeout.value()),
+            '--di-timeout', str(self.bench_v2_di_timeout.value()),
+            '--compile-timeout', '120',
+            '--tool-timeout', str(self.bench_v2_tool_timeout.value()),
+            '--speed-tokens', '128',
+            '--speed-repeats', '2',
+            '--di-tokens', '2400',
+            '--sample-interval', '1',
+        ]
+        if allow_network:
+            args.append('--allow-network-deps')
+        if run_generated_code:
+            args.append('--run-generated-code')
+
+        self.benchmark_v2_buffer = ''
+        self.benchmark_v2_cancel_requested = False
+        self.bench_v2_progress.setValue(0)
+        self.bench_v2_status.setText(T('Подготовка Benchmark v2…'))
+        self.bench_v2_output.clear()
+        self.bench_v2_output.appendPlainText(T(f'Выбрано моделей: {len(selected)}'))
+        self.proc = QProcess(self)
+        self.proc.setWorkingDirectory(str(core.ROOT))
+        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self.benchmark_v2_pipe)
+        self.proc.finished.connect(self.benchmark_v2_finished)
+        self.proc.start(sys.executable, [str(script), *args])
+        if not self.proc.waitForStarted(2500):
+            self.bench_v2_output.appendPlainText(T('Не удалось запустить Benchmark v2 runner.'))
+            self.bench_v2_status.setText(T('Ошибка запуска'))
+            self.proc = None
+            return
+        self.benchmark_v2_active = True
+        self.bench_v2_run_btn.setEnabled(False)
+        self.bench_v2_cancel_btn.setEnabled(True)
+        self.run_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(False)
+        self.tabs.setCurrentIndex(2)
+
+    def benchmark_v2_pipe(self):
+        if not self.proc:
+            return
+        raw = bytes(self.proc.readAllStandardOutput()).decode('utf-8', 'replace')
+        self.benchmark_v2_buffer += raw
+        while '\n' in self.benchmark_v2_buffer:
+            line, self.benchmark_v2_buffer = self.benchmark_v2_buffer.split('\n', 1)
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                self.bench_v2_output.appendPlainText(line)
+                continue
+            kind = event.get('event')
+            if kind == 'progress':
+                self.bench_v2_progress.setValue(max(0, min(100, int(event.get('percent', 0)))))
+                self.bench_v2_status.setText(str(event.get('message') or T('Выполняется Benchmark v2…')))
+            elif kind == 'log':
+                prefix = '⚠ ' if event.get('level') == 'warning' else ('✖ ' if event.get('level') == 'error' else '· ')
+                self.bench_v2_output.appendPlainText(prefix + str(event.get('message') or ''))
+            elif kind == 'model_result':
+                self.bench_v2_output.appendPlainText(
+                    f"✓ {event.get('name') or event.get('alias')} — {event.get('status')}")
+            elif kind == 'summary':
+                self.bench_v2_output.appendPlainText(
+                    T('Отчёт: ') + str(event.get('report_dir') or '—') +
+                    f" · {event.get('processed')}/{event.get('selected')}")
+
+    def benchmark_v2_finished(self, exit_code, exit_status):
+        self.benchmark_v2_pipe()
+        if self.benchmark_v2_buffer.strip():
+            self.bench_v2_output.appendPlainText(self.benchmark_v2_buffer.strip())
+        self.benchmark_v2_buffer = ''
+        self.benchmark_v2_active = False
+        self.bench_v2_run_btn.setEnabled(True)
+        self.bench_v2_cancel_btn.setEnabled(False)
+        self.run_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        if self.benchmark_v2_cancel_requested or exit_code == 130:
+            self.bench_v2_status.setText(T('Benchmark v2 остановлен'))
+        elif exit_code == 0:
+            self.bench_v2_progress.setValue(100)
+            self.bench_v2_status.setText(T('Benchmark v2 завершён'))
+        else:
+            self.bench_v2_status.setText(T(f'Benchmark v2 завершился с кодом {exit_code}'))
+        self.bench_v2_output.appendPlainText(T(f'Процесс завершился: exit={exit_code}'))
+        self.refresh_reports()
+
+    def cancel_benchmark_v2(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            if QMessageBox.question(self, T('Остановить Benchmark v2?'),
+                                    T('Текущая модель будет остановлена только если её сервер запущен самим бенчмарком. Уже работавшие до теста серверы останутся запущенными.')) == QMessageBox.StandardButton.Yes:
+                self.benchmark_v2_cancel_requested = True
+                self.bench_v2_status.setText(T('Отмена… завершаем текущий этап и очищаем процесс'))
+                self.proc.terminate()
+                QTimer.singleShot(10000, self.force_cancel_benchmark_v2)
+
+    def force_cancel_benchmark_v2(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            self.proc.kill()
 
     def browse_project(self):
         chosen = QFileDialog.getExistingDirectory(self, T('Выбрать Android-проект'), self.project.text() or str(Path.home()))
@@ -3012,6 +3293,7 @@ class Window(QMainWindow):
         self.update_instances_table()
         self.refresh_model_action_button()
         self.refresh_test_instances()
+        self.refresh_benchmark_v2_profiles()
 
     def closeEvent(self,event):
         if self.shutdown_job and self.shutdown_job.isRunning():
