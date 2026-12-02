@@ -554,6 +554,8 @@
     "MTP по Speed timings: ": "MTP from Speed timings: ",
     "Изменения конфигурации": "Configuration changes",
     "Конфигурация не изменилась по сохранённым полям.": "No changes in the saved configuration fields.",
-    "Снимки конфигурации недоступны для одной или обеих записей.": "Configuration snapshots are unavailable for one or both records."
+    "Снимки конфигурации недоступны для одной или обеих записей.": "Configuration snapshots are unavailable for one or both records.",
+    "Показать отчёт": "Show report",
+    "Для сравнения отдельных профилей Benchmark v2 выбери две записи во вкладке «Паспорта моделей».": "To compare individual Benchmark v2 profiles, select two records on the Model Passports tab."
   }
 }

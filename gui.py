@@ -2435,6 +2435,7 @@ class Window(QMainWindow):
         self.reports.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         l.addWidget(self.reports, 1)
         row2 = QHBoxLayout()
+        row2.addWidget(btn(T('Показать отчёт'), self.show_readable_report))
         row2.addWidget(btn(T('Показать summary.json'), self.show_report))
         row2.addWidget(btn(T('Открыть папку отчёта'), self.open_report_dir))
         row2.addStretch()
@@ -2472,11 +2473,39 @@ class Window(QMainWindow):
             info = core.load_json(path, {}) or {}
             result = info.get('result') or {}
             hw = info.get('hardware') or {}
-            values = [path.parent.name, info.get('model'), info.get('kind'), result.get('status'), info.get('elapsed_s'), (hw.get('vram_mib') or {}).get('max')]
+            if info.get('benchmark') == 'AI Model Lab Benchmark v2':
+                models = info.get('models') or []
+                peaks = [model_dashboard.extract_metrics({'summary': m}).get('vram_peak_mib')
+                         for m in models if isinstance(m, dict)]
+                peaks = [p for p in peaks if p is not None]
+                values = [path.parent.name, f"{info.get('processed_profiles', len(models))}/{info.get('selected_profiles', len(models))}",
+                          'Benchmark v2', model_dashboard.status_ru(info.get('status')),
+                          model_dashboard._elapsed(info.get('started_at'), info.get('finished_at')),
+                          max(peaks) if peaks else None]
+            else:
+                values = [path.parent.name, info.get('model'), info.get('kind'), result.get('status'), info.get('elapsed_s'), (hw.get('vram_mib') or {}).get('max')]
             for j, value in enumerate(values):
                 self.reports.setItem(i, j, cell(value))
             self.reports.item(i, 0).setData(Qt.ItemDataRole.UserRole, str(path))
         self.refresh_lab_dashboard()
+
+    def show_readable_report(self):
+        files = self.selected_reports()
+        if not files:
+            return
+        path = files[0]
+        markdown = path.with_suffix('.md')
+        try:
+            if markdown.is_file():
+                self.report_text.setMarkdown(markdown.read_text(encoding='utf-8'))
+            else:
+                info = core.load_json(path, {}) or {}
+                if info.get('benchmark') == 'AI Model Lab Benchmark v2':
+                    self.report_text.setMarkdown(model_dashboard.render_run_report(info))
+                else:
+                    self.report_text.setPlainText(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            self.report_text.setPlainText(str(exc))
 
     def show_report(self):
         files = self.selected_reports()
@@ -2495,6 +2524,9 @@ class Window(QMainWindow):
             QMessageBox.information(self, T('Сравнение'), T('Выбери ровно два отчёта (Ctrl + щелчок).'))
             return
         a, b = (core.load_json(p, {}) for p in files)
+        if any(x.get('benchmark') == 'AI Model Lab Benchmark v2' for x in (a,b)):
+            self.report_text.setPlainText(T('Для сравнения отдельных профилей Benchmark v2 выбери две записи во вкладке «Паспорта моделей».'))
+            return
         ra = a.get('result', {})
         rb = b.get('result', {})
         equal = ra.get('prompt_sha256') and ra.get('prompt_sha256') == rb.get('prompt_sha256')

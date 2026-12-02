@@ -275,17 +275,14 @@ def extract_metrics(record):
         if not request_mtp:
             request_mtp = speed.get("mtp") if isinstance(speed.get("mtp"), dict) else {}
         server_mtp = mtp.get("server_metrics_delta") if isinstance(mtp.get("server_metrics_delta"), dict) else {}
-        draft = _number(request_mtp.get("draft_tokens"))
-        accepted = _number(request_mtp.get("accepted_tokens"))
-        if draft is None:
-            draft = _number(server_mtp.get("draft_tokens"))
-        if accepted is None:
-            accepted = _number(server_mtp.get("accepted_tokens"))
-        acceptance = _number(request_mtp.get("acceptance_rate"))
-        if acceptance is None:
-            acceptance = _number(server_mtp.get("acceptance_rate"))
-        if acceptance is None and draft and accepted is not None:
-            acceptance = accepted / draft
+        # Never combine counters from different request populations.
+        source = request_mtp if (_number(request_mtp.get("draft_tokens")) is not None
+                                and _number(request_mtp.get("accepted_tokens")) is not None) else server_mtp
+        if not any(_number(source.get(k)) is not None for k in ("draft_tokens", "accepted_tokens")):
+            source = request_mtp
+        draft = _number(source.get("draft_tokens"))
+        accepted = _number(source.get("accepted_tokens"))
+        acceptance = accepted / draft if draft and accepted is not None and 0 <= accepted <= draft else None
         verified_context = []
         for suite_name in ("text_4096", "code_16384"):
             suite = suites.get(suite_name) or {}
@@ -293,10 +290,7 @@ def extract_metrics(record):
                 continue
             capacity = suite.get("capacity") or {}
             actual = _number(capacity.get("actual_input_tokens"))
-            fixture = suite.get("fixture") or {}
-            if actual is None:
-                actual = _number(fixture.get("target_tokens"))
-            if actual is not None:
+            if actual is not None and actual > 0:
                 verified_context.append(actual)
         context_verified = max(verified_context) if verified_context else None
     else:
@@ -331,3 +325,233 @@ def extract_metrics(record):
         "mtp_acceptance_rate": acceptance,
         "mtp_available": (draft is not None or accepted is not None),
     }
+
+
+# Russian human-readable reports; original JSON remains authoritative.
+STAGE_TITLES = {
+    "startup": "Загрузка / проверка сервера", "warmup": "Прогрев",
+    "speed": "Скорость генерации", "qa_logic_instructions": "Логика и инструкции",
+    "kotlin_di": "Kotlin + DI", "text_4096": "Текстовый контекст 4K",
+    "code_16384": "Анализ кода 16K", "logs": "Диагностика логов",
+    "tool_calling": "Вызов инструментов", "vision": "Распознавание изображения",
+    "shutdown": "Остановка собственного сервера",
+}
+STATUS_TITLES = {
+    "PASS": "Пройден", "FAIL": "Не пройден", "OK": "Ответ получен",
+    "EMPTY": "Пустой ответ", "completed": "Завершён",
+    "completed_with_errors": "Завершён с ошибками", "partial": "Частично выполнен",
+    "error": "Ошибка", "ERROR": "Ошибка", "TIMEOUT": "Тайм-аут",
+    "COMPILE_TIMEOUT": "Тайм-аут компиляции", "COMPILE_FAILED": "Ошибка компиляции",
+    "RUNTIME_FAILED": "Ошибка выполнения", "COMPILED_REVIEW": "Компиляция подтверждена; runtime не подтверждён",
+    "COMPILED": "Скомпилировано", "REVIEW_REQUIRED": "Требуется проверка",
+    "PARSER_REVIEW_REQUIRED": "Не удалось разобрать файлы",
+    "STAND_FAILURE": "Проблема стенда", "DEPENDENCY_UNAVAILABLE": "Нет зависимостей",
+    "UNAVAILABLE": "Недоступно", "NOT_RUN": "Не запускалось", "NOT_REQUESTED": "Не запрошено",
+    "NA": "Неприменимо", "NA_CONTEXT_LIMIT": "Недостаточный настроенный контекст",
+    "SKIPPED_BUDGET": "Пропущен: исчерпан бюджет", "SKIPPED": "Пропущен",
+    "CANCELLED": "Отменён", "cancelled": "Отменён", "running": "Выполняется",
+}
+
+
+def status_ru(value):
+    return STATUS_TITLES.get(str(value), str(value) if value is not None else "Нет данных")
+
+
+def _md(value):
+    if value is None:
+        return "—"
+    return str(value).replace("\r", " ").replace("\n", " ").replace("|", r"\|").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _fmt(value, digits=2):
+    value = _number(value)
+    if value is None:
+        return "—"
+    return f"{value:.{digits}f}"
+
+
+def _runs(suite):
+    if not isinstance(suite, dict):
+        return []
+    for key in ("runs", "steps"):
+        if isinstance(suite.get(key), list):
+            return [run for run in suite[key] if isinstance(run, dict)]
+    if isinstance(suite.get("run"), dict):
+        return [suite["run"]]
+    return [suite] if "input_tokens" in suite or "output_tokens" in suite else []
+
+
+def _sum_known(values):
+    values = list(values)
+    if not values or any(_number(v) is None for v in values):
+        return None
+    return sum(_number(v) for v in values)
+
+
+def model_report_values(model):
+    """One normalized record, with measured context and separate token totals."""
+    metrics = extract_metrics({"summary": model})
+    suites = model.get("suites") or {}
+    runs = [run for suite in suites.values() for run in _runs(suite)]
+    metrics.update(
+        input_tokens=_sum_known(run.get("input_tokens") for run in runs),
+        output_tokens=_sum_known(run.get("output_tokens") for run in runs),
+        elapsed_s=_number(model.get("elapsed_s")),
+        wall_tps=_number((suites.get("speed") or {}).get("wall_tps")),
+    )
+    return metrics
+
+
+def render_model_report(model):
+    """Produce a Russian Markdown explanation without inventing missing metrics."""
+    metrics = model_report_values(model)
+    profile = model.get("profile") or {}
+    backend = model.get("backend") or {}
+    suites = model.get("suites") or {}
+    durations = model.get("stage_durations_s") or {}
+    hardware = model.get("hardware") or {}
+    lines = [
+        "# Паспорт испытания: " + _md(model.get("name") or model.get("alias")),
+        "",
+        "- ID: " + _md(model.get("alias")),
+        "- Статус запуска: " + status_ru(model.get("status")),
+        "- Начало: " + _md(model.get("started_at")),
+        "- Завершение: " + _md(model.get("finished_at")),
+        "- Длительность, с: " + _fmt(metrics["elapsed_s"]),
+        "- Backend (профиль): " + _md(backend.get("name") or profile.get("backend")),
+        "- Версия бинарника профиля: " + _md(backend.get("version")),
+        "- Бинарник профиля: " + _md(backend.get("server_bin")),
+        "- GGUF: " + _md(profile.get("path") or profile.get("match")),
+        "- GPU: " + _md(profile.get("gpu")),
+    ]
+    if model.get("started_by_benchmark") is False:
+        lines.append("- Использован существующий сервер. Совпадение alias не доказывает совпадение всех фактических параметров с текущим профилем.")
+    if model.get("error"):
+        lines.append("- Ошибка: " + _md(model["error"]))
+    lines.extend(["", "## Производительность и ресурсы", "", "| Показатель | Значение |", "|---|---:|"])
+    speed = suites.get("speed") or {}
+    for label, value, digits in (
+        ("Генерация, токенов/с (сервер либо клиентская оценка)", metrics["generation_tps"], 2),
+        ("Обработка промпта, токенов/с", metrics["prompt_tps"], 2),
+        ("Сквозная скорость Speed, токенов/с", metrics["wall_tps"], 2),
+        ("Входные токены в сохранённых ответах", metrics["input_tokens"], 0),
+        ("Выходные токены в сохранённых ответах", metrics["output_tokens"], 0),
+        ("Настроенный контекст, токенов", metrics["configured_context"], 0),
+        ("Контекст успешно пройденного теста, фактические токены", metrics["verified_context_tokens"], 0),
+        ("Пиковая VRAM, MiB", metrics["vram_peak_mib"], 1),
+        ("Пиковая RAM, GiB", metrics["ram_peak_gib"], 2),
+        ("Средняя мощность GPU, Вт", metrics["power_avg_w"], 1),
+        ("Пиковая мощность GPU, Вт", metrics["power_peak_w"], 1),
+        ("Максимальная температура, °C", metrics["temperature_peak_c"], 1),
+        ("Средняя загрузка GPU, %", _stat(hardware, "gpu_percent", "avg"), 1),
+        ("Число аппаратных замеров", hardware.get("samples"), 0),
+    ):
+        lines.append(f"| {label} | {_fmt(value, digits)} |")
+    lines.extend(["", "— означает отсутствие измерения. Токены учитываются только по сохранённым ответам; расход неуспешных запросов может быть неизвестен. Телеметрия отражает весь выбранный GPU / систему, не только процесс модели.",
+                  "", "## Результаты этапов", "",
+                  "| Этап | Результат | Проверки | Секунды | Входные токены | Выходные токены |",
+                  "|---|---|---:|---:|---:|---:|"])
+    for stage, title in STAGE_TITLES.items():
+        suite = suites.get(stage) or {}
+        runs = _runs(suite)
+        passed = suite.get("passed", suite.get("passed_indicators"))
+        total = suite.get("total", suite.get("total_indicators"))
+        checks = f"{passed}/{total}" if passed is not None and total is not None else "—"
+        state = suite.get("status")
+        if stage == "startup" and model.get("started_by_benchmark") is not None:
+            state = "OK"
+        if stage == "shutdown":
+            state = model.get("shutdown_status")
+        lines.append(f"| {title} | {_md(status_ru(state))} | {checks} | {_fmt(durations.get(stage))} | "
+                     f"{_fmt(_sum_known(r.get('input_tokens') for r in runs), 0)} | "
+                     f"{_fmt(_sum_known(r.get('output_tokens') for r in runs), 0)} |")
+    lines.extend(["", "## Проверка качества и ограничения"])
+    for stage, suite in suites.items():
+        if not isinstance(suite, dict):
+            continue
+        checks = suite.get("checks")
+        failed = []
+        if isinstance(checks, dict):
+            failed = [str(k) for k, v in checks.items() if v is False]
+        elif isinstance(checks, list):
+            failed = [str(c.get("id")) for c in checks if isinstance(c, dict) and c.get("status") == "FAIL"]
+        details = []
+        if failed:
+            details.append("Не пройдены: " + ", ".join(failed))
+        if suite.get("missing_files"):
+            details.append("Нет файлов: " + ", ".join(suite["missing_files"]))
+        if suite.get("strict_json_schema") is False:
+            details.append("Нарушена требуемая JSON-схема")
+        for key in ("reason", "error"):
+            if suite.get(key):
+                details.append(str(suite[key]))
+        if stage == "kotlin_di":
+            for key, label in (("compiled", "Компиляция"), ("runtime_passed", "Runtime")):
+                state = suite.get(key)
+                details.append(label + ": " + ("да" if state is True else "нет" if state is False else "не подтверждено"))
+            if suite.get("compile_status"):
+                details.append("Статус компиляции: " + status_ru(suite["compile_status"]))
+        if details:
+            lines.append("- " + STAGE_TITLES.get(stage, stage) + ": " + _md("; ".join(details)))
+    lines.extend(["", "## MTP / speculative decoding", ""])
+    mtp = model.get("mtp") or {}
+    lines.append("- Признаки настройки MTP: " + _md(", ".join(mtp.get("configuration_sources") or []) or "не обнаружены"))
+    for key, label in (("request_timings", "Запросы Speed"), ("server_metrics_delta", "Счётчики сервера за весь интервал")):
+        sample = mtp.get(key) or {}
+        draft = _number(sample.get("draft_tokens"))
+        accepted = _number(sample.get("accepted_tokens"))
+        rate = accepted / draft * 100 if draft and accepted is not None and 0 <= accepted <= draft else None
+        lines.append(f"- {label}: предложено {_fmt(draft, 0)}, принято {_fmt(accepted, 0)}, доля принятых {_fmt(rate, 1)} %.")
+    lines.append("Дельта серверных счётчиков может включать параллельные запросы других клиентов. Отсутствие метрик не доказывает отключение MTP.")
+    lines.extend(["", "## Конфигурация профиля", "", "| Параметр | Значение |", "|---|---|"])
+    for key, value in profile.items():
+        lines.append(f"| {_md(key)} | {_md(value)} |")
+    lines.extend(["", "## Файлы для проверки", "",
+                  "- summary.json — исходные структурированные результаты.",
+                  "- telemetry.csv — аппаратная телеметрия.",
+                  "- suites/ — ответы и проверки этапов, если сохранены.",
+                  "- kotlin_di/ — сгенерированный код и журналы, если этап выполнялся.",
+                  "", "Успешное завершение запуска не означает, что все тесты пройдены. Сравнивайте модели при одинаковых условиях."])
+    return "\n".join(lines) + "\n"
+
+
+OVERVIEW_FIELDS = (
+    "alias", "name", "status", "startup_s", "kotlin_di", "code_16384", "vram_peak_mib",
+    "generation_tps", "prompt_tps", "wall_tps", "ram_peak_gib", "power_avg_w",
+    "power_peak_w", "temperature_peak_c", "configured_context", "verified_context_tokens",
+    "input_tokens", "output_tokens", "elapsed_s", "qa_logic_instructions", "text_4096",
+    "logs", "tool_calling", "vision", "mtp_draft_tokens", "mtp_accepted_tokens", "mtp_acceptance_rate",
+)
+
+
+def overview_rows(models):
+    for model in models:
+        suites = model.get("suites") or {}
+        row = model_report_values(model)
+        row.update({k: model.get(k) for k in ("alias", "name", "status", "startup_s")})
+        row.update({k: (suites.get(k) or {}).get("status") for k in STAGE_TITLES
+                    if k in OVERVIEW_FIELDS})
+        yield {k: row.get(k) for k in OVERVIEW_FIELDS}
+
+
+def render_run_report(summary):
+    lines = ["# AI Model Lab — сводка Benchmark v2", "",
+             "- Статус запуска: " + status_ru(summary.get("status")),
+             f"- Обработано профилей: {summary.get('processed_profiles', '—')}/{summary.get('selected_profiles', '—')}",
+             "- Начало: " + _md(summary.get("started_at")),
+             "- Завершение: " + _md(summary.get("finished_at")),
+             "", "## Сравнение профилей", "",
+             "| Модель | Статус запуска | Генерация, ток/с | Промпт, ток/с | VRAM, MiB | RAM, GiB | Kotlin + DI | Код 16K | MTP, % |",
+             "|---|---|---:|---:|---:|---:|---|---|---:|"]
+    models = summary.get("models") or []
+    for row in overview_rows(models):
+        rate = row.get("mtp_acceptance_rate")
+        lines.append(f"| {_md(row['name'])} | {_md(status_ru(row['status']))} | {_fmt(row['generation_tps'])} | "
+                     f"{_fmt(row['prompt_tps'])} | {_fmt(row['vram_peak_mib'], 1)} | {_fmt(row['ram_peak_gib'])} | "
+                     f"{_md(status_ru(row['kotlin_di']))} | {_md(status_ru(row['code_16384']))} | "
+                     f"{_fmt(rate * 100 if rate is not None else None, 1)} |")
+    lines.extend(["", "— означает отсутствие данных. Скорость не является оценкой качества. Статус запуска и результаты испытаний оцениваются отдельно.",
+                  "", "## Подробные результаты"])
+    for model in models:
+        lines.extend(["", render_model_report(model).replace("# Паспорт испытания:", "### Паспорт испытания:", 1).rstrip()])
+    return "\n".join(lines) + "\n"

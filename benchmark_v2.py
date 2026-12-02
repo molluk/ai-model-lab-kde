@@ -891,7 +891,7 @@ def kotlin_suite(port,alias,folder,args,generation_timeout,compile_timeout):
     elif compiled.get("compiled") is True: status="COMPILED_REVIEW"
     elif compiled.get("compiled") is None: status="REVIEW_REQUIRED"
     else: status="COMPILE_FAILED"
-    return {"status":status,"run":run,**static,**compiled,
+    return {"run":run,**static,**compiled,"compile_status":compiled.get("status"),"status":status,
             "note":"Модельные Gradle-файлы анализируются, но не исполняются. Компиляция использует доверенный временный build script."}
 
 def speed_suite(port,alias,args,remaining):
@@ -1029,15 +1029,18 @@ def run_model(profile,index,total,root,progress,args):
             "request_timings":speed_mtp,
             "server_metrics_delta":model_dashboard.speculative_delta(metrics_before,metrics_after),
         }
-        progress.run(alias,"shutdown","Остановка сервера (если запущен бенчмарком)",30,
-                     lambda:stop_owned(server["process"]) if server and server["owned"] else "reused_server_left_running")
+        result["shutdown_status"]=progress.run(alias,"shutdown","Остановка сервера (если запущен бенчмарком)",30,
+                     lambda:stop_owned(server["process"]) if server and server["owned"] else
+                     ("reused_server_left_running" if server else "NOT_RUN"))
         if not samples: tick()
         write_telemetry(folder/"telemetry.csv",samples)
         result["hardware"]=hardware_summary(samples); result["telemetry_samples"]=len(samples)
         result["stage_durations_s"]=dict(progress.stage_durations.get(alias,{ }))
         result["finished_at"]=dt.datetime.now().astimezone().isoformat()
-        if result["status"]=="running": result["status"]="completed"
+        result["elapsed_s"]=round(time.monotonic()-telemetry_start,3)
+        if result["status"]=="running": result["status"]="cancelled" if STOP.is_set() else "completed"
         core.atomic_json(folder/"summary.json",result)
+        (folder/"summary.md").write_text(model_dashboard.render_model_report(result),encoding="utf-8")
         emit("model_result",alias=alias,name=name,status=result["status"],report_dir=str(folder),
              suites={k:v.get("status") for k,v in result["suites"].items()})
     progress.model_finished(alias)
@@ -1091,19 +1094,11 @@ def main(argv=None):
              "selected_profiles":len(profiles),"processed_profiles":len(results),
              "arguments":vars(args),"models":results}
     core.atomic_json(root/"summary.json",summary)
-    with (root/"overview.csv").open("w",newline="",encoding="utf-8") as f:
-        w=csv.writer(f); w.writerow(["alias","name","status","startup_s","kotlin_di","code_16384","vram_peak_mib"])
-        for x in results:
-            w.writerow([x.get("alias"),x.get("name"),x.get("status"),x.get("startup_s"),
-                        x.get("suites",{}).get("kotlin_di",{}).get("status"),
-                        x.get("suites",{}).get("code_16384",{}).get("status"),
-                        (x.get("hardware",{}).get("vram_mib") or {}).get("max")])
-    rows=["# AI Model Lab Benchmark v2","","Статус: **"+status+"**",f"Моделей: **{len(results)}/{len(profiles)}**","",
-          "| Модель | Статус | Kotlin + DI | Код 16K | Пик VRAM MiB |","|---|---|---|---|---:|"]
-    for x in results:
-        suites=x.get("suites",{})
-        rows.append(f"| {x.get('name')} | {x.get('status')} | {suites.get('kotlin_di',{}).get('status','—')} | {suites.get('code_16384',{}).get('status','—')} | {(x.get('hardware',{}).get('vram_mib') or {}).get('max','—')} |")
-    (root/"summary.md").write_text("\n".join(rows)+"\n",encoding="utf-8")
+    with (root/"overview.csv").open("w",newline="",encoding="utf-8-sig") as f:
+        writer=csv.DictWriter(f,fieldnames=model_dashboard.OVERVIEW_FIELDS)
+        writer.writeheader()
+        writer.writerows(model_dashboard.overview_rows(results))
+    (root/"summary.md").write_text(model_dashboard.render_run_report(summary),encoding="utf-8")
     progress.finish(f"Benchmark v2 завершён: {status} · отчёт {root}",
                     complete=not STOP.is_set() and len(results)==len(profiles))
     log(f"Отчёт: {root}")

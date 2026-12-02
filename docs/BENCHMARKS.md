@@ -61,9 +61,10 @@ Reports are stored locally under:
 `data/reports/benchmark_v2_<timestamp>_<pid>/`
 
 - `summary.json` — full run metadata and all model results
-- `summary.md` — concise comparison table
+- `summary.md` — detailed Russian-language report with comparison and per-profile results
 - `overview.csv` — spreadsheet-friendly model comparison
 - `models/<profile>/summary.json` — per-profile result
+- `models/<profile>/summary.md` — human-readable model report
 - `models/<profile>/telemetry.csv` — GPU, VRAM, power, temperature and RAM samples
 - `models/<profile>/suites/` — individual suite results
 - `models/<profile>/kotlin_di/` — generated answer, parsed files, Gradle log and optional runtime log

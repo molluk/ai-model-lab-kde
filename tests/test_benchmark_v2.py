@@ -148,5 +148,17 @@ class BenchmarkV2Tests(unittest.TestCase):
         self.assertEqual(events[-1]["models_done"], 1)
 
 
+    def test_kotlin_suite_preserves_classification(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(bench, "chat", return_value={"answer": "{}"}), \
+                 mock.patch.object(bench, "extract_files", return_value=valid_kotlin_files()), \
+                 mock.patch.object(bench, "compile_kotlin", return_value={
+                     "status": "DEPENDENCY_UNAVAILABLE", "compiled": None}):
+                result = bench.kotlin_suite(8080, "m", Path(tmp), SimpleNamespace(di_tokens=32), 10, 10)
+        self.assertEqual(result["status"], "STAND_FAILURE")
+        self.assertEqual(result["compile_status"], "DEPENDENCY_UNAVAILABLE")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -59,9 +59,10 @@ Benchmark v2 встроен во вкладку **«Тесты»**. Можно �
 `data/reports/benchmark_v2_<timestamp>_<pid>/`
 
 - `summary.json` — полный отчёт запуска и все результаты моделей
-- `summary.md` — краткая таблица сравнения
+- `summary.md` — подробный русскоязычный отчёт, сводная таблица и разбор каждого профиля
 - `overview.csv` — таблица для Excel/LibreOffice
 - `models/<profile>/summary.json` — результат конкретного профиля
+- `models/<profile>/summary.md` — читаемый паспорт испытания
 - `models/<profile>/telemetry.csv` — GPU, VRAM, мощность, температура и RAM
 - `models/<profile>/suites/` — отдельные JSON-результаты этапов
 - `models/<profile>/kotlin_di/` — ответ модели, извлечённые файлы, Gradle log и необязательный Runtime log

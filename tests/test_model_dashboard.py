@@ -106,5 +106,39 @@ class ModelDashboardTests(unittest.TestCase):
             self.assertEqual(records[0]["telemetry_path"], "")
 
 
+class ReadableReportTests(unittest.TestCase):
+    def test_verified_context_is_not_estimated(self):
+        model = {"suites": {"text_4096": {"status": "PASS", "fixture": {"target_tokens": 4096}}}}
+        self.assertIsNone(model_dashboard.extract_metrics({"summary": model})["verified_context_tokens"])
+
+    def test_mtp_sources_are_not_mixed(self):
+        model = {"suites": {"speed": {"status": "completed"}},
+                 "mtp": {"request_timings": {"draft_tokens": 10},
+                         "server_metrics_delta": {"draft_tokens": 100, "accepted_tokens": 60}}}
+        metrics = model_dashboard.extract_metrics({"summary": model})
+        self.assertEqual(metrics["mtp_draft_tokens"], 100)
+        self.assertEqual(metrics["mtp_acceptance_rate"], .6)
+
+    def test_report_preserves_failure_and_measured_tokens(self):
+        model = {"name": "Test | Q4", "alias": "q4", "status": "completed",
+                 "suites": {"speed": {"runs": [{"input_tokens": 10, "output_tokens": 20}]},
+                            "kotlin_di": {"status": "STAND_FAILURE", "compiled": None,
+                                          "compile_status": "DEPENDENCY_UNAVAILABLE"}},
+                 "elapsed_s": 20}
+        report = model_dashboard.render_model_report(model)
+        self.assertIn(r"Test \| Q4", report)
+        self.assertIn("Проблема стенда", report)
+        self.assertIn("Нет зависимостей", report)
+        row = next(model_dashboard.overview_rows([model]))
+        self.assertEqual(row["input_tokens"], 10)
+        self.assertEqual(row["output_tokens"], 20)
+        self.assertIsNone(row["verified_context_tokens"])
+        self.assertIn("Проблема стенда", model_dashboard.render_run_report({"models": [model]}))
+
+    def test_unknown_token_total_is_not_zero(self):
+        model = {"suites": {"speed": {"runs": [{"input_tokens": 12}, {"input_tokens": None}]}}}
+        self.assertIsNone(model_dashboard.model_report_values(model)["input_tokens"])
+
+
 if __name__ == "__main__":
     unittest.main()
