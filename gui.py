@@ -42,6 +42,9 @@ import model_catalog
 import model_maintenance
 import model_folders
 import model_dashboard
+import artifact_cleanup
+import cache_scheduler
+import offline_client
 import client_launcher
 import custom_services
 import shutdown_manager
@@ -425,6 +428,7 @@ class Window(QMainWindow):
         self.auto_timer.timeout.connect(self.auto_save_pending)
         self.last_log_path = None
         self.last_log_text = ''
+        self.cache_job = None
 
         self.setWindowTitle(T('AI Model Lab — KDE · локальная лаборатория'))
         self.resize(1320, 900)
@@ -521,6 +525,11 @@ class Window(QMainWindow):
         self.apply_retention_cleanup(startup=True)
         self.refresh_reports()
         self.refresh_status()
+        self.cache_timer = QTimer(self)
+        self.cache_timer.setInterval(60_000)
+        self.cache_timer.timeout.connect(self.check_auto_cache_cleanup)
+        self.cache_timer.start()
+        QTimer.singleShot(100, self.check_auto_cache_cleanup)
 
 
     def switch_language(self, _index):
@@ -560,7 +569,7 @@ class Window(QMainWindow):
         new_window.show()
         self.exit_requested = True
         # Closing a Qt window normally hides it without destroying its timers.
-        for timer_name in ('timer', 'log_timer', 'auto_timer', 'column_timer'):
+        for timer_name in ('timer', 'log_timer', 'auto_timer', 'column_timer', 'cache_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
                 timer.stop()
@@ -626,6 +635,186 @@ class Window(QMainWindow):
                 pass
         self.set_message(T(f'Удалено логов: {deleted}'))
         QMessageBox.information(self, T('Логи'), T(f'Удалено логов: {deleted}. Журналы активных моделей сохранены.'))
+
+    def open_storage_cleanup(self):
+        """Explicit preview and confirmation; never purge user configurations."""
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            QMessageBox.information(self, T('Очистка'), T(
+                'Останови активный тест. Данные ещё записываются.'))
+            return
+        if any(job.isRunning() for job in self.jobs):
+            QMessageBox.information(self, T('Очистка'), T(
+                'Дождись окончания текущих операций.'))
+            return
+        try:
+            plan = artifact_cleanup.preview(
+                core.ROOT, protected=self.protected_log_paths())
+        except Exception as exc:
+            QMessageBox.warning(self, T('Очистка'), str(exc))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Обслуживание хранилища AI Model Lab'))
+        dialog.resize(570, 380)
+        layout = QVBoxLayout(dialog)
+        explanation = QLabel(T(
+            'Выбери, что удалить. Профили моделей, настройки, GGUF, '
+            'отчёты, Pi/OpenCode и журналы активных моделей сохраняются. '
+            'Резервные копии пригодятся для отката изменений — удаляй '
+            'только если они больше не нужны.'))
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        categories = [
+            ('cache', T('🧽 Кэш приложения'), True),
+            ('logs', T('🧾 Старые журналы (неактивные)'), False),
+            ('backups', T('🗂 Резервные копии приложения'), False),
+        ]
+        selections = {}
+        for key, label, default in categories:
+            info = plan['categories'][key]
+            checkbox = QCheckBox(
+                f"{label}: {info['count']} файлов, "
+                f"{artifact_cleanup.pretty_bytes(info['bytes'])}")
+            checkbox.setChecked(default and info['count'] > 0)
+            checkbox.setEnabled(bool(info['count']))
+            layout.addWidget(checkbox)
+            selections[key] = checkbox
+        layout.addStretch()
+        hint = QLabel(T(
+            'Установка не затрагивается. Очистка не меняет models.json, '
+            'settings.json, services.json, папки data/reports или data/clients. '
+            'Перед удалением повторно проверяются пути и идентификаторы файлов.'))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok |
+            QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(T('Удалить выбранное'))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(T('Отмена'))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        chosen = [key for key, checkbox in selections.items() if checkbox.isChecked()]
+        if not chosen:
+            return
+        chosen_plan = {
+            'root': plan['root'],
+            'categories': {key: plan['categories'][key] for key in chosen},
+        }
+        total_count = sum(v['count'] for v in chosen_plan['categories'].values())
+        total_bytes = sum(v['bytes'] for v in chosen_plan['categories'].values())
+        question = T(f'Удалить {total_count} файлов '
+                     f'({artifact_cleanup.pretty_bytes(total_bytes)}) '
+                     'в выбранных категориях?')
+        if 'backups' in chosen:
+            question += T(
+                '\n\nВнимание: резервные копии будут удалены, '
+                'восстановление прежних версий настроек и кода '
+                'из этих копий станет невозможным.')
+        if QMessageBox.question(
+                self, T('Подтверждение удаления'), question,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+
+        def finished(ok, message):
+            if ok:
+                try:
+                    stats = json.loads(message)
+                    text = '; '.join(
+                        f"{label}: {stats[key]['removed']} удалено, "
+                        f"{stats[key]['skipped']} пропущено"
+                        for key, label, _ in categories if key in stats)
+                    QMessageBox.information(self, T('Очистка завершена'), text)
+                except (ValueError, KeyError, TypeError):
+                    QMessageBox.information(self, T('Очистка завершена'), message)
+
+        def clear():
+            # Protected logs are re-evaluated at execution time, not only preview.
+            return json.dumps(artifact_cleanup.apply(
+                chosen_plan, protected=self.protected_log_paths()),
+                ensure_ascii=False)
+        self.async_call(T('Очистка данных приложения'), clear, after=finished)
+
+    def refresh_cache_schedule_label(self):
+        if not hasattr(self, 'cache_auto_status'):
+            return
+        try:
+            hours = int(self.settings_data.get(cache_scheduler.INTERVAL_KEY, 0) or 0)
+            self.cache_auto_status.setText(
+                cache_scheduler.next_run_label(core.ROOT, hours) +
+                T('\nТаймер работает только при открытом AI Model Lab (в том числе в трее).'))
+        except Exception as exc:
+            self.cache_auto_status.setText(T('Расписание очистки недоступно: ') + str(exc))
+
+    def cache_cleanup_busy(self):
+        """Never purge temporary app files while work/tests or models are active."""
+        if self.exit_requested or self.model_action_busy:
+            return True
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            return True
+        if any(job.isRunning() for job in self.jobs):
+            return True
+        if self.shutdown_job and self.shutdown_job.isRunning():
+            return True
+        try:
+            return bool(multi.active_instances())
+        except Exception:
+            return True  # Fail closed if process ownership cannot be inspected.
+
+    def check_auto_cache_cleanup(self):
+        """One lightweight check per minute; the deletion itself runs in a worker."""
+        if self.cache_job is not None:
+            return
+        try:
+            hours = cache_scheduler.validate_hours(
+                int(self.settings_data.get(cache_scheduler.INTERVAL_KEY, 0) or 0))
+            if hours == 0:
+                self.refresh_cache_schedule_label()
+                return
+            state = cache_scheduler.status(core.ROOT, hours)
+            if state['status'] == 'uninitialized':
+                cache_scheduler.configure(core.ROOT, hours)
+            elif state['status'] == 'due' and not self.cache_cleanup_busy():
+                job = Worker(
+                    lambda: json.dumps(cache_scheduler.run_due(
+                        core.ROOT, hours), ensure_ascii=False), self)
+                self.cache_job = job
+                self.jobs.append(job)
+
+                def on_done(text):
+                    try:
+                        report = json.loads(text)
+                        if report.get('status') == 'cleaned':
+                            self.set_message(T(
+                                f"Автоочистка кэша: {report['count']} файлов, "
+                                f"{artifact_cleanup.pretty_bytes(report['bytes'])}"))
+                        elif report.get('status') == 'error':
+                            self.set_message(T('Ошибка автоочистки кэша: ') +
+                                             str(report.get('error', '')))
+                    except (TypeError, ValueError):
+                        self.set_message(T('Не удалось прочитать результат автоочистки'))
+                    self.refresh_cache_schedule_label()
+
+                def on_fail(message):
+                    self.set_message(T('Ошибка автоочистки кэша: ') + message)
+                    self.refresh_cache_schedule_label()
+
+                def on_finished():
+                    if job in self.jobs:
+                        self.jobs.remove(job)
+                    self.cache_job = None
+                    self.refresh_cache_schedule_label()
+
+                job.done.connect(on_done)
+                job.failed.connect(on_fail)
+                job.finished.connect(on_finished)
+                job.start()
+            self.refresh_cache_schedule_label()
+        except Exception as exc:
+            self.set_message(T('Ошибка таймера очистки: ') + str(exc))
+            self.refresh_cache_schedule_label()
 
     def clear_all_reports(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
@@ -1142,6 +1331,14 @@ class Window(QMainWindow):
         self.client_hint.setWordWrap(True)
         self.client_hint.setStyleSheet('color:#a1b4cf;font-size:11px;')
         f.addWidget(self.client_hint)
+        self.model_network_btn = slim_btn(T('🌐 Клиент: интернет разрешён'),
+                                          self.toggle_selected_client_network)
+        self.model_network_btn.setToolTip(T(
+            'Для новых запусков Pi/OpenCode через AI Model Lab. '
+            'Офлайн использует bubblewrap и Unix-мост к локальной модели. '
+            'Не ограничивает llama-server, уже открытые сессии, WebUI '
+            'и сторонние программы.'))
+        f.addWidget(self.model_network_btn)
         f.addWidget(btn(T('✎ Редактировать параметры'), self.open_selected_in_editor))
         for sid, caption, action in (
             ('webui', T('🌐 Открыть WebUI'), self.open_webui),
@@ -1520,6 +1717,7 @@ class Window(QMainWindow):
                 self.model_info.setPlainText(T('Выбери модель внутри папки.'))
             if hasattr(self, 'model_action_btn'):
                 self.model_action_btn.setEnabled(False)
+            self.refresh_client_network_button()
             return
         if hasattr(self, 'model_action_btn'):
             self.model_action_btn.setEnabled(True)
@@ -1545,6 +1743,62 @@ class Window(QMainWindow):
         self.reset_log_view()
         self.refresh_model_action_button()
         self.refresh_preferred_client_button()
+        self.refresh_client_network_button()
+
+    def refresh_client_network_button(self):
+        if not hasattr(self, 'model_network_btn'):
+            return
+        profile = self.selected_model_profile()
+        self.model_network_btn.setEnabled(bool(profile))
+        if not profile:
+            self.model_network_btn.setText(T('🌐 Клиент: модель не выбрана'))
+            return
+        try:
+            disabled = offline_client.mode(profile) == 'offline'
+        except ValueError:
+            self.model_network_btn.setText(T('⚠ Некорректная настройка сети'))
+            self.model_network_btn.setEnabled(False)
+            return
+        self.model_network_btn.setText(
+            T('🔒 Клиент: интернет выключен') if disabled else
+            T('🌐 Клиент: интернет разрешён'))
+
+    def toggle_selected_client_network(self):
+        profile = self.selected_model_profile()
+        if not profile:
+            return
+        if self.editor_dirty and not self.confirm_discard_or_save():
+            return
+        disable = offline_client.mode(profile) == 'online'
+        if disable:
+            description = T(
+                'Новые сессии Pi/OpenCode для этой модели будут запускаться '
+                'в Linux network namespace (bubblewrap) без внешнего TCP/IP. '
+                'Локальный API будет доступен через Unix-сокет. '
+                'Если sandbox недоступен, запуск клиента отменяется.\n\n'
+                'Уже запущенные сессии, llama-server и сторонние программы '
+                'НЕ ограничиваются. Нужен установленный пакет bubblewrap.\n\n'
+                'Включить офлайн-режим клиента?')
+        else:
+            description = T('Разрешить новые сессии Pi/OpenCode с обычным '
+                            'сетевым доступом системы для выбранной модели?')
+        if QMessageBox.question(
+                self, T('Доступ к интернету клиента'), description,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if core.config() != self.cfg:
+                raise RuntimeError(T('models.json изменился снаружи. Перезапусти приложение.'))
+            updated = json.loads(json.dumps(self.cfg))
+            p = next(p for p in updated['models'] if p['id'] == profile['id'])
+            p['client_network'] = 'offline' if disable else 'online'
+            backup = model_catalog.save_config(core.MODELS, updated)
+            self.cfg = updated
+            self.refresh_client_network_button()
+            self.set_message(T('Режим сети клиента сохранён. Backup: ') + str(backup))
+        except Exception as exc:
+            QMessageBox.warning(self, T('Настройки интернета клиента'), str(exc))
 
     def refresh_model_action_button(self):
         selected = self.selected_alias()
@@ -3020,6 +3274,32 @@ class Window(QMainWindow):
         grid.addWidget(slim_btn(T('🧾 Очистить все логи'), self.clear_all_logs, danger=True), cleanup_row, 1)
         grid.addWidget(slim_btn(T('📊 Очистить все отчёты'), self.clear_all_reports, danger=True), cleanup_row, 2)
         grid.addWidget(slim_btn(T('💾 Сохранить настройки программы'), self.save_all_settings, primary=True), cleanup_row, 3)
+        grid.addWidget(
+            slim_btn(T('🧹 Кэш / логи / резервные копии'), self.open_storage_cleanup),
+            cleanup_row + 1, 0, 1, 4)
+
+        auto_row = cleanup_row + 2
+        self.cache_auto_enabled = QCheckBox(T('Автоматически очищать кэш каждые'))
+        interval = int(self.settings_data.get(cache_scheduler.INTERVAL_KEY, 0) or 0)
+        if not 0 <= interval <= cache_scheduler.MAX_HOURS:
+            interval = 0
+        self.cache_auto_enabled.setChecked(interval > 0)
+        self.cache_auto_hours = QSpinBox()
+        self.cache_auto_hours.setRange(cache_scheduler.MIN_HOURS,
+                                       cache_scheduler.MAX_HOURS)
+        self.cache_auto_hours.setValue(interval or 24)
+        self.cache_auto_hours.setSuffix(T(' ч'))
+        self.cache_auto_hours.setEnabled(interval > 0)
+        self.cache_auto_enabled.toggled.connect(self.cache_auto_hours.setEnabled)
+        grid.addWidget(self.cache_auto_enabled, auto_row, 0, 1, 2)
+        grid.addWidget(self.cache_auto_hours, auto_row, 2)
+        grid.addWidget(QLabel(T('Сохрани настройки для применения')), auto_row, 3)
+        self.cache_auto_status = QLabel(T(
+            'Очистка работает при открытом приложении, включая трей; '
+            'после закрытия — при следующем запуске.'))
+        self.cache_auto_status.setWordWrap(True)
+        self.cache_auto_status.setObjectName('Subheader')
+        grid.addWidget(self.cache_auto_status, auto_row + 1, 0, 1, 4)
         l.addWidget(common)
 
         backend_box = QGroupBox(T('Вычислительные backend'))
@@ -3861,8 +4141,19 @@ class Window(QMainWindow):
             data['logs_retention_days'] = int(self.logs_retention.value())
         if hasattr(self, 'reports_retention'):
             data['reports_retention_days'] = int(self.reports_retention.value())
+        old_interval = int(data.get(cache_scheduler.INTERVAL_KEY, 0) or 0)
+        if hasattr(self, 'cache_auto_enabled'):
+            hours = int(self.cache_auto_hours.value()) if self.cache_auto_enabled.isChecked() else 0
+            data[cache_scheduler.INTERVAL_KEY] = cache_scheduler.validate_hours(hours)
         core.atomic_json(core.SETTINGS, data)
         self.settings_data = data
+        try:
+            cache_scheduler.configure(core.ROOT, int(data.get(cache_scheduler.INTERVAL_KEY, 0)),
+                                     reset=(old_interval != data.get(cache_scheduler.INTERVAL_KEY, 0)))
+        except Exception as exc:
+            QMessageBox.warning(self, T('Расписание автоочистки'),
+                                T('Настройки сохранены, но не удалось записать расписание: ') + str(exc))
+        self.refresh_cache_schedule_label()
         self.apply_retention_cleanup(startup=True)
         self.refresh_reports()
         QMessageBox.information(self, T('Настройки'), T('Настройки программы сохранены. Профили сохраняются отдельно.'))
