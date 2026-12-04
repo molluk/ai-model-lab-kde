@@ -44,6 +44,7 @@ class TestInstallerModules(unittest.TestCase):
             (line for line in package_lines if "gui.py" in line and "core.py" in line), ""
         )
         self.assertTrue(install_list, "missing runtime module installer list")
+        self.assertIn("agent_tools_mcp.py", install_list, "MCP server missing from installer list")
         packaged = {entry[:-3] for entry in install_list.split()
                     if entry.endswith(".py")}
         self.assertEqual(sorted(local_imports - packaged), [],
@@ -66,9 +67,10 @@ class TestInstallerModules(unittest.TestCase):
             self.assertTrue((dest / "model_catalog.py").is_file())
             self.assertTrue((dest / "backend_manager.py").is_file())
             self.assertTrue((dest / "model_dashboard.py").is_file())
+            self.assertTrue((dest / "agent_tools_mcp.py").is_file())
             self.assertTrue((dest / "gui.py").is_file())
             subprocess.run(
-                [sys.executable, "-c", "import backend_manager; import model_catalog; import model_maintenance; import model_dashboard"],
+                [sys.executable, "-c", "import backend_manager; import model_catalog; import model_maintenance; import model_dashboard; import agent_tools_mcp"],
                 cwd=dest, env={**env, "PYTHONPATH": str(dest)},
                 capture_output=True, text=True, check=True, timeout=15)
             original = dest / "models.json"
