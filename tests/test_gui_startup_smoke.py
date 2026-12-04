@@ -85,8 +85,9 @@ class QtStartupSmokeTest(unittest.TestCase):
                     self.assertIn("Исправить ID", invalid_item.text(2))
                     self.assertIsNotNone(invalid_item.parent())
                     self.assertTrue(hasattr(window, 'tab_lab'))
+                    self.assertTrue(hasattr(window, 'tab_image_tools'))
                     self.assertTrue(hasattr(window, 'lab_history'))
-                    self.assertGreaterEqual(window.tabs.count(), 6)
+                    self.assertGreaterEqual(window.tabs.count(), 7)
                     window.refresh_lab_dashboard()
                     window.refresh_status()
                 finally:
