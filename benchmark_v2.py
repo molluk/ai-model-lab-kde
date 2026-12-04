@@ -1,0 +1,1109 @@
+#!/usr/bin/env python3
+"""AI Model Lab Benchmark v2: sequential multi-profile tests and reports."""
+from __future__ import annotations
+import argparse, base64, binascii, csv, datetime as dt, hashlib, json, os, re
+import shutil, signal, socket, struct, subprocess, sys, threading, time, urllib.error
+import urllib.request, zlib
+from pathlib import Path
+import backend_manager
+import core
+import model_dashboard
+
+STOP = threading.Event()
+OUT_LOCK = threading.Lock()
+CHILD_PID = None
+STAGES = ("startup", "warmup", "speed", "qa_logic_instructions", "kotlin_di",
+          "text_4096", "code_16384", "logs", "tool_calling", "vision", "shutdown")
+DEFAULTS = dict(profile_budget=600, startup_timeout=180, request_timeout=60,
+                speed_timeout=90, context_timeout=120, di_timeout=240,
+                compile_timeout=120, tool_timeout=90, speed_tokens=128,
+                speed_repeats=2, di_tokens=2400, sample_interval=1.0)
+
+def emit(event, **data):
+    with OUT_LOCK:
+        is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+        if event == "progress" and is_tty:
+            message = str(data.get("message") or "")
+            sys.stdout.write("\r" + message[:220].ljust(220))
+            sys.stdout.flush()
+            return
+        if is_tty and event in ("log", "model_result", "summary"):
+            sys.stdout.write("\n")
+        print(json.dumps({"event": event, **data}, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+def log(message, level="info"):
+    emit("log", message=str(message), level=level)
+
+def on_signal(_sig, _frame):
+    STOP.set()
+    if CHILD_PID:
+        try: os.killpg(CHILD_PID, signal.SIGTERM)
+        except ProcessLookupError: pass
+
+signal.signal(signal.SIGTERM, on_signal)
+signal.signal(signal.SIGINT, on_signal)
+
+def _format_duration(seconds):
+    seconds = max(0, int(seconds or 0))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def load_stage_history(limit=12):
+    """Load completed stage timings from previous Benchmark v2 reports."""
+    by_alias, global_values = {}, {}
+    try:
+        reports = sorted(core.REPORTS.glob("benchmark_v2_*/summary.json"),
+                         key=lambda item: item.stat().st_mtime)[-limit:]
+    except (OSError, AttributeError):
+        reports = []
+    for report_path in reports:
+        try:
+            summary = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for model in summary.get("models", []):
+            alias = str(model.get("alias") or "")
+            if not alias:
+                continue
+            durations = dict(model.get("stage_durations_s") or {})
+            suites = model.get("suites") or {}
+            for stage in STAGES:
+                value = durations.get(stage)
+                if not isinstance(value, (int, float)) or value <= 0:
+                    suite = suites.get(stage) or {}
+                    if stage == "startup":
+                        value = model.get("startup_s")
+                    elif stage == "shutdown":
+                        value = model.get("shutdown_s")
+                    elif stage == "speed":
+                        value = sum((x.get("elapsed_s") or 0) for x in suite.get("runs", []))
+                    elif stage == "tool_calling":
+                        value = sum((x.get("elapsed_s") or 0) for x in suite.get("steps", []))
+                    elif stage == "kotlin_di":
+                        value = ((suite.get("run") or {}).get("elapsed_s") or 0) + (suite.get("compile_elapsed_s") or 0)
+                    else:
+                        value = suite.get("elapsed_s") or (suite.get("run") or {}).get("elapsed_s")
+                if isinstance(value, (int, float)) and value > 0:
+                    by_alias.setdefault(alias, {}).setdefault(stage, []).append(float(value))
+                    global_values.setdefault(stage, []).append(float(value))
+    result = {"__global__": {}}
+    for alias, stages in by_alias.items():
+        result[alias] = {stage: sum(values) / len(values) for stage, values in stages.items()}
+    result["__global__"] = {stage: sum(values) / len(values) for stage, values in global_values.items()}
+    return result
+
+
+class Progress:
+    """Progress and ETA model. Time is measured exclusively with monotonic clocks."""
+
+    def __init__(self, models, profiles=None, history=None):
+        self.model_total = max(1, int(models))
+        self.total = max(1, self.model_total * len(STAGES))
+        self.done = 0
+        self.last = 0
+        self.model_done = 0
+        self.started = time.monotonic()
+        self.profiles = [
+            (str(item.get("id") or ""), str(item.get("name") or item.get("id") or ""))
+            for item in (profiles or [])
+        ]
+        self.profile_indexes = {alias: index for index, (alias, _name) in enumerate(self.profiles)}
+        self.model_names = {alias: name for alias, name in self.profiles}
+        self.model_started = {}
+        self.model_stage_done = {}
+        self.stage_durations = {}
+        self.observed = {}
+        self.history = history or {}
+        self.current_alias = ""
+        self.current_stage = ""
+        self.current_stage_started = None
+        self.current_model_index = 0
+
+    def _estimate(self, alias, stage):
+        alias_values = self.history.get(alias, {})
+        global_values = self.history.get("__global__", {})
+        if isinstance(alias_values.get(stage), (int, float)) and alias_values[stage] > 0:
+            return float(alias_values[stage]), "history"
+        if isinstance(global_values.get(stage), (int, float)) and global_values[stage] > 0:
+            return float(global_values[stage]), "history"
+        observed = self.observed.get(stage) or []
+        if observed:
+            return sum(observed) / len(observed), "current_run"
+        defaults = {
+            "startup": 25, "warmup": 4, "speed": 25, "qa_logic_instructions": 12,
+            "kotlin_di": 90, "text_4096": 18, "code_16384": 35,
+            "logs": 12, "tool_calling": 30, "vision": 15, "shutdown": 3,
+        }
+        return float(defaults.get(stage, 15)), "approximate"
+
+    def _profile_remaining(self, alias, start_index):
+        return sum(self._estimate(alias, stage)[0] for stage in STAGES[start_index:])
+
+    def _model_remaining(self, alias):
+        completed = self.model_stage_done.get(alias, 0)
+        if self.current_alias == alias and self.current_stage and self.current_stage_started is not None:
+            try:
+                stage_index = STAGES.index(self.current_stage)
+            except ValueError:
+                stage_index = completed
+            estimate = self._estimate(alias, self.current_stage)[0]
+            elapsed = max(0, time.monotonic() - self.current_stage_started)
+            current_remaining = max(0, estimate - elapsed)
+            return current_remaining + self._profile_remaining(alias, stage_index + 1)
+        return self._profile_remaining(alias, completed)
+
+    def _eta(self):
+        if self.current_alias:
+            current = self._model_remaining(self.current_alias)
+            later = 0
+            for alias, _name in self.profiles[self.current_model_index + 1:]:
+                later += self._profile_remaining(alias, 0)
+            if not self.profiles:
+                later = max(0, self.model_total - self.model_done - 1) * sum(
+                    self._estimate(self.current_alias, stage)[0] for stage in STAGES
+                )
+            return current, current + later
+        remaining = 0
+        if self.profiles:
+            for alias, _name in self.profiles[self.model_done:]:
+                remaining += self._profile_remaining(alias, self.model_stage_done.get(alias, 0))
+        else:
+            remaining = max(0, self.total - self.done) * 15
+        return 0, remaining
+
+    def _emit_progress(self, message=None, fraction=0):
+        now = time.monotonic()
+        stage_fraction = min(.90, max(0, fraction))
+        percent = min(99, int((self.done + stage_fraction) * 100 / self.total))
+        self.last = max(self.last, percent)
+        model_elapsed = (now - self.model_started.get(self.current_alias, now)) if self.current_alias else 0
+        model_eta, total_eta = self._eta()
+        model_index = self.profile_indexes.get(self.current_alias, self.current_model_index)
+        model_name = self.model_names.get(self.current_alias, self.current_alias or "—")
+        completed_for_display = self.model_stage_done.get(self.current_alias, 0)
+        stage_running = bool(self.current_stage and self.current_stage_started is not None)
+        if stage_running:
+            completed_for_display += 1
+        models_percent = int(self.model_done * 100 / self.model_total)
+        stage_percent = int(stage_fraction * 100) if stage_running else (100 if self.current_stage else 0)
+        model_percent = int(
+            (self.model_stage_done.get(self.current_alias, 0) + (stage_fraction if stage_running else 0))
+            * 100 / max(1, len(STAGES))
+        ) if self.current_alias else 0
+        if message is None:
+            current = f"{model_name} — {completed_for_display}/{len(STAGES)} этапов" if self.current_alias else "—"
+            message = (
+                f"Модели: {self.model_done}/{self.model_total} ({models_percent}%) | "
+                f"Текущая: {current} | Этапы: {self.done}/{self.total} | "
+                f"Модель: {_format_duration(model_elapsed)} | "
+                f"Всего: {_format_duration(now - self.started)} | "
+                f"Осталось: ~{max(1, int(total_eta / 60 + .5))} мин"
+            )
+        sources = []
+        if self.current_alias:
+            current_done = self.model_stage_done.get(self.current_alias, 0)
+            sources.extend(self._estimate(self.current_alias, stage)[1]
+                           for stage in STAGES[current_done:])
+            later_profiles = self.profiles[self.current_model_index + 1:]
+        else:
+            later_profiles = self.profiles[self.model_done:]
+        for later_alias, _later_name in later_profiles:
+            later_done = self.model_stage_done.get(later_alias, 0)
+            sources.extend(self._estimate(later_alias, stage)[1]
+                           for stage in STAGES[later_done:])
+        eta_source = "history" if sources and all(x == "history" for x in sources) else (
+            "current_run" if "current_run" in sources else "approximate"
+        )
+        emit(
+            "progress", percent=self.last, model=self.current_alias, stage=self.current_stage,
+            message=message, model_index=model_index + 1, model_total=self.model_total,
+            models_done=self.model_done, models_percent=models_percent,
+            model_stage_done=completed_for_display, model_stage_total=len(STAGES),
+            model_percent=model_percent, stage_percent=stage_percent,
+            stages_done=self.done, stages_total=self.total,
+            model_elapsed_s=round(model_elapsed, 1), model_eta_s=round(max(0, model_eta), 1),
+            elapsed_s=round(now - self.started, 1), eta_s=round(max(0, total_eta), 1),
+            eta_source=eta_source,
+        )
+
+    def begin_model(self, alias, name, index=None, total=None):
+        self.current_alias = str(alias)
+        self.model_names[self.current_alias] = str(name or alias)
+        if index is not None:
+            self.current_model_index = max(0, int(index) - 1)
+        else:
+            self.current_model_index = self.profile_indexes.get(self.current_alias, self.model_done)
+        self.model_started[self.current_alias] = time.monotonic()
+        self.model_stage_done.setdefault(self.current_alias, 0)
+        self.stage_durations.setdefault(self.current_alias, {})
+        self.current_stage = ""
+        self.current_stage_started = None
+        self._emit_progress()
+
+    def skip(self, alias, stage, message):
+        alias = str(alias)
+        self.current_alias = alias
+        self.model_names.setdefault(alias, alias)
+        self.model_started.setdefault(alias, time.monotonic())
+        self.model_stage_done[alias] = self.model_stage_done.get(alias, 0) + 1
+        self.stage_durations.setdefault(alias, {})[stage] = 0.0
+        self.done += 1
+        self.current_stage = stage
+        self.current_stage_started = None
+        self._emit_progress(message=message)
+
+    def run(self, alias, stage, message, timeout, fn, tick=None):
+        alias = str(alias)
+        self.current_alias = alias
+        self.model_names.setdefault(alias, alias)
+        self.model_started.setdefault(alias, time.monotonic())
+        self.current_stage = stage
+        self.current_stage_started = time.monotonic()
+        result, error = {}, []
+        started = self.current_stage_started
+        self._emit_progress(message=message)
+        def work():
+            try:
+                result["value"] = fn()
+            except BaseException as exc:
+                error.append(exc)
+        thread = threading.Thread(target=work, name=f"benchmark-{stage}", daemon=True)
+        thread.start()
+        while thread.is_alive():
+            elapsed = time.monotonic() - started
+            estimate = self._estimate(alias, stage)[0]
+            fraction = elapsed / max(1, estimate)
+            self._emit_progress(
+                message=f"{message} · {elapsed:.0f} с · ETA этапа ~{max(0, int(estimate - elapsed))} с",
+                fraction=fraction,
+            )
+            if tick:
+                try:
+                    tick()
+                except Exception:
+                    pass
+            thread.join(1)
+        elapsed = max(0, time.monotonic() - started)
+        self.stage_durations.setdefault(alias, {})[stage] = round(elapsed, 3)
+        if elapsed > 0:
+            self.observed.setdefault(stage, []).append(elapsed)
+        self.done += 1
+        self.model_stage_done[alias] = self.model_stage_done.get(alias, 0) + 1
+        self.current_stage_started = None
+        self._emit_progress(message=f"{alias} · {message} — завершено")
+        if error:
+            raise error[0]
+        return result.get("value")
+
+    def model_finished(self, alias):
+        self.model_done = min(self.model_total, self.model_done + 1)
+        if self.current_alias == str(alias):
+            self.current_alias = ""
+            self.current_stage = ""
+            self.current_stage_started = None
+        self._emit_progress()
+
+    def finish(self, message, complete=True):
+        if complete:
+            self.done = self.total
+            self.last = 100
+        else:
+            self.last = max(self.last, int(self.done * 100 / self.total))
+        emit("progress", percent=self.last, model="", stage="finished", message=message,
+             models_done=self.model_done, models_total=self.model_total,
+             stages_done=self.done, stages_total=self.total,
+             elapsed_s=round(time.monotonic() - self.started, 1), eta_s=0 if complete else None)
+
+def post_json(url, payload, timeout):
+    raw = json.dumps(payload, ensure_ascii=False).encode()
+    req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=max(1, timeout)) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+def chat(port, alias, messages, timeout, max_tokens, tools=None):
+    payload = {"model": alias, "messages": messages, "temperature": 0, "seed": 42,
+               "max_tokens": max_tokens, "stream": False,
+               "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "low"}}
+    if tools: payload.update(tools=tools, tool_choice="auto")
+    started = time.monotonic()
+    response = post_json(f"http://127.0.0.1:{port}/v1/chat/completions", payload, timeout)
+    elapsed = round(time.monotonic() - started, 3)
+    choice = (response.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    usage = response.get("usage") or {}
+    tokens = usage.get("completion_tokens")
+    return {"status": "OK" if message.get("content") or message.get("tool_calls") else "EMPTY",
+            "answer": message.get("content") or "", "tool_calls": message.get("tool_calls") or [],
+            "finish_reason": choice.get("finish_reason"), "elapsed_s": elapsed, "usage": usage,
+            "input_tokens": usage.get("prompt_tokens"), "output_tokens": tokens,
+            "tokens_per_wall_s": round(tokens / elapsed, 3) if isinstance(tokens, (int, float)) and elapsed else None,
+            "timings": response.get("timings")}
+
+
+def read_server_metrics(port):
+    """Read one Prometheus snapshot without failing the benchmark if metrics are unavailable."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/metrics", timeout=1.5) as response:
+            payload = response.read(2_000_000).decode("utf-8", "replace")
+        return model_dashboard.parse_prometheus_metrics(payload)
+    except (OSError, ValueError, urllib.error.URLError, TimeoutError):
+        return None
+
+
+def backend_snapshot(profile):
+    """Capture the selected isolated backend and its executable version for the passport."""
+    try:
+        backend = backend_manager.resolve(profile=profile)
+    except Exception as exc:
+        return {
+            "id": str(profile.get("backend") or backend_manager.DEFAULT_BACKEND_ID),
+            "name": "backend недоступен",
+            "server_bin": "",
+            "version": f"ошибка разрешения backend: {type(exc).__name__}: {exc}"[:240],
+            "mtp_configured": False,
+            "mtp_configuration_sources": [],
+        }
+    version = "не удалось определить"
+    try:
+        env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
+        probe = subprocess.run(
+            [backend["server_bin"], "--version"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            errors="replace", timeout=5, check=False, env=env,
+        )
+        output = (probe.stdout or probe.stderr or "").strip()
+        if output:
+            version = output.splitlines()[0][:240]
+    except Exception as exc:
+        version = f"ошибка проверки: {type(exc).__name__}: {exc}"[:240]
+
+    extra = profile.get("extra_args") or []
+    if isinstance(extra, str):
+        extra_text = extra
+    elif isinstance(extra, list):
+        extra_text = " ".join(str(item) for item in extra)
+    else:
+        extra_text = ""
+    sources = []
+    if "draft-mtp" in extra_text.lower():
+        sources.append("--spec-type draft-mtp")
+    env_value = str((backend.get("env") or {}).get("BONSAI_SPECULATIVE")
+                     or os.environ.get("BONSAI_SPECULATIVE", "")).strip().lower()
+    if env_value in ("1", "true", "yes", "on"):
+        sources.append("BONSAI_SPECULATIVE")
+    spec_type_env = str((backend.get("env") or {}).get("LLAMA_ARG_SPEC_TYPE")
+                        or os.environ.get("LLAMA_ARG_SPEC_TYPE", "")).strip().lower()
+    if "draft-mtp" in spec_type_env:
+        sources.append("LLAMA_ARG_SPEC_TYPE=draft-mtp")
+    return {
+        "id": backend["id"],
+        "name": backend["name"],
+        "server_bin": backend["server_bin"],
+        "version": version,
+        "mtp_configured": bool(sources),
+        "mtp_configuration_sources": sources,
+    }
+
+
+def _timing_number(timing, *keys):
+    for key in keys:
+        value = timing.get(key) if isinstance(timing, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return None
+
+
+def safe_name(value):
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value)).strip("-.")[:80] or "model"
+    return f"{slug}-{hashlib.sha256(str(value).encode()).hexdigest()[:8]}"
+
+def report_root():
+    core.prepare()
+    path = core.REPORTS / f"benchmark_v2_{dt.datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+    path.mkdir(parents=True, mode=0o700, exist_ok=False)
+    (path / "models").mkdir(mode=0o700)
+    return path
+
+def sample_hardware(samples, gpu, started):
+    values = core.gpu_metrics(gpu) or {}
+    ram = core.ram_metrics() or {}
+    samples.append({"seconds": round(time.monotonic()-started, 2),
+                    "gpu_percent": values.get("gpu"), "vram_mib": values.get("vram"),
+                    "vram_total_mib": values.get("vram_total"), "power_w": values.get("power"),
+                    "temperature_c": values.get("temp"), "ram_gib": ram.get("ram"),
+                    "swap_gib": ram.get("swap")})
+
+def hardware_summary(samples):
+    out = {"samples": len(samples)}
+    for key in ("gpu_percent", "vram_mib", "vram_total_mib", "power_w",
+                "temperature_c", "ram_gib", "swap_gib"):
+        vals = [x[key] for x in samples if isinstance(x.get(key), (int, float))]
+        out[key] = {"avg": round(sum(vals)/len(vals), 2), "max": round(max(vals), 2)} if vals else None
+    return out
+
+def write_telemetry(path, samples):
+    fields = ["seconds", "gpu_percent", "vram_mib", "vram_total_mib", "power_w",
+              "temperature_c", "ram_gib", "swap_gib"]
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(samples)
+
+def props(port):
+    return core.json_api(f"http://127.0.0.1:{port}/props", timeout=1.5) or {}
+
+def stop_owned(process):
+    global CHILD_PID
+    if process is None or process.poll() is not None:
+        if process is not None and CHILD_PID == process.pid: CHILD_PID = None
+        return "already_stopped"
+    try: os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError: return "already_exited"
+    try:
+        process.wait(timeout=25)
+        if CHILD_PID == process.pid: CHILD_PID = None
+        return "stopped"
+    except subprocess.TimeoutExpired:
+        try: os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        process.wait(timeout=5)
+        if CHILD_PID == process.pid: CHILD_PID = None
+        return "killed_after_timeout"
+
+def ensure_server(profile, timeout):
+    global CHILD_PID
+    alias, port = str(profile["id"]), int(profile.get("port", 8080))
+    if core.port_open(port):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not STOP.is_set():
+            health = core.json_api(f"http://127.0.0.1:{port}/health", timeout=1)
+            p = props(port)
+            if isinstance(health, dict) and health.get("status") == "ok":
+                if p.get("model_alias") != alias:
+                    raise RuntimeError(f"Порт {port} занят другой моделью: {p.get('model_alias') or 'alias неизвестен'}")
+                return {"port": port, "props": p, "owned": False, "process": None, "command": None, "log": None}
+            time.sleep(1)
+        raise RuntimeError(f"Порт {port} занят, но сервер не подтвердил alias {alias}; процесс не затронут.")
+    backend = backend_manager.resolve(profile=profile)
+    command = core.server_command(profile, backend=backend)
+    env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
+    log_path = core.LOGS / f"benchmark_v2_{safe_name(alias)}_{dt.datetime.now():%Y%m%d_%H%M%S}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("ab", buffering=0) as stream:
+        process = subprocess.Popen(command, cwd=str(core.ROOT), env=env, stdin=subprocess.DEVNULL,
+                                   stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+    CHILD_PID = process.pid
+    started = time.monotonic()
+    try:
+        while time.monotonic()-started < timeout and not STOP.is_set():
+            if process.poll() is not None:
+                raise RuntimeError(f"llama-server завершился с кодом {process.returncode}; лог: {log_path}")
+            health = core.json_api(f"http://127.0.0.1:{port}/health", timeout=1)
+            if isinstance(health, dict) and health.get("status") == "ok":
+                p = props(port)
+                if p.get("model_alias") != alias:
+                    raise RuntimeError(f"Сервер на порту {port} вернул неожиданный alias {p.get('model_alias')!r}")
+                return {"port": port, "props": p, "owned": True, "process": process,
+                        "command": command, "log": str(log_path)}
+            time.sleep(1)
+        raise TimeoutError(f"Истекло время загрузки {alias}; лог: {log_path}")
+    except Exception:
+        stop_owned(process)
+        raise
+
+def json_value(text):
+    text = str(text or "").strip()
+    fence = chr(96) * 3
+    if text.startswith(fence):
+        text = text[len(fence):]
+        if text[:4].lower() == "json": text = text[4:]
+        text = text.lstrip()
+        if text.endswith(fence): text = text[:-len(fence)].rstrip()
+    try: return json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        if start < 0: return None
+        try: return json.JSONDecoder().raw_decode(text[start:])[0]
+        except ValueError: return None
+
+def score_json(answer, expected, normalizers=None):
+    value = json_value(answer)
+    checks = []
+    normalizers = normalizers or {}
+    for key, wanted in expected.items():
+        actual = value.get(key) if isinstance(value, dict) else None
+        normalize = normalizers.get(key)
+        compared_actual = normalize(actual) if normalize else actual
+        compared_expected = normalize(wanted) if normalize else wanted
+        ok = type(compared_actual) is type(compared_expected) and compared_actual == compared_expected
+        check = {"id": key, "expected": wanted, "actual": actual, "status": "PASS" if ok else "FAIL"}
+        if normalize:
+            check["normalized_expected"] = compared_expected
+            check["normalized_actual"] = compared_actual
+        checks.append(check)
+    passed = sum(x["status"] == "PASS" for x in checks)
+    return {"json_parseable": isinstance(value, dict), "strict_json_schema": isinstance(value, dict) and set(value)==set(expected),
+            "checks": checks, "passed": passed, "total": len(expected), "parsed": value}
+
+
+def normalize_color(value):
+    if not isinstance(value, str):
+        return None
+    token = re.sub(r"\s+", "", value.strip().lower())
+    aliases = {
+        "red": "red", "красный": "red", "красная": "red", "красное": "red",
+        "green": "green", "зелёный": "green", "зеленый": "green", "зелёная": "green", "зеленая": "green",
+        "blue": "blue", "синий": "blue", "синяя": "blue", "голубой": "blue", "голубая": "blue",
+        "yellow": "yellow", "жёлтый": "yellow", "желтый": "yellow", "жёлтая": "yellow", "желтая": "yellow",
+        "#ff0000": "red", "#f00": "red", "0xff0000": "red", "ff0000": "red",
+        "#00ff00": "green", "#0f0": "green", "0x00ff00": "green", "00ff00": "green",
+        "#0000ff": "blue", "#00f": "blue", "0x0000ff": "blue", "0000ff": "blue",
+        "#ffff00": "yellow", "#ff0": "yellow", "0xffff00": "yellow", "ffff00": "yellow",
+    }
+    return aliases.get(token, token)
+
+def qa_suite(port, alias, timeout):
+    expected = {"arithmetic_1":1339, "arithmetic_2":267, "arithmetic_3":313,
+                "sequence":"A,B,C,D", "logic":"S", "instruction":"да",
+                "order":[2,5,9], "marker":"READY-42"}
+    prompt = ("Реши и верни только JSON с ключами "+", ".join(expected)+".\n"
+              "arithmetic_1=(73*19)-48; arithmetic_2=17*(24-9)+36/3; "
+              "arithmetic_3=12^2+13^2. sequence: отсортируй D,B,A,C по алфавиту. "
+              "logic: все норпы — лиры, ни одна лира не синяя; может ли норп быть синим? "
+              "Верни S для 'нет'. instruction: верни ровно 'да'. order: отсортируй 9,2,5. marker: READY-42.")
+    run = chat(port, alias, [{"role":"user","content":prompt}], timeout, 384)
+    score = score_json(run["answer"], expected)
+    status = "PASS" if score["passed"] == score["total"] and score["strict_json_schema"] else "FAIL"
+    return {"status":status, "run":run, **score}
+
+def context_prompt(target, code=False):
+    if code:
+        records = ["factory=providePlayer", "impl=VlcPlayer",
+                   "open_chain=Screen.onOpen,PlayerController.open,VlcPlayer.play",
+                   "stop_chain=Screen.onClose,PlayerController.close,VlcPlayer.stop", "drm=NOT_FOUND"]
+        filler = "class FeatureController { fun attach() = lifecycle.bind(); fun detach() = lifecycle.unbind() }\n"
+        expected = {"factory":"providePlayer","impl":"VlcPlayer",
+                    "open_chain":"Screen.onOpen,PlayerController.open,VlcPlayer.play",
+                    "stop_chain":"Screen.onClose,PlayerController.close,VlcPlayer.stop","drm":"NOT_FOUND"}
+        positions = [.05,.25,.5,.75,.95]
+    else:
+        records = ['exact="TUNDRA-739-K"', 'semantic="повторить"', 'linked="Q-NEON-17"', 'absent="NOT_FOUND"']
+        filler = "Android Kotlin controller repository data source player lifecycle dependency module entry point\n"
+        expected = {"exact":"TUNDRA-739-K","semantic":"повторить","linked":"Q-NEON-17","absent":"NOT_FOUND"}
+        positions = [.05,.5,.95,.98]
+    prefix = "Изучи данные. Верни только JSON с ключами "+", ".join(x.split("=",1)[0] for x in records)+".\nBEGIN DATA\n"
+    size = max(1200, target*4-len(prefix)-500)
+    parts=[]; cursor=0
+    for pos, record in zip(positions, records):
+        mark=int(size*pos)
+        gap=max(0,mark-cursor)
+        parts.append((filler*(gap//len(filler)+1))[:gap])
+        parts.append("\n"+record+"\n")
+        cursor=mark+len(record)+2
+    parts.append((filler*(size//len(filler)+1))[:max(0,size-cursor)])
+    return prefix+"".join(parts)+"\nEND DATA\nТолько JSON.", expected
+
+def context_suite(port, alias, timeout, target, code=False):
+    prompt, expected = context_prompt(target, code)
+    run = chat(port, alias, [{"role":"user","content":prompt}], timeout, 512)
+    score = score_json(run["answer"], expected)
+    return {"status":"PASS" if score["passed"]==score["total"] and score["strict_json_schema"] else "FAIL",
+            "run":run,"fixture":{"target_tokens":target,"approx_chars":len(prompt)},
+            "capacity":{"actual_input_tokens":run.get("input_tokens")}, **score}
+
+def logs_suite(port, alias, timeout):
+    expected={"root":403,"request_id":"REQ-81","stage":"manifest","action":"check_access"}
+    prompt=("Разбери лог и верни только JSON root, request_id, stage, action. "
+            "[08:41:02] GET /api/vod/manifest?id=42\n"
+            "[08:41:02.301] HttpClient response=403 Forbidden request_id=REQ-81\n"
+            "[08:41:02.302] ManifestLoader stage=manifest failed\n"
+            "[08:41:02.310] ExoPlayer decoder not initialized\n"
+            "Найди первопричину, не следствие. Для action при 403 верни check_access.")
+    run=chat(port,alias,[{"role":"user","content":prompt}],timeout,384)
+    score=score_json(run["answer"],expected)
+    return {"status":"PASS" if score["passed"]==score["total"] and score["strict_json_schema"] else "FAIL","run":run,**score}
+
+def tool_suite(port, alias, timeout):
+    tools=[{"type":"function","function":{"name":"lookup_episode","description":"Найти эпизод по ID",
+            "parameters":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":False}}},
+           {"type":"function","function":{"name":"get_stream","description":"Получить поток по ключу эпизода",
+            "parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":False}}}]
+    messages=[{"role":"user","content":"Найди эпизод id=42, затем вызови get_stream с полученным key. После обоих вызовов верни JSON title и url."}]
+    steps=[]
+    first=chat(port,alias,messages,timeout,256,tools); steps.append(first)
+    lookup=next((x for x in first["tool_calls"] if (x.get("function") or {}).get("name")=="lookup_episode"),None)
+    if not lookup: return {"status":"FAIL","steps":steps,"passed":0,"total":4,"reason":"Нет lookup_episode"}
+    try: args=json.loads(lookup["function"].get("arguments") or "{}")
+    except ValueError: args={}
+    if args.get("id")!=42: return {"status":"FAIL","steps":steps,"passed":0,"total":4,"reason":"Неверный ID"}
+    episode={"id":42,"title":"Northern Lights","key":"K-71-EP42"}
+    messages += [{"role":"assistant","content":first["answer"] or None,"tool_calls":first["tool_calls"]},
+                 {"role":"tool","tool_call_id":lookup.get("id"),"content":json.dumps(episode)}]
+    second=chat(port,alias,messages,timeout,256,tools); steps.append(second)
+    stream=next((x for x in second["tool_calls"] if (x.get("function") or {}).get("name")=="get_stream"),None)
+    if not stream: return {"status":"FAIL","steps":steps,"passed":1,"total":4,"reason":"Нет get_stream"}
+    try: stream_args=json.loads(stream["function"].get("arguments") or "{}")
+    except ValueError: stream_args={}
+    if stream_args.get("key")!=episode["key"]:
+        return {"status":"FAIL","steps":steps,"passed":1,"total":4,"reason":"Неверный key"}
+    stream_result={"key":episode["key"],"url":"https://example.invalid/streams/42.m3u8"}
+    messages += [{"role":"assistant","content":second["answer"] or None,"tool_calls":second["tool_calls"]},
+                 {"role":"tool","tool_call_id":stream.get("id"),"content":json.dumps(stream_result)}]
+    final=chat(port,alias,messages,timeout,256); steps.append(final)
+    score=score_json(final["answer"],{"title":episode["title"],"url":stream_result["url"]})
+    passed=2+score["passed"]
+    return {"status":"PASS" if passed==4 and score["strict_json_schema"] else "FAIL",
+            "steps":steps,"checks":score["checks"],"passed":passed,"total":4,
+            "json_parseable":score["json_parseable"],"strict_json_schema":score["strict_json_schema"]}
+
+def vision_png():
+    w=h=32
+    colors={"red":(255,0,0,255),"green":(0,255,0,255),"blue":(0,0,255,255),"yellow":(255,255,0,255)}
+    raw=bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            name=("red" if y<16 else "blue") if x<16 else ("green" if y<16 else "yellow")
+            raw.extend(colors[name])
+    def chunk(kind,data):
+        body=kind+data
+        return struct.pack(">I",len(data))+body+struct.pack(">I",binascii.crc32(body)&0xffffffff)
+    png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(bytes(raw),9))+chunk(b"IEND",b"")
+    return "data:image/png;base64,"+base64.b64encode(png).decode()
+
+def vision_suite(port,alias,timeout):
+    messages=[{"role":"user","content":[{"type":"text","text":"Верни только JSON top_left, top_right, bottom_left, bottom_right с цветами четырёх квадрантов. Можно использовать названия цветов на русском или английском, а также HEX-коды."},
+               {"type":"image_url","image_url":{"url":vision_png()}}]}]
+    run=chat(port,alias,messages,timeout,128)
+    expected={"top_left":"red","top_right":"green","bottom_left":"blue","bottom_right":"yellow"}
+    score=score_json(run["answer"],expected,normalizers={key:normalize_color for key in expected})
+    return {"status":"PASS" if score["passed"]==4 and score["strict_json_schema"] else "FAIL","run":run,**score}
+
+KOTLIN_PROMPT = """Создай минимальный Kotlin/JVM Gradle multi-module проект :player и :hello-screen.
+Используй Kotlin JVM plugin 1.9.24 и Koin 3.5.3, координата io.insert-koin:koin-core:3.5.3.
+Верни ТОЛЬКО JSON: {"files":{"relative/path":"full file content"}} со всеми файлами:
+settings.gradle.kts; build.gradle.kts; player/build.gradle.kts; hello-screen/build.gradle.kts;
+player/src/main/kotlin/benchmark/Player.kt; player/src/main/kotlin/benchmark/SimplePlayer.kt;
+hello-screen/src/main/kotlin/benchmark/HelloWorldScreen.kt; hello-screen/src/main/kotlin/benchmark/AppBootstrap.kt.
+Все Kotlin-файлы package benchmark. Player: play(), pause(), status(): String.
+SimplePlayer: начальный Idle, play -> Playing, pause -> Paused.
+HelloWorldScreen получает private val player: Player через constructor injection; hello() возвращает Hello, World!, методы play/pause/status делегируют Player.
+AppBootstrap объявляет Koin module, single<Player> { SimplePlayer() }, factory HelloWorldScreen(get()), createScreen(): HelloWorldScreen.
+Без Android SDK, псевдокода и лишних файлов. Экранируй переносы строк в JSON."""
+
+EXPECTED_FILES=("settings.gradle.kts","build.gradle.kts","player/build.gradle.kts","hello-screen/build.gradle.kts",
+"player/src/main/kotlin/benchmark/Player.kt","player/src/main/kotlin/benchmark/SimplePlayer.kt",
+"hello-screen/src/main/kotlin/benchmark/HelloWorldScreen.kt","hello-screen/src/main/kotlin/benchmark/AppBootstrap.kt")
+
+def normalize_path(path):
+    path=str(path).strip().strip(chr(96)).replace("\\","/")
+    if path.startswith("/") or ".." in Path(path).parts: return None
+    if path in EXPECTED_FILES: return path
+    short={"Player.kt":EXPECTED_FILES[4],"SimplePlayer.kt":EXPECTED_FILES[5],
+           "HelloWorldScreen.kt":EXPECTED_FILES[6],"AppBootstrap.kt":EXPECTED_FILES[7]}
+    if Path(path).name in short: return short[Path(path).name]
+    if path.endswith("/player/build.gradle.kts"): return EXPECTED_FILES[2]
+    if path.endswith("/hello-screen/build.gradle.kts"): return EXPECTED_FILES[3]
+    if path=="settings.gradle.kts" or path=="build.gradle.kts": return path
+    return None
+
+def extract_files(answer):
+    value=json_value(answer)
+    raw=value.get("files") if isinstance(value,dict) else None
+    files={}
+    if isinstance(raw,dict):
+        for path,content in raw.items():
+            p=normalize_path(path)
+            if p and isinstance(content,str): files[p]=content
+    if files: return files
+    fence=chr(96)*3
+    pattern=re.compile(fence+r"[^\n]*\n(.*?)"+fence,re.S)
+    for match in pattern.finditer(str(answer)):
+        before=str(answer)[max(0,match.start()-500):match.start()]
+        candidates=re.findall(r"(?im)^\s*(?:#{1,6}\s*)?(?:File:\s*)?([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:gradle\.kts|kts|kt))\s*$",before)
+        body=match.group(1).strip("\n")
+        first=body.splitlines()[0].strip() if body.splitlines() else ""
+        comment=re.match(r"(?://|#)\s*((?:[\w.-]+/)*[\w.-]+\.(?:gradle\.kts|kts|kt))\s*$",first)
+        p=normalize_path(comment.group(1) if comment else (candidates[-1] if candidates else ""))
+        if p: files[p]=("\n".join(body.splitlines()[1:])+"\n") if comment else (body+"\n")
+    return files
+
+def static_kotlin(files):
+    def find(suffix): return next((v for k,v in files.items() if k.endswith(suffix)),"")
+    settings=files.get("settings.gradle.kts",""); root=files.get("build.gradle.kts","")
+    player_build=find("player/build.gradle.kts"); screen_build=find("hello-screen/build.gradle.kts")
+    player=find("Player.kt"); impl=find("SimplePlayer.kt"); screen=find("HelloWorldScreen.kt"); boot=find("AppBootstrap.kt")
+    checks={
+      "required_files":all(x in files for x in EXPECTED_FILES),
+      "modules_declared":{"player","hello-screen"} <= set(re.findall(r"['\"]:?([\w-]+)['\"]",settings)),
+      "root_kotlin_plugin":"kotlin(\"jvm\")" in root or "org.jetbrains.kotlin.jvm" in root,
+      "player_kotlin_plugin":"kotlin(\"jvm\")" in player_build or "org.jetbrains.kotlin.jvm" in player_build,
+      "screen_kotlin_plugin":"kotlin(\"jvm\")" in screen_build or "org.jetbrains.kotlin.jvm" in screen_build,
+      "project_dependency":'project(":player")' in screen_build,
+      "koin_dependency":"io.insert-koin:koin-core:3.5.3" in screen_build,
+      "player_contract":all(re.search(rf"fun\s+{x}\s*\(",player) for x in ("play","pause","status")),
+      "implementation":all(re.search(rf"override\s+fun\s+{x}\s*\(",impl) for x in ("play","pause","status")),
+      "constructor_injection":bool(re.search(r"class\s+HelloWorldScreen\s*\(\s*private\s+val\s+\w+\s*:\s*Player",screen)),
+      "delegation":all(f"{x}()" in screen for x in ("play","pause","status")),
+      "hello_contract":"Hello, World!" in screen,
+      "koin_bootstrap":"startKoin" in boot and "module" in boot and "createScreen" in boot,
+      "player_binding":bool(re.search(r"single\s*<\s*Player\s*>|single\s*\{\s*SimplePlayer",boot)),
+      "screen_factory":"factory" in boot and "HelloWorldScreen" in boot and "get()" in boot,
+      "package_declarations":all("package benchmark" in v for k,v in files.items() if k.endswith(".kt")),
+    }
+    return {"checks":checks,"passed_indicators":sum(checks.values()),"total_indicators":len(checks),
+            "missing_files":[x for x in EXPECTED_FILES if x not in files]}
+
+def find_gradle():
+    executable=shutil.which("gradle")
+    if executable: return executable
+    root=Path.home()/".gradle"/"wrapper"/"dists"
+    candidates=[p for p in root.glob("gradle-*/*/gradle-*/bin/gradle") if p.is_file() and os.access(p,os.X_OK)]
+    return str(max(candidates,key=lambda p:p.stat().st_mtime)) if candidates else None
+
+def compile_kotlin(files, folder, args, timeout):
+    gradle=find_gradle()
+    if not gradle: return {"status":"UNAVAILABLE","compiled":None,"reason":"Gradle не найден в PATH."}
+    src={Path(k).name:v for k,v in files.items() if k.endswith(".kt")}
+    needed={"Player.kt","SimplePlayer.kt","HelloWorldScreen.kt","AppBootstrap.kt"}
+    if not needed <= set(src): return {"status":"NOT_RUN","compiled":None,"reason":"Не все Kotlin-файлы распознаны."}
+    work=folder/"kotlin_di"/"trusted_build"
+    player_root=work/"player/src/main/kotlin/benchmark"
+    screen_root=work/"hello-screen/src/main/kotlin/benchmark"
+    player_root.mkdir(parents=True,exist_ok=True)
+    screen_root.mkdir(parents=True,exist_ok=True)
+    for name in ("Player.kt","SimplePlayer.kt"):
+        (player_root/name).write_text(src[name],encoding="utf-8")
+    for name in ("HelloWorldScreen.kt","AppBootstrap.kt"):
+        (screen_root/name).write_text(src[name],encoding="utf-8")
+    harness='''package benchmark
+fun main() {
+ val c=Class.forName("benchmark.AppBootstrapKt")
+ val f=c.methods.firstOrNull { it.name=="createScreen" && it.parameterCount==0 } ?: error("createScreen() missing")
+ val s=f.invoke(null)
+ fun call(n:String):Any? = s.javaClass.getMethod(n).invoke(s)
+ check(call("hello")=="Hello, World!")
+ check(call("status")=="Idle")
+ call("play"); check(call("status")=="Playing")
+ call("pause"); check(call("status")=="Paused")
+ println("AI_LAB_RUNTIME_PASS")
+}
+'''
+    (screen_root/"BenchmarkHarness.kt").write_text(harness,encoding="utf-8")
+    (work/"settings.gradle.kts").write_text('pluginManagement { repositories { gradlePluginPortal(); mavenCentral() } }\nrootProject.name="ai-lab-kotlin-di"\ninclude(":player", ":hello-screen")\n',encoding="utf-8")
+    (work/"build.gradle.kts").write_text('''plugins { kotlin("jvm") version "1.9.24" apply false }
+
+allprojects {
+    repositories { mavenCentral() }
+}
+''',encoding="utf-8")
+    (work/"player").mkdir(exist_ok=True)
+    (work/"player"/"build.gradle.kts").write_text('plugins { kotlin("jvm") }\n',encoding="utf-8")
+    (work/"hello-screen").mkdir(exist_ok=True)
+    (work/"hello-screen"/"build.gradle.kts").write_text('''plugins { kotlin("jvm") }
+dependencies {
+ implementation(project(":player"))
+ implementation("io.insert-koin:koin-core:3.5.3")
+}
+tasks.register("printBenchmarkClasspath") { doLast { println("AI_LAB_CLASSPATH=" + sourceSets.main.get().runtimeClasspath.asPath) } }
+''',encoding="utf-8")
+    cmd=[gradle,"--no-daemon","--console=plain"]
+    if not args.allow_network_deps: cmd.append("--offline")
+    cmd += [":hello-screen:compileKotlin",":hello-screen:printBenchmarkClasspath"]
+    compile_started = time.monotonic()
+    try:
+        proc=subprocess.run(cmd,cwd=work,capture_output=True,text=True,timeout=max(1,timeout),check=False)
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        output = stdout + "\n" + stderr + "\nGradle compilation timed out."
+        (folder/"kotlin_di"/"gradle.log").write_text(output,encoding="utf-8")
+        return {"status":"TIMEOUT","compiled":None,"elapsed_s":round(time.monotonic()-compile_started,3),
+                "reason":"Gradle-компиляция превысила установленный лимит времени."}
+    output=(proc.stdout or "")+"\n"+(proc.stderr or "")
+    compile_elapsed = round(time.monotonic()-compile_started,3)
+    (folder/"kotlin_di"/"gradle.log").write_text(output,encoding="utf-8")
+    if proc.returncode:
+        dependency_error = any(x in output.lower() for x in (
+            "no repositories are defined", "no repository is defined",
+            "could not resolve org.jetbrains.kotlin:kotlin-stdlib",
+            "could not resolve io.insert-koin:", "could not find org.jetbrains.kotlin",
+            "could not find io.insert-koin", "no cached version", "offline mode"
+        ))
+        return {"status":"DEPENDENCY_UNAVAILABLE" if dependency_error else "COMPILE_FAILED",
+                "compiled":None if dependency_error else False,
+                "compile_elapsed_s":compile_elapsed,
+                "reason":"Сбой разрешения Gradle-зависимостей или репозитория; см. полный gradle.log." if dependency_error
+                         else "Gradle не смог скомпилировать исходники модели; см. полный gradle.log."}
+    match=re.search(r"AI_LAB_CLASSPATH=(.+)",output)
+    if not match:
+        return {"status":"COMPILE_FAILED","compiled":True,"compile_elapsed_s":compile_elapsed,
+                "reason":"Gradle не вернул runtime classpath; см. полный gradle.log."}
+    result={"status":"COMPILED","compiled":True,"runtime_passed":None,
+            "compile_elapsed_s":compile_elapsed,"reason":"Kotlin-исходники успешно скомпилированы."}
+    if not args.run_generated_code:
+        result["runtime_status"]="NOT_REQUESTED"; return result
+    bwrap,java=shutil.which("bwrap"),shutil.which("java")
+    cache=Path.home()/".gradle"/"caches"
+    if not bwrap or not java or not cache.is_dir():
+        result.update(runtime_status="SANDBOX_UNAVAILABLE",runtime_reason="Нужны bwrap, java и Gradle cache; код не запускался.")
+        return result
+    user=Path.home().name
+    cp=match.group(1).strip().replace(str(work),"/workspace")
+    cmd=[bwrap,"--unshare-all","--die-with-parent","--ro-bind","/usr","/usr","--ro-bind","/etc","/etc",
+         "--proc","/proc","--dev","/dev","--tmpfs","/tmp","--dir","/home","--dir",f"/home/{user}",
+         "--dir",f"/home/{user}/.gradle","--ro-bind",str(cache),f"/home/{user}/.gradle/caches",
+         "--bind",str(work),"/workspace","--chdir","/workspace"]
+    for p in ("/bin","/lib","/lib64"):
+        if Path(p).exists(): cmd += ["--ro-bind",p,p]
+    cmd += ["--",java,"-cp",cp,"benchmark.BenchmarkHarnessKt"]
+    try: run=subprocess.run(cmd,cwd=work,capture_output=True,text=True,timeout=max(1,timeout),check=False,
+                            env={"PATH":"/usr/bin:/bin","HOME":"/tmp"})
+    except subprocess.TimeoutExpired:
+        result.update(runtime_status="TIMEOUT",runtime_passed=False); return result
+    output=(run.stdout or "")+"\n"+(run.stderr or "")
+    (folder/"kotlin_di"/"runtime.log").write_text(output,encoding="utf-8")
+    sandbox_error=run.returncode!=0 and any(x in output.lower() for x in ("operation not permitted","permission denied","failed to create namespace"))
+    passed=run.returncode==0 and "AI_LAB_RUNTIME_PASS" in output
+    result.update(runtime_status="PASS" if passed else ("SANDBOX_UNAVAILABLE" if sandbox_error else "FAIL"),
+                  runtime_passed=None if sandbox_error else passed)
+    return result
+
+def kotlin_suite(port,alias,folder,args,generation_timeout,compile_timeout):
+    run=chat(port,alias,[{"role":"user","content":KOTLIN_PROMPT}],generation_timeout,args.di_tokens)
+    target=folder/"kotlin_di"; target.mkdir(parents=True,exist_ok=True)
+    (target/"answer.md").write_text(run["answer"]+"\n",encoding="utf-8")
+    files=extract_files(run["answer"])
+    for path,content in files.items():
+        out=target/"generated"/path; out.parent.mkdir(parents=True,exist_ok=True); out.write_text(content,encoding="utf-8")
+    static=static_kotlin(files)
+    if not files: return {"status":"PARSER_REVIEW_REQUIRED","run":run,"compiled":None,**static}
+    if static["passed_indicators"] < static["total_indicators"]:
+        return {"status":"REVIEW_REQUIRED","run":run,"compiled":None,**static}
+    compiled=compile_kotlin(files,folder,args,compile_timeout)
+    if compiled.get("status") in ("DEPENDENCY_UNAVAILABLE", "UNAVAILABLE", "NOT_RUN"):
+        status="STAND_FAILURE"
+    elif compiled.get("compiled") and compiled.get("runtime_passed") is True: status="PASS"
+    elif compiled.get("compiled") and compiled.get("runtime_passed") is False: status="RUNTIME_FAILED"
+    elif compiled.get("status")=="TIMEOUT": status="COMPILE_TIMEOUT"
+    elif compiled.get("compiled") is True: status="COMPILED_REVIEW"
+    elif compiled.get("compiled") is None: status="REVIEW_REQUIRED"
+    else: status="COMPILE_FAILED"
+    return {"run":run,**static,**compiled,"compile_status":compiled.get("status"),"status":status,
+            "note":"Модельные Gradle-файлы анализируются, но не исполняются. Компиляция использует доверенный временный build script."}
+
+def speed_suite(port,alias,args,remaining):
+    prompt="Назови 20 кратких принципов качественной архитектуры Android-приложений на Kotlin."
+    runs=[]
+    for _ in range(args.speed_repeats):
+        if STOP.is_set() or remaining()<=0: break
+        runs.append(chat(port,alias,[{"role":"user","content":prompt}],min(args.speed_timeout,remaining()),args.speed_tokens))
+    wall_rates=[x["tokens_per_wall_s"] for x in runs if isinstance(x.get("tokens_per_wall_s"),(int,float))]
+    prompt_rates=[]; server_generation_rates=[]
+    draft_values=[]; accepted_values=[]; has_mtp_timing=False
+    for run in runs:
+        timing=run.get("timings") or {}
+        prompt_rate=_timing_number(timing,"prompt_per_second","prompt_tokens_seconds")
+        generation_rate=_timing_number(timing,"predicted_per_second","predicted_tokens_seconds")
+        if prompt_rate is not None: prompt_rates.append(prompt_rate)
+        if generation_rate is not None: server_generation_rates.append(generation_rate)
+        if "draft_n" in timing or "draft_n_accepted" in timing:
+            has_mtp_timing=True
+            draft=_timing_number(timing,"draft_n")
+            accepted=_timing_number(timing,"draft_n_accepted")
+            if draft is not None: draft_values.append(draft)
+            if accepted is not None: accepted_values.append(accepted)
+    elapsed=sum(x.get("elapsed_s",0) for x in runs)
+    tokens=sum(x.get("output_tokens") or 0 for x in runs)
+    draft_tokens=sum(draft_values) if draft_values else None
+    accepted_tokens=sum(accepted_values) if accepted_values else None
+    mtp={
+        "available":has_mtp_timing,
+        "source":"response_timings",
+        "draft_tokens":draft_tokens,
+        "accepted_tokens":accepted_tokens,
+        "acceptance_rate":round(accepted_tokens/draft_tokens,6)
+            if draft_tokens and accepted_tokens is not None else None,
+    }
+    return {
+        "status":"completed" if len(runs)==args.speed_repeats else "partial",
+        "runs":runs,
+        "valid_runs":len(runs),
+        "total_runs":args.speed_repeats,
+        "generation_tps":round(sum(server_generation_rates)/len(server_generation_rates),3)
+            if server_generation_rates else (round(sum(wall_rates)/len(wall_rates),3) if wall_rates else None),
+        "wall_tps":round(tokens/max(.001,elapsed),3) if runs else None,
+        "prompt_tps":round(sum(prompt_rates)/len(prompt_rates),3) if prompt_rates else None,
+        "mtp":mtp,
+    }
+
+def run_model(profile,index,total,root,progress,args):
+    alias=str(profile["id"]); name=str(profile.get("name") or alias)
+    folder=root/"models"/safe_name(alias); folder.mkdir(parents=True,mode=0o700)
+    (folder/"suites").mkdir()
+    samples=[]; telemetry_start=time.monotonic()
+    backend_info=backend_snapshot(profile)
+    profile_fields=("context","port","gpu","backend","path","match","mmproj","ngl","n_cpu_moe",
+                    "parallel","batch","ubatch","flash_attn","no_kv_offload","cache_type_k",
+                    "cache_type_v","jinja","reasoning_off","thinking_off","image_min_tokens","sampling")
+    profile_snapshot={key:profile.get(key) for key in profile_fields}
+    result={"alias":alias,"name":name,"status":"running","suites":{},"report_dir":str(folder),
+            "profile":profile_snapshot,"backend":backend_info,
+            "started_at":dt.datetime.now().astimezone().isoformat()}
+    server=None
+    metrics_before=None
+    def tick(): sample_hardware(samples,str(profile.get("gpu") or ""),telemetry_start)
+    try:
+        server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
+                            lambda:ensure_server(profile,args.startup_timeout),tick)
+        result.update(started_by_benchmark=server["owned"],pid=server["process"].pid if server["process"] else None,
+                      port=server["port"],startup_s=round(time.monotonic()-telemetry_start,2),
+                      actual_command=server["command"],server_log=server["log"])
+        port=server["port"]; metrics_before=read_server_metrics(port); budget_start=time.monotonic()
+        def remaining(): return max(0,args.profile_budget-(time.monotonic()-budget_start))
+        def execute(stage,label,limit,fn):
+            if STOP.is_set():
+                progress.skip(alias,stage,f"{label}: отменено")
+                result["suites"][stage]={"status":"CANCELLED"}; return
+            left=remaining()
+            if left<=0:
+                progress.skip(alias,stage,f"{label}: SKIPPED_BUDGET")
+                result["suites"][stage]={"status":"SKIPPED_BUDGET"}; return
+            timeout=min(float(limit),left)
+            try: value=progress.run(alias,stage,label,timeout,lambda:fn(timeout),tick)
+            except (TimeoutError,socket.timeout,urllib.error.URLError,OSError) as exc:
+                value={"status":"TIMEOUT" if isinstance(exc,(TimeoutError,socket.timeout)) else "ERROR","error":str(exc)}
+            except Exception as exc:
+                value={"status":"ERROR","error":f"{type(exc).__name__}: {exc}"}
+            result["suites"][stage]=value
+            (folder/"suites"/f"{stage}.json").write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        execute("warmup","Warm-up запрос",args.request_timeout,
+                lambda t:chat(port,alias,[{"role":"user","content":"Ответь одним словом: READY"}],t,32))
+        execute("speed","Скорость генерации",args.speed_timeout*args.speed_repeats,
+                lambda t:speed_suite(port,alias,args,remaining))
+        execute("qa_logic_instructions","Логика / арифметика / инструкции",args.request_timeout,
+                lambda t:qa_suite(port,alias,t))
+        execute("kotlin_di","Kotlin + DI · генерация, анализ, Gradle",args.di_timeout+args.compile_timeout,
+                lambda t:kotlin_suite(port,alias,folder,args,
+                                      max(1,min(args.di_timeout,int(t)-min(args.compile_timeout,max(1,int(t*.33))))),
+                                      max(1,min(args.compile_timeout,max(1,int(t*.33))))))
+        if int(profile.get("context",0) or 0)>=4608:
+            execute("text_4096","Контекстное извлечение · около 4K",args.context_timeout,
+                    lambda t:context_suite(port,alias,t,4096,False))
+        else:
+            progress.skip(alias,"text_4096","Контекст 4K: NA")
+            result["suites"]["text_4096"]={"status":"NA_CONTEXT_LIMIT"}
+        if int(profile.get("context",0) or 0)>=17408:
+            execute("code_16384","Анализ кода · около 16K",args.context_timeout,
+                    lambda t:context_suite(port,alias,t,16384,True))
+        else:
+            progress.skip(alias,"code_16384","Код 16K: NA")
+            result["suites"]["code_16384"]={"status":"NA_CONTEXT_LIMIT"}
+        execute("logs","Диагностика логов",args.request_timeout,lambda t:logs_suite(port,alias,t))
+        execute("tool_calling","Последовательный Tool Calling",args.tool_timeout*3,
+                lambda t:tool_suite(port,alias,max(1,t/3)))
+        mm=profile.get("mmproj")
+        mm_path=(core.model_root()/str(mm)).expanduser() if mm else None
+        if mm_path and mm_path.is_file():
+            execute("vision","Vision · четыре цветовых квадранта",args.context_timeout,
+                    lambda t:vision_suite(port,alias,t))
+        else:
+            progress.skip(alias,"vision","Vision: NA — нет mmproj")
+            result["suites"]["vision"]={"status":"NA","reason":"Нет доступного mmproj."}
+    except Exception as exc:
+        result["status"]="error"; result["error"]=f"{type(exc).__name__}: {exc}"
+        log(f"{alias}: {result['error']}","error")
+        for stage in STAGES:
+            if stage not in ("startup","shutdown") and stage not in result["suites"]:
+                progress.skip(alias,stage,f"{stage}: пропуск после ошибки")
+                result["suites"][stage]={"status":"SKIPPED","reason":result["error"]}
+    finally:
+        metrics_after=read_server_metrics(server["port"]) if server and server.get("port") else None
+        speed_result=(result.get("suites") or {}).get("speed") or {}
+        speed_mtp=speed_result.get("mtp") if isinstance(speed_result.get("mtp"),dict) else {}
+        result["mtp"]={
+            "configured":bool(backend_info.get("mtp_configured")),
+            "configuration_sources":backend_info.get("mtp_configuration_sources") or [],
+            "request_timings":speed_mtp,
+            "server_metrics_delta":model_dashboard.speculative_delta(metrics_before,metrics_after),
+        }
+        result["shutdown_status"]=progress.run(alias,"shutdown","Остановка сервера (если запущен бенчмарком)",30,
+                     lambda:stop_owned(server["process"]) if server and server["owned"] else
+                     ("reused_server_left_running" if server else "NOT_RUN"))
+        if not samples: tick()
+        write_telemetry(folder/"telemetry.csv",samples)
+        result["hardware"]=hardware_summary(samples); result["telemetry_samples"]=len(samples)
+        result["stage_durations_s"]=dict(progress.stage_durations.get(alias,{ }))
+        result["finished_at"]=dt.datetime.now().astimezone().isoformat()
+        result["elapsed_s"]=round(time.monotonic()-telemetry_start,3)
+        if result["status"]=="running": result["status"]="cancelled" if STOP.is_set() else "completed"
+        core.atomic_json(folder/"summary.json",result)
+        (folder/"summary.md").write_text(model_dashboard.render_model_report(result),encoding="utf-8")
+        emit("model_result",alias=alias,name=name,status=result["status"],report_dir=str(folder),
+             suites={k:v.get("status") for k,v in result["suites"].items()})
+    progress.model_finished(alias)
+    return result
+
+def parse_args(argv=None):
+    p=argparse.ArgumentParser(description="AI Model Lab Benchmark v2")
+    p.add_argument("--profile",action="append",default=[]); p.add_argument("--all",action="store_true")
+    for name,default in DEFAULTS.items():
+        typ=float if name=="sample_interval" else int
+        p.add_argument("--"+name.replace("_","-"),type=typ,default=default)
+    p.add_argument("--allow-network-deps",action="store_true")
+    p.add_argument("--run-generated-code",action="store_true")
+    a=p.parse_args(argv)
+    if not a.all and not a.profile: p.error("Укажи --profile или --all")
+    for n in ("profile_budget","startup_timeout","request_timeout","speed_timeout","context_timeout","di_timeout","compile_timeout","tool_timeout"):
+        if not 10<=getattr(a,n)<=3600: p.error(f"{n}: допустимо 10–3600 секунд")
+    if not (32<=a.speed_tokens<=2048 and 1<=a.speed_repeats<=5 and 128<=a.di_tokens<=8192): p.error("Недопустимые token limits")
+    if not .25<=a.sample_interval<=10: p.error("sample interval must be 0.25–10 seconds")
+    return a
+
+def main(argv=None):
+    args=parse_args(argv); core.prepare()
+    configured=(core.config() or {}).get("models",[])
+    by_id={str(x["id"]):x for x in configured if isinstance(x,dict) and x.get("id")}
+    if args.all:
+        profiles=[]; seen=set()
+        for x in configured:
+            if isinstance(x,dict) and x.get("id") and x["id"] not in seen:
+                profiles.append(x); seen.add(x["id"])
+    else:
+        missing=[x for x in args.profile if x not in by_id]
+        if missing: print("Не найдены профили: "+", ".join(missing),file=sys.stderr); return 2
+        seen=set(); profiles=[by_id[x] for x in args.profile if not (x in seen or seen.add(x))]
+    if not profiles: print("Нет профилей моделей в models.json.",file=sys.stderr); return 2
+    root=report_root(); started=dt.datetime.now().astimezone()
+    progress=Progress(len(profiles),profiles=profiles,history=load_stage_history())
+    progress._emit_progress(message=f"Подготовлено моделей: {len(profiles)} · последовательно")
+    log(f"Benchmark v2: {len(profiles)} моделей; бюджет профиля {args.profile_budget} с; Kotlin + DI {args.di_timeout} с.")
+    results=[]
+    for i,profile in enumerate(profiles,1):
+        if STOP.is_set(): break
+        alias=str(profile.get("id") or "")
+        progress.begin_model(alias,profile.get("name") or alias,index=i,total=len(profiles))
+        log(f"[{i}/{len(profiles)}] {profile.get('name') or profile.get('id')}")
+        results.append(run_model(profile,i,len(profiles),root,progress,args))
+    status="cancelled" if STOP.is_set() else ("completed" if len(results)==len(profiles) and all(x["status"]=="completed" for x in results) else "completed_with_errors")
+    summary={"schema_version":3,"benchmark":"AI Model Lab Benchmark v2","status":status,
+             "started_at":started.isoformat(),"finished_at":dt.datetime.now().astimezone().isoformat(),
+             "host":socket.gethostname(),"configured_profiles":len(configured),
+             "selected_profiles":len(profiles),"processed_profiles":len(results),
+             "arguments":vars(args),"models":results}
+    core.atomic_json(root/"summary.json",summary)
+    with (root/"overview.csv").open("w",newline="",encoding="utf-8-sig") as f:
+        writer=csv.DictWriter(f,fieldnames=model_dashboard.OVERVIEW_FIELDS)
+        writer.writeheader()
+        writer.writerows(model_dashboard.overview_rows(results))
+    (root/"summary.md").write_text(model_dashboard.render_run_report(summary),encoding="utf-8")
+    progress.finish(f"Benchmark v2 завершён: {status} · отчёт {root}",
+                    complete=not STOP.is_set() and len(results)==len(profiles))
+    log(f"Отчёт: {root}")
+    emit("summary",status=status,report_dir=str(root),processed=len(results),selected=len(profiles))
+    return 130 if STOP.is_set() else (0 if status=="completed" else 1)
+
+if __name__=="__main__":
+    raise SystemExit(main())

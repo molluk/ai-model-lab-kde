@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 
-APP_VERSION = "3.10+dev"
+APP_VERSION = "3.11+dev"
 MANIFEST = "build_info.json"
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 

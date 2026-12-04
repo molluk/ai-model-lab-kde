@@ -2,6 +2,7 @@
 """AI Model Lab KDE — Qt6 frontend for standalone local AI laboratory."""
 from __future__ import annotations
 import json
+import codecs
 import sys
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ try:
         QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
         QComboBox, QLineEdit, QSpinBox, QFileDialog, QMessageBox, QTextEdit, QSplitter,
         QTableWidget, QTableWidgetItem, QHeaderView, QFormLayout, QAbstractItemView,
-        QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog, QWidgetAction
+        QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog, QWidgetAction, QListWidget, QListWidgetItem, QProgressBar
     )
     from PySide6.QtCore import QUrl
 except ImportError:
@@ -28,7 +29,7 @@ except ImportError:
             QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
             QComboBox, QLineEdit, QSpinBox, QFileDialog, QMessageBox, QTextEdit, QSplitter,
             QTableWidget, QTableWidgetItem, QHeaderView, QFormLayout, QAbstractItemView,
-            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog
+            QScrollArea, QCheckBox, QDoubleSpinBox, QSystemTrayIcon, QMenu, QDialog, QPlainTextEdit, QDialogButtonBox, QStyle, QToolButton, QInputDialog, QListWidget, QListWidgetItem, QProgressBar
         )
     except ImportError:
         print('Qt6 Python required. On CachyOS/Arch run: sudo pacman -S pyside6', file=sys.stderr)
@@ -40,6 +41,7 @@ import backend_manager
 import model_catalog
 import model_maintenance
 import model_folders
+import model_dashboard
 import client_launcher
 import custom_services
 import shutdown_manager
@@ -166,6 +168,96 @@ class Sparkline(QWidget):
         p.setPen(QPen(QColor('#69b6ff'), 2))
         for (x1, y1), (x2, y2) in zip(points, points[1:]):
             p.drawLine(x1, y1, x2, y2)
+
+
+class TelemetryPlot(QWidget):
+    """Lightweight Qt painter chart for a selected benchmark telemetry series."""
+    METRICS = {
+        "gpu_percent": ("GPU", "%"),
+        "vram_mib": ("VRAM", "MiB"),
+        "ram_gib": ("RAM", "GiB"),
+        "power_w": ("Мощность", "W"),
+        "temperature_c": ("Температура", "°C"),
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.samples = []
+        self.metric = "gpu_percent"
+        self.setMinimumSize(420, 210)
+
+    def set_samples(self, samples, metric=None):
+        self.samples = list(samples or [])
+        if metric in self.METRICS:
+            self.metric = metric
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#1a2333"))
+        title, unit = self.METRICS.get(self.metric, (self.metric, ""))
+        painter.setPen(QColor("#e9f0fb"))
+        painter.setFont(QFont("Sans", 10, QFont.Weight.DemiBold))
+        painter.drawText(14, 23, f"{title} · {unit}")
+
+        values = []
+        for row in self.samples:
+            value = row.get(self.metric)
+            seconds = row.get("seconds")
+            if isinstance(value, (int, float)) and isinstance(seconds, (int, float)):
+                values.append((float(seconds), float(value)))
+        if not values:
+            painter.setPen(QColor("#a1b4cf"))
+            painter.setFont(QFont("Sans", 10))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Нет данных телеметрии для выбранного отчёта")
+            return
+        if len(values) == 1:
+            painter.setPen(QColor("#a1b4cf"))
+            painter.drawText(14, 45, f"Одна точка: {values[0][1]:.2f} {unit}")
+            return
+
+        left, top = 58, 48
+        right, bottom = max(left + 2, self.width() - 18), max(top + 2, self.height() - 34)
+        low = min(value for _, value in values)
+        high = max(value for _, value in values)
+        if high <= low:
+            pad = max(abs(high) * 0.08, 1.0)
+            low -= pad
+            high += pad
+        else:
+            pad = (high - low) * 0.08
+            low -= pad
+            high += pad
+        first_time, last_time = values[0][0], values[-1][0]
+        span = max(0.001, last_time - first_time)
+
+        painter.setFont(QFont("Sans", 8))
+        for index in range(5):
+            fraction = index / 4
+            y = int(bottom - fraction * (bottom - top))
+            tick = low + fraction * (high - low)
+            painter.setPen(QPen(QColor("#34465f"), 1))
+            painter.drawLine(left, y, right, y)
+            painter.setPen(QColor("#a1b4cf"))
+            painter.drawText(5, y + 4, f"{tick:.1f}")
+
+        points = []
+        for seconds, value in values:
+            x = left + (seconds - first_time) / span * (right - left)
+            y = bottom - (value - low) / (high - low) * (bottom - top)
+            points.append((int(x), int(y)))
+        painter.setPen(QPen(QColor("#69b6ff"), 2))
+        for first, second in zip(points, points[1:]):
+            painter.drawLine(first[0], first[1], second[0], second[1])
+        painter.setBrush(QColor("#69b6ff"))
+        for x, y in (points[0], points[-1]):
+            painter.drawEllipse(x - 3, y - 3, 6, 6)
+        painter.setPen(QColor("#a1b4cf"))
+        painter.drawText(left, self.height() - 10, f"{first_time:.0f} с")
+        painter.drawText(max(left + 5, right - 55), self.height() - 10, f"{last_time:.0f} с")
+        painter.setPen(QColor("#e9f0fb"))
+        painter.drawText(right - 145, 23, f"последнее: {values[-1][1]:.2f} {unit}")
 
 
 
@@ -310,6 +402,10 @@ class Window(QMainWindow):
         self.browser_mode_controls = {sid: [] for sid in service_browser.SERVICES}
         self.jobs = []
         self.proc = None
+        self.benchmark_v2_buffer = ""
+        self.benchmark_v2_decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.benchmark_v2_cancel_requested = False
+        self.benchmark_v2_active = False
         self.model_action_busy = False
         self.editor_loading = False
         self.editor_dirty = False
@@ -400,6 +496,9 @@ class Window(QMainWindow):
         self.tabs.addTab(self.tab_results, T('📊 Отчёты'))
         self.tab_settings = self.build_settings()
         self.tabs.addTab(self.tab_settings, T('🔧 Настройки'))
+        # Added after Settings so existing tab indexes and tray actions remain stable.
+        self.tab_lab = self.build_lab()
+        self.tabs.addTab(self.tab_lab, T('📈 Паспорта моделей'))
 
         # Persistent build identity, visible even when the selected tab changes.
         footer = QHBoxLayout()
@@ -1841,10 +1940,110 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(580)
+        content.setMinimumHeight(1120)
         l = QVBoxLayout(content)
         w.setWidget(content)
-        options = QGroupBox(T('Встроенные бенчмарки (файлы и отчёты внутри AI Model Lab)'))
+
+        # Benchmark v2: sequential, multi-profile test run with structured progress.
+        v2 = QGroupBox(T('Benchmark v2 — последовательное сравнение одной, нескольких или всех моделей'))
+        v2_layout = QVBoxLayout(v2)
+        intro = QLabel(T('Отметь одну или несколько моделей. Бенчмарк сам запустит остановленные профили, проверит их по очереди и остановит только серверы, которые запустил сам. Уже работающие модели останутся запущенными.'))
+        intro.setWordWrap(True)
+        v2_layout.addWidget(intro)
+        self.bench_v2_models = QListWidget()
+        self.bench_v2_models.setMinimumHeight(120)
+        self.bench_v2_models.setMaximumHeight(190)
+        self.bench_v2_models.setToolTip(T('Можно отметить одну модель, несколько или выбрать все.'))
+        v2_layout.addWidget(self.bench_v2_models)
+
+        select_row = QHBoxLayout()
+        select_row.addWidget(btn(T('Выбрать все модели'), self.select_all_benchmark_v2, slim=True))
+        select_row.addWidget(btn(T('Снять все отметки'), self.clear_benchmark_v2_selection, slim=True))
+        select_row.addStretch()
+        v2_layout.addLayout(select_row)
+
+        timeout_grid = QGridLayout()
+        timeout_grid.addWidget(QLabel(T('Общий бюджет на профиль, с')), 0, 0)
+        self.bench_v2_profile_budget = QSpinBox()
+        self.bench_v2_profile_budget.setRange(180, 3600)
+        self.bench_v2_profile_budget.setValue(int(self.settings_data.get('benchmark_v2_profile_budget', 600)))
+        timeout_grid.addWidget(self.bench_v2_profile_budget, 0, 1)
+        timeout_grid.addWidget(QLabel(T('Обычный запрос, с')), 0, 2)
+        self.bench_v2_request_timeout = QSpinBox()
+        self.bench_v2_request_timeout.setRange(10, 600)
+        self.bench_v2_request_timeout.setValue(int(self.settings_data.get('benchmark_v2_request_timeout', 60)))
+        timeout_grid.addWidget(self.bench_v2_request_timeout, 0, 3)
+        timeout_grid.addWidget(QLabel(T('Kotlin + DI, генерация, с')), 1, 0)
+        self.bench_v2_di_timeout = QSpinBox()
+        self.bench_v2_di_timeout.setRange(30, 1200)
+        self.bench_v2_di_timeout.setValue(int(self.settings_data.get('benchmark_v2_di_timeout', 240)))
+        timeout_grid.addWidget(self.bench_v2_di_timeout, 1, 1)
+        timeout_grid.addWidget(QLabel(T('Контекстный запрос, с')), 1, 2)
+        self.bench_v2_context_timeout = QSpinBox()
+        self.bench_v2_context_timeout.setRange(10, 600)
+        self.bench_v2_context_timeout.setValue(int(self.settings_data.get('benchmark_v2_context_timeout', 120)))
+        timeout_grid.addWidget(self.bench_v2_context_timeout, 1, 3)
+        timeout_grid.addWidget(QLabel(T('Tool Calling, один вызов, с')), 2, 0)
+        self.bench_v2_tool_timeout = QSpinBox()
+        self.bench_v2_tool_timeout.setRange(10, 600)
+        self.bench_v2_tool_timeout.setValue(int(self.settings_data.get('benchmark_v2_tool_timeout', 90)))
+        timeout_grid.addWidget(self.bench_v2_tool_timeout, 2, 1)
+        v2_layout.addLayout(timeout_grid)
+
+        self.bench_v2_allow_network = QCheckBox(T('Разрешить Gradle загружать зависимости из сети'))
+        self.bench_v2_allow_network.setChecked(bool(self.settings_data.get('benchmark_v2_allow_network', False)))
+        v2_layout.addWidget(self.bench_v2_allow_network)
+        self.bench_v2_run_code = QCheckBox(T('Разрешить Runtime-запуск сгенерированного Kotlin-кода в bubblewrap'))
+        self.bench_v2_run_code.setChecked(bool(self.settings_data.get('benchmark_v2_run_code', False)))
+        v2_layout.addWidget(self.bench_v2_run_code)
+
+        v2_buttons = QHBoxLayout()
+        self.bench_v2_run_btn = btn(T('▶ Запустить Benchmark v2'), self.launch_benchmark_v2, True)
+        self.bench_v2_cancel_btn = btn(T('⏹ Остановить Benchmark v2'), self.cancel_benchmark_v2, False, True)
+        self.bench_v2_cancel_btn.setEnabled(False)
+        v2_buttons.addWidget(self.bench_v2_run_btn)
+        v2_buttons.addWidget(self.bench_v2_cancel_btn)
+        v2_buttons.addWidget(btn(T('📁 Папка отчётов'), lambda: self.open_url(core.REPORTS.as_uri())))
+        v2_layout.addLayout(v2_buttons)
+
+        self.bench_v2_progress = QProgressBar()
+        self.bench_v2_progress.setRange(0, 100)
+        self.bench_v2_progress.setValue(0)
+        self.bench_v2_progress.setFormat(T('Общий прогресс: ') + '%p%')
+        v2_layout.addWidget(self.bench_v2_progress)
+        self.bench_v2_models_progress = QProgressBar()
+        self.bench_v2_models_progress.setRange(0, 100)
+        self.bench_v2_models_progress.setValue(0)
+        self.bench_v2_models_progress.setFormat(T('Общий прогресс моделей: ') + '%p%')
+        v2_layout.addWidget(self.bench_v2_models_progress)
+        self.bench_v2_model_progress = QProgressBar()
+        self.bench_v2_model_progress.setRange(0, 100)
+        self.bench_v2_model_progress.setValue(0)
+        self.bench_v2_model_progress.setFormat(T('Текущая модель: ') + '%p%')
+        v2_layout.addWidget(self.bench_v2_model_progress)
+        self.bench_v2_stage_progress = QProgressBar()
+        self.bench_v2_stage_progress.setRange(0, 100)
+        self.bench_v2_stage_progress.setValue(0)
+        self.bench_v2_stage_progress.setFormat(T('Текущий этап: ') + '%p%')
+        v2_layout.addWidget(self.bench_v2_stage_progress)
+        self.bench_v2_live_details = QLabel(T('Модель, этап, затраченное время и ETA появятся здесь.'))
+        self.bench_v2_live_details.setWordWrap(True)
+        self.bench_v2_live_details.setObjectName('Subheader')
+        v2_layout.addWidget(self.bench_v2_live_details)
+        self.bench_v2_status = QLabel(T('Ожидание'))
+        self.bench_v2_status.setWordWrap(True)
+        self.bench_v2_status.setObjectName('Subheader')
+        v2_layout.addWidget(self.bench_v2_status)
+        self.bench_v2_output = QPlainTextEdit()
+        self.bench_v2_output.setReadOnly(True)
+        self.bench_v2_output.setMaximumBlockCount(3000)
+        self.bench_v2_output.setMaximumHeight(190)
+        self.bench_v2_output.setPlaceholderText(T('Здесь появятся результаты этапов. Текущий процесс и процент обновляются отдельно, без новых строк в журнале.'))
+        v2_layout.addWidget(self.bench_v2_output)
+        l.addWidget(v2)
+
+        # Preserve the original single-instance tests for focused/manual checks.
+        options = QGroupBox(T('Классические одиночные тесты (для уже запущенной модели)'))
         form = QGridLayout(options)
         form.addWidget(QLabel(T('Испытание')), 0, 0)
         self.test_kind = QComboBox()
@@ -1889,7 +2088,249 @@ class Window(QMainWindow):
         self.test_output.setReadOnly(True)
         self.test_output.setPlaceholderText(T('Здесь будет вывод теста, результаты записываются в папку data/reports/'))
         l.addWidget(self.test_output, 1)
+        self.refresh_benchmark_v2_profiles()
         return w
+
+    def refresh_benchmark_v2_profiles(self):
+        if not hasattr(self, 'bench_v2_models'):
+            return
+        previous = {}
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            previous[item.data(Qt.ItemDataRole.UserRole)] = item.checkState()
+        profiles = (core.config() or {}).get('models', [])
+        signature = tuple((p.get('id'), p.get('name'), p.get('context'), p.get('port'),
+                           p.get('gpu'), p.get('backend')) for p in profiles if isinstance(p, dict) and p.get('id'))
+        if signature == getattr(self, '_benchmark_v2_profile_signature', None):
+            return
+        self._benchmark_v2_profile_signature = signature
+        self.bench_v2_models.clear()
+        for profile in profiles:
+            if not isinstance(profile, dict) or not profile.get('id'):
+                continue
+            alias = str(profile['id'])
+            context = int(profile.get('context', 0) or 0)
+            label = (f"{profile.get('name') or alias} · {alias} · "
+                     f"{context // 1024}K · GPU {profile.get('gpu') or 'авто'} · :{profile.get('port', 8080)}")
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, alias)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(previous.get(alias, Qt.CheckState.Unchecked))
+            self.bench_v2_models.addItem(item)
+        if not self.bench_v2_models.count():
+            empty = QListWidgetItem(T('Профили моделей не найдены'))
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.bench_v2_models.addItem(empty)
+
+    def select_all_benchmark_v2(self):
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                item.setCheckState(Qt.CheckState.Checked)
+
+    def clear_benchmark_v2_selection(self):
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                item.setCheckState(Qt.CheckState.Unchecked)
+
+    def launch_benchmark_v2(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        selected = []
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            alias = item.data(Qt.ItemDataRole.UserRole)
+            if alias and item.checkState() == Qt.CheckState.Checked:
+                selected.append(str(alias))
+        if not selected:
+            QMessageBox.warning(self, T('Benchmark v2'), T('Отметь хотя бы одну модель для испытания.'))
+            return
+        script = core.ROOT / 'benchmark_v2.py'
+        if not script.is_file():
+            QMessageBox.warning(self, T('Benchmark v2'), T('Не найден benchmark_v2.py. Обнови программу из ветки feature/benchmark-v2.'))
+            return
+        allow_network = self.bench_v2_allow_network.isChecked()
+        run_generated_code = self.bench_v2_run_code.isChecked()
+        details = [
+            T(f'Будет проверено моделей: {len(selected)}. Испытания выполняются последовательно.'),
+            T('Уже работающие серверы останутся запущенными; будут остановлены только серверы, запущенные самим Benchmark v2.'),
+        ]
+        if allow_network:
+            details.append(T('Gradle сможет загружать плагины и зависимости из сети.'))
+        else:
+            details.append(T('Gradle будет работать offline; если зависимости не закэшированы, компиляция получит статус DEPENDENCY_UNAVAILABLE.'))
+        if run_generated_code:
+            details.append(T('Сгенерированный Kotlin будет запущен только через bubblewrap без сети.'))
+        if QMessageBox.question(self, T('Запуск Benchmark v2'), '\n\n'.join(details)) != QMessageBox.StandardButton.Yes:
+            return
+
+        settings = core.settings() or {}
+        settings.update({
+            'benchmark_v2_profile_budget': self.bench_v2_profile_budget.value(),
+            'benchmark_v2_request_timeout': self.bench_v2_request_timeout.value(),
+            'benchmark_v2_di_timeout': self.bench_v2_di_timeout.value(),
+            'benchmark_v2_context_timeout': self.bench_v2_context_timeout.value(),
+            'benchmark_v2_tool_timeout': self.bench_v2_tool_timeout.value(),
+            'benchmark_v2_allow_network': allow_network,
+            'benchmark_v2_run_code': run_generated_code,
+        })
+        core.atomic_json(core.SETTINGS, settings)
+        self.settings_data = settings
+
+        args = []
+        for alias in selected:
+            args.extend(['--profile', alias])
+        args += [
+            '--profile-budget', str(self.bench_v2_profile_budget.value()),
+            '--startup-timeout', '180',
+            '--request-timeout', str(self.bench_v2_request_timeout.value()),
+            '--speed-timeout', str(max(90, self.bench_v2_request_timeout.value())),
+            '--context-timeout', str(self.bench_v2_context_timeout.value()),
+            '--di-timeout', str(self.bench_v2_di_timeout.value()),
+            '--compile-timeout', '120',
+            '--tool-timeout', str(self.bench_v2_tool_timeout.value()),
+            '--speed-tokens', '128',
+            '--speed-repeats', '2',
+            '--di-tokens', '2400',
+            '--sample-interval', '1',
+        ]
+        if allow_network:
+            args.append('--allow-network-deps')
+        if run_generated_code:
+            args.append('--run-generated-code')
+
+        self.benchmark_v2_buffer = ''
+        self.benchmark_v2_decoder = codecs.getincrementaldecoder('utf-8')('replace')
+        self.benchmark_v2_cancel_requested = False
+        self.bench_v2_progress.setValue(0)
+        self.bench_v2_models_progress.setValue(0)
+        self.bench_v2_model_progress.setValue(0)
+        self.bench_v2_stage_progress.setValue(0)
+        self.bench_v2_live_details.setText(T('Подготовка Benchmark v2…'))
+        self.bench_v2_status.setText(T('Подготовка Benchmark v2…'))
+        self.bench_v2_output.clear()
+        self.bench_v2_output.appendPlainText(T(f'Выбрано моделей: {len(selected)}'))
+        self.proc = QProcess(self)
+        self.proc.setWorkingDirectory(str(core.ROOT))
+        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self.benchmark_v2_pipe)
+        self.proc.finished.connect(self.benchmark_v2_finished)
+        self.proc.start(sys.executable, [str(script), *args])
+        if not self.proc.waitForStarted(2500):
+            self.bench_v2_output.appendPlainText(T('Не удалось запустить Benchmark v2 runner.'))
+            self.bench_v2_status.setText(T('Ошибка запуска'))
+            self.proc = None
+            return
+        self.benchmark_v2_active = True
+        self.bench_v2_run_btn.setEnabled(False)
+        self.bench_v2_cancel_btn.setEnabled(True)
+        self.run_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(False)
+        self.tabs.setCurrentIndex(2)
+
+    def benchmark_v2_pipe(self):
+        if not self.proc:
+            return
+        raw = self.benchmark_v2_decoder.decode(bytes(self.proc.readAllStandardOutput()))
+        self.benchmark_v2_buffer += raw
+        while '\n' in self.benchmark_v2_buffer:
+            line, self.benchmark_v2_buffer = self.benchmark_v2_buffer.split('\n', 1)
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                self.bench_v2_output.appendPlainText(line)
+                continue
+            kind = event.get('event')
+            if kind == 'progress':
+                self.bench_v2_progress.setValue(max(0, min(100, int(event.get('percent', 0)))))
+                model_total = max(1, int(event.get('model_total') or event.get('models_total') or 1))
+                model_index = max(0, int(event.get('model_index') or 0))
+                model_done = max(0, int(event.get('models_done') or 0))
+                stage_done = max(0, int(event.get('model_stage_done') or 0))
+                stage_total = max(1, int(event.get('model_stage_total') or 1))
+                self.bench_v2_models_progress.setValue(
+                    max(0, min(100, int(model_done * 100 / model_total))))
+                model_percent = int(event.get('model_percent', stage_done * 100 / stage_total))
+                if not event.get('model') and model_done > 0:
+                    model_percent = 100
+                self.bench_v2_model_progress.setValue(max(0, min(100, model_percent)))
+                self.bench_v2_stage_progress.setValue(
+                    max(0, min(100, int(event.get('stage_percent', 0)))))
+                elapsed = self._lab_number(event.get('elapsed_s'), 0)
+                model_elapsed = self._lab_number(event.get('model_elapsed_s'), 0)
+                eta = self._lab_number(event.get('eta_s'), 0)
+                model_eta = self._lab_number(event.get('model_eta_s'), 0)
+                stage = str(event.get('stage') or '—')
+                model = str(event.get('model') or '')
+                eta_source = str(event.get('eta_source') or 'approximate')
+                eta_source_label = {
+                    'history': T('по истории'),
+                    'current_run': T('по текущему запуску'),
+                    'approximate': T('приблизительно'),
+                }.get(eta_source, T('приблизительно'))
+                if model:
+                    details = (
+                        f"{T('Модель')} {model_index}/{model_total} · {model} · "
+                        f"{T('Этап')}: {stage} ({stage_done}/{stage_total}) · "
+                        f"{T('Время модели')}: {model_elapsed} с · "
+                    )
+                else:
+                    details = f"{T('Завершено моделей')}: {model_done}/{model_total} · "
+                self.bench_v2_live_details.setText(
+                    details + f"{T('Затрачено')}: {elapsed} с · ETA: {eta} с ({eta_source_label}) · ETA модели: {model_eta} с"
+                )
+                self.bench_v2_status.setText(str(event.get('message') or T('Выполняется Benchmark v2…')))
+            elif kind == 'log':
+                prefix = '⚠ ' if event.get('level') == 'warning' else ('✖ ' if event.get('level') == 'error' else '· ')
+                self.bench_v2_output.appendPlainText(prefix + str(event.get('message') or ''))
+            elif kind == 'model_result':
+                self.bench_v2_output.appendPlainText(
+                    f"✓ {event.get('name') or event.get('alias')} — {event.get('status')}")
+            elif kind == 'summary':
+                self.bench_v2_output.appendPlainText(
+                    T('Отчёт: ') + str(event.get('report_dir') or '—') +
+                    f" · {event.get('processed')}/{event.get('selected')}")
+
+    def benchmark_v2_finished(self, exit_code, exit_status):
+        self.benchmark_v2_pipe()
+        self.benchmark_v2_buffer += self.benchmark_v2_decoder.decode(b'', final=True)
+        if self.benchmark_v2_buffer.strip():
+            self.bench_v2_output.appendPlainText(self.benchmark_v2_buffer.strip())
+        self.benchmark_v2_buffer = ''
+        self.benchmark_v2_active = False
+        self.bench_v2_run_btn.setEnabled(True)
+        self.bench_v2_cancel_btn.setEnabled(False)
+        self.run_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        if self.benchmark_v2_cancel_requested or exit_code == 130:
+            self.bench_v2_status.setText(T('Benchmark v2 остановлен'))
+        elif exit_code == 0:
+            self.bench_v2_progress.setValue(100)
+            self.bench_v2_models_progress.setValue(100)
+            self.bench_v2_model_progress.setValue(100)
+            self.bench_v2_stage_progress.setValue(100)
+            self.bench_v2_status.setText(T('Benchmark v2 завершён'))
+        else:
+            self.bench_v2_status.setText(T(f'Benchmark v2 завершился с кодом {exit_code}'))
+        self.bench_v2_output.appendPlainText(T(f'Процесс завершился: exit={exit_code}'))
+        self.refresh_reports()
+
+    def cancel_benchmark_v2(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            if QMessageBox.question(self, T('Остановить Benchmark v2?'),
+                                    T('Текущая модель будет остановлена только если её сервер запущен самим бенчмарком. Уже работавшие до теста серверы останутся запущенными.')) == QMessageBox.StandardButton.Yes:
+                self.benchmark_v2_cancel_requested = True
+                self.bench_v2_status.setText(T('Отмена… завершаем текущий этап и очищаем процесс'))
+                self.proc.terminate()
+                QTimer.singleShot(10000, self.force_cancel_benchmark_v2)
+
+    def force_cancel_benchmark_v2(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            self.proc.kill()
 
     def browse_project(self):
         chosen = QFileDialog.getExistingDirectory(self, T('Выбрать Android-проект'), self.project.text() or str(Path.home()))
@@ -1994,6 +2435,7 @@ class Window(QMainWindow):
         self.reports.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         l.addWidget(self.reports, 1)
         row2 = QHBoxLayout()
+        row2.addWidget(btn(T('Показать отчёт'), self.show_readable_report))
         row2.addWidget(btn(T('Показать summary.json'), self.show_report))
         row2.addWidget(btn(T('Открыть папку отчёта'), self.open_report_dir))
         row2.addStretch()
@@ -2031,10 +2473,39 @@ class Window(QMainWindow):
             info = core.load_json(path, {}) or {}
             result = info.get('result') or {}
             hw = info.get('hardware') or {}
-            values = [path.parent.name, info.get('model'), info.get('kind'), result.get('status'), info.get('elapsed_s'), (hw.get('vram_mib') or {}).get('max')]
+            if info.get('benchmark') == 'AI Model Lab Benchmark v2':
+                models = info.get('models') or []
+                peaks = [model_dashboard.extract_metrics({'summary': m}).get('vram_peak_mib')
+                         for m in models if isinstance(m, dict)]
+                peaks = [p for p in peaks if p is not None]
+                values = [path.parent.name, f"{info.get('processed_profiles', len(models))}/{info.get('selected_profiles', len(models))}",
+                          'Benchmark v2', model_dashboard.status_ru(info.get('status')),
+                          model_dashboard._elapsed(info.get('started_at'), info.get('finished_at')),
+                          max(peaks) if peaks else None]
+            else:
+                values = [path.parent.name, info.get('model'), info.get('kind'), result.get('status'), info.get('elapsed_s'), (hw.get('vram_mib') or {}).get('max')]
             for j, value in enumerate(values):
                 self.reports.setItem(i, j, cell(value))
             self.reports.item(i, 0).setData(Qt.ItemDataRole.UserRole, str(path))
+        self.refresh_lab_dashboard()
+
+    def show_readable_report(self):
+        files = self.selected_reports()
+        if not files:
+            return
+        path = files[0]
+        markdown = path.with_suffix('.md')
+        try:
+            if markdown.is_file():
+                self.report_text.setMarkdown(markdown.read_text(encoding='utf-8'))
+            else:
+                info = core.load_json(path, {}) or {}
+                if info.get('benchmark') == 'AI Model Lab Benchmark v2':
+                    self.report_text.setMarkdown(model_dashboard.render_run_report(info))
+                else:
+                    self.report_text.setPlainText(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            self.report_text.setPlainText(str(exc))
 
     def show_report(self):
         files = self.selected_reports()
@@ -2053,6 +2524,9 @@ class Window(QMainWindow):
             QMessageBox.information(self, T('Сравнение'), T('Выбери ровно два отчёта (Ctrl + щелчок).'))
             return
         a, b = (core.load_json(p, {}) for p in files)
+        if any(x.get('benchmark') == 'AI Model Lab Benchmark v2' for x in (a,b)):
+            self.report_text.setPlainText(T('Для сравнения отдельных профилей Benchmark v2 выбери две записи во вкладке «Паспорта моделей».'))
+            return
         ra = a.get('result', {})
         rb = b.get('result', {})
         equal = ra.get('prompt_sha256') and ra.get('prompt_sha256') == rb.get('prompt_sha256')
@@ -2065,6 +2539,439 @@ class Window(QMainWindow):
             f"\nСопоставимость по SHA256: {'ДА' if equal else 'НЕТ'}; тип задания: {'одинаковый' if kind_ok else 'РАЗНЫЙ'}\n"
             'Разная версия промпта или разные условия не дают сравнивать качество напрямую.')
         )
+
+
+    # ---------- Model passports / visual benchmark history ----------
+    def build_lab(self):
+        w = QScrollArea()
+        w.setWidgetResizable(True)
+        content = QWidget()
+        content.setMinimumHeight(1050)
+        layout = QVBoxLayout(content)
+        w.setWidget(content)
+
+        intro = QLabel(T('Паспорта моделей: фактические результаты Benchmark v2, история испытаний и телеметрия GPU/RAM. Непроверенные показатели не подменяются оценками.'))
+        intro.setWordWrap(True)
+        intro.setObjectName('Subheader')
+        layout.addWidget(intro)
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel(T('Профиль модели')))
+        self.lab_model_combo = QComboBox()
+        self.lab_model_combo.setMinimumWidth(320)
+        self.lab_model_combo.currentIndexChanged.connect(self.refresh_lab_dashboard)
+        controls.addWidget(self.lab_model_combo, 1)
+        controls.addWidget(btn(T('↻ Обновить паспорта'), self.refresh_lab_dashboard))
+        controls.addWidget(btn(T('📁 Папка отчётов'), lambda: self.open_url(core.REPORTS.as_uri())))
+        layout.addLayout(controls)
+
+        cards = QGridLayout()
+        cards.setHorizontalSpacing(8)
+        cards.setVerticalSpacing(8)
+        self.lab_kpi_labels = {}
+        card_specs = [
+            ('generation', T('Генерация'), 'tok/s'),
+            ('prompt', T('Обработка промпта'), 'tok/s'),
+            ('vram', T('Пиковая VRAM'), 'GiB'),
+            ('ram', T('Пиковая RAM'), 'GiB'),
+            ('power', T('Средняя мощность GPU'), 'W'),
+            ('temperature', T('Максимальная температура'), '°C'),
+            ('context', T('Проверенный контекст'), T('токенов')),
+            ('mtp', T('MTP acceptance'), '%'),
+        ]
+        for index, (key, title, unit) in enumerate(card_specs):
+            card = QGroupBox(title)
+            card_layout = QVBoxLayout(card)
+            value = QLabel('—')
+            value.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            value.setStyleSheet('font-size:22px;font-weight:700;color:#e9f0fb;')
+            sub = QLabel(unit)
+            sub.setObjectName('Subheader')
+            card_layout.addWidget(value)
+            card_layout.addWidget(sub)
+            self.lab_kpi_labels[key] = value
+            cards.addWidget(card, index // 4, index % 4)
+        layout.addLayout(cards)
+
+        middle = QHBoxLayout()
+        profile_box = QGroupBox(T('Конфигурация и вычислительный backend'))
+        profile_layout = QVBoxLayout(profile_box)
+        self.lab_profile_info = QPlainTextEdit()
+        self.lab_profile_info.setReadOnly(True)
+        self.lab_profile_info.setMinimumHeight(185)
+        self.lab_profile_info.setMaximumHeight(230)
+        profile_layout.addWidget(self.lab_profile_info)
+        middle.addWidget(profile_box, 1)
+
+        chart_box = QGroupBox(T('Телеметрия выбранного испытания'))
+        chart_layout = QVBoxLayout(chart_box)
+        chart_controls = QHBoxLayout()
+        chart_controls.addWidget(QLabel(T('Показатель')))
+        self.lab_metric_combo = QComboBox()
+        for key, label in (
+            ('gpu_percent', T('Загрузка GPU')),
+            ('vram_mib', T('VRAM')),
+            ('ram_gib', T('RAM')),
+            ('power_w', T('Мощность')),
+            ('temperature_c', T('Температура')),
+        ):
+            self.lab_metric_combo.addItem(label, key)
+        self.lab_metric_combo.currentIndexChanged.connect(self.update_lab_plot_metric)
+        chart_controls.addWidget(self.lab_metric_combo, 1)
+        chart_layout.addLayout(chart_controls)
+        self.lab_chart = TelemetryPlot()
+        chart_layout.addWidget(self.lab_chart, 1)
+        middle.addWidget(chart_box, 2)
+        layout.addLayout(middle)
+
+        history_box = QGroupBox(T('История испытаний'))
+        history_layout = QVBoxLayout(history_box)
+        self.lab_history = QTableWidget(0, 9)
+        self.lab_history.setHorizontalHeaderLabels([
+            T('Дата'), T('Модель'), T('Тест'), T('Статус'), T('Генерация, tok/s'),
+            T('Prompt, tok/s'), T('VRAM, GiB'), T('RAM, GiB'), T('Время, с')
+        ])
+        self.lab_history.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.lab_history.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.lab_history.setSortingEnabled(False)
+        self.lab_history.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.lab_history.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for column in range(2, 9):
+            self.lab_history.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.lab_history.setMinimumHeight(230)
+        self.lab_history.itemSelectionChanged.connect(self.update_lab_selection)
+        history_layout.addWidget(self.lab_history)
+        history_actions = QHBoxLayout()
+        history_actions.addWidget(btn(T('⇄ Сравнить две записи'), self.compare_lab_records))
+        history_actions.addWidget(btn(T('Открыть папку выбранного отчёта'), self.open_lab_report))
+        history_actions.addStretch()
+        history_layout.addLayout(history_actions)
+        self.lab_detail = QPlainTextEdit()
+        self.lab_detail.setReadOnly(True)
+        self.lab_detail.setMinimumHeight(100)
+        self.lab_detail.setMaximumHeight(175)
+        history_layout.addWidget(self.lab_detail)
+        layout.addWidget(history_box)
+        return w
+
+    @staticmethod
+    def _lab_number(value, decimals=1):
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return '—'
+        return f'{value:.{decimals}f}'
+
+    @staticmethod
+    def _lab_time(value):
+        if not value:
+            return '—'
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(str(value).replace('Z', '+00:00')).astimezone().strftime('%d.%m.%Y %H:%M')
+        except (ValueError, TypeError, OverflowError):
+            return str(value)[:19]
+
+    def selected_lab_records(self):
+        if not hasattr(self, 'lab_history'):
+            return []
+        rows = sorted({index.row() for index in self.lab_history.selectedIndexes()})
+        records = []
+        for row in rows:
+            item = self.lab_history.item(row, 0)
+            record = item.data(Qt.ItemDataRole.UserRole) if item else None
+            if isinstance(record, dict):
+                records.append(record)
+        return records
+
+    def refresh_lab_dashboard(self, *_):
+        if not hasattr(self, 'lab_model_combo'):
+            return
+        profiles = [
+            item for item in (core.config() or {}).get('models', [])
+            if isinstance(item, dict) and item.get('id')
+        ]
+        signature = tuple((p.get('id'), p.get('name'), p.get('context'), p.get('backend'))
+                          for p in profiles)
+        if signature != getattr(self, '_lab_profile_signature', None):
+            previous = self.lab_model_combo.currentData()
+            self.lab_model_combo.blockSignals(True)
+            self.lab_model_combo.clear()
+            self.lab_model_combo.addItem(T('Все модели'), '__all__')
+            for profile in profiles:
+                self.lab_model_combo.addItem(
+                    f"{profile.get('name') or profile['id']} · {profile['id']}",
+                    str(profile['id']),
+                )
+            preferred = previous if previous and previous != '__all__' else self.selected_alias()
+            if not preferred and profiles:
+                preferred = str(profiles[0]['id'])
+            index = self.lab_model_combo.findData(preferred) if preferred else 0
+            self.lab_model_combo.setCurrentIndex(max(0, index))
+            self.lab_model_combo.blockSignals(False)
+            self._lab_profile_signature = signature
+
+        self.lab_records = model_dashboard.load_records(core.REPORTS)
+        selected_alias = self.lab_model_combo.currentData() or '__all__'
+        visible = self.lab_records if selected_alias == '__all__' else [
+            record for record in self.lab_records if record.get('alias') == selected_alias
+        ]
+
+        self.lab_history.blockSignals(True)
+        self.lab_history.clearSelection()
+        self.lab_history.setRowCount(len(visible))
+        for row, record in enumerate(visible):
+            metrics = model_dashboard.extract_metrics(record)
+            vram = metrics.get('vram_peak_mib')
+            values = [
+                self._lab_time(record.get('timestamp')),
+                record.get('name') or record.get('alias'),
+                record.get('kind'),
+                record.get('status'),
+                self._lab_number(metrics.get('generation_tps')),
+                self._lab_number(metrics.get('prompt_tps')),
+                self._lab_number(vram / 1024 if isinstance(vram, (int, float)) else None),
+                self._lab_number(metrics.get('ram_peak_gib')),
+                self._lab_number(record.get('elapsed_s')),
+            ]
+            for column, value in enumerate(values):
+                item = cell(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, record)
+                if column == 3:
+                    suites = (record.get('summary') or {}).get('suites') or {}
+                    suite_states = {
+                        str(value.get('status', '')).upper()
+                        for value in suites.values() if isinstance(value, dict)
+                    }
+                    has_suite_failure = bool(suite_states & {
+                        'FAIL', 'FAILED', 'ERROR', 'TIMEOUT', 'CANCELLED',
+                        'COMPILE_FAILED', 'REVIEW_REQUIRED'
+                    })
+                    if record.get('status') in ('completed_with_errors', 'partial') or has_suite_failure:
+                        color = COLORS['warn']
+                    elif record.get('status') in ('completed', 'PASS'):
+                        color = COLORS['good']
+                    else:
+                        color = COLORS['bad']
+                    item.setForeground(QBrush(QColor(color)))
+                self.lab_history.setItem(row, column, item)
+        self.lab_history.blockSignals(False)
+
+        if visible:
+            self.render_lab_passport(str(selected_alias), visible[0])
+        else:
+            self.render_lab_passport(str(selected_alias), None)
+
+    def render_lab_passport(self, alias, record):
+        summary = (record.get('summary') or {}) if record else {}
+        run_profile = summary.get('profile') if isinstance(summary.get('profile'), dict) else None
+        current_profile = self.profile_lookup(alias) if alias and alias != '__all__' else None
+        profile = run_profile or current_profile
+        backend_info = summary.get('backend') if isinstance(summary.get('backend'), dict) else {}
+        metrics = model_dashboard.extract_metrics(record) if record else {}
+
+        def set_card(key, value):
+            self.lab_kpi_labels[key].setText(value)
+
+        set_card('generation', self._lab_number(metrics.get('generation_tps')))
+        set_card('prompt', self._lab_number(metrics.get('prompt_tps')))
+        vram = metrics.get('vram_peak_mib')
+        set_card('vram', self._lab_number(vram / 1024 if isinstance(vram, (int, float)) else None))
+        set_card('ram', self._lab_number(metrics.get('ram_peak_gib')))
+        set_card('power', self._lab_number(metrics.get('power_avg_w')))
+        set_card('temperature', self._lab_number(metrics.get('temperature_peak_c')))
+        context = metrics.get('verified_context_tokens')
+        set_card('context', f'{int(context):,}'.replace(',', ' ') if isinstance(context, (int, float)) else '—')
+        rate = metrics.get('mtp_acceptance_rate')
+        draft = metrics.get('mtp_draft_tokens')
+        accepted = metrics.get('mtp_accepted_tokens')
+        if rate is not None:
+            set_card('mtp', f'{rate * 100:.1f}%')
+        elif draft is not None or accepted is not None:
+            set_card('mtp', f'{self._lab_number(accepted, 0)}/{self._lab_number(draft, 0)}')
+        else:
+            set_card('mtp', T('Нет данных'))
+
+        lines = []
+        if profile:
+            try:
+                resolved_backend = backend_manager.resolve(profile=profile)
+            except Exception:
+                resolved_backend = None
+            backend_name = backend_info.get('name') or (
+                resolved_backend.get('name') if resolved_backend else '—')
+            backend_id = backend_info.get('id') or (
+                resolved_backend.get('id') if resolved_backend else profile.get('backend', 'upstream'))
+            server_bin = backend_info.get('server_bin') or (
+                resolved_backend.get('server_bin') if resolved_backend else '—')
+            snapshot_label = T('Снимок конфигурации запуска') if run_profile else T('Текущая конфигурация профиля')
+            lines.extend([
+                snapshot_label,
+                f"{T('Модель')}: {(record or {}).get('name') or profile.get('name') or (current_profile or {}).get('name') or alias} · {(record or {}).get('alias') or alias}",
+                f"GGUF: {profile.get('path') or profile.get('match') or '—'}",
+                f"Backend: {backend_name} ({backend_id})",
+                f"llama-server: {server_bin}",
+                f"GPU: {profile.get('gpu') or T('авто')} · {T('Контекст')}: {profile.get('context', '—')}",
+                f"ngl={profile.get('ngl', 'default')} · CPU MoE={profile.get('n_cpu_moe', 'default')}",
+                f"Batch/UBatch={profile.get('batch', 'default')}/{profile.get('ubatch', 'default')} · Parallel={profile.get('parallel', 'default')}",
+                f"Flash Attention={'ON' if profile.get('flash_attn', True) else 'OFF'} · KV в RAM={'да' if profile.get('no_kv_offload', False) else 'нет'}",
+                f"KV Cache K/V={profile.get('cache_type_k', 'default')}/{profile.get('cache_type_v', 'default')} · Jinja={'ON' if profile.get('jinja', True) else 'OFF'}",
+                f"Reasoning off={'да' if profile.get('reasoning_off', False) else 'нет'} · Thinking off={'да' if profile.get('thinking_off', False) else 'нет'}",
+                f"MMProj: {profile.get('mmproj') or '—'} · image_min_tokens={profile.get('image_min_tokens', 'default')}",
+                f"Sampling: {profile.get('sampling') or 'default'}",
+            ])
+            mtp_sources = list(backend_info.get('mtp_configuration_sources') or [])
+            if not mtp_sources:
+                extra = (current_profile or {}).get('extra_args') or []
+                extra_text = extra if isinstance(extra, str) else ' '.join(str(value) for value in extra)
+                if 'draft-mtp' in str(extra_text).lower():
+                    mtp_sources.append('--spec-type draft-mtp')
+                try:
+                    current_backend = backend_manager.resolve(profile=current_profile or profile)
+                    backend_env = current_backend.get('env', {})
+                except Exception:
+                    backend_env = {}
+                if str(backend_env.get('BONSAI_SPECULATIVE', '')).strip().lower() in ('1', 'true', 'yes', 'on'):
+                    mtp_sources.append('BONSAI_SPECULATIVE')
+                if 'draft-mtp' in str(backend_env.get('LLAMA_ARG_SPEC_TYPE', '')).lower():
+                    mtp_sources.append('LLAMA_ARG_SPEC_TYPE=draft-mtp')
+            lines.append(T('MTP-конфигурация: ') + (', '.join(mtp_sources) if mtp_sources else T('не указана в профиле/backend')))
+        else:
+            lines.append(T('Все модели') if alias == '__all__' else T('Профиль не найден в models.json'))
+
+        if record:
+            lines.extend([
+                '',
+                T('Последнее испытание: ') + self._lab_time(record.get('timestamp')),
+                T('Статус: ') + str(record.get('status')),
+                T('Backend version: ') + str(backend_info.get('version') or T('не зафиксирована в этом отчёте')),
+                T('Отчёт: ') + str(record.get('report_dir') or '—'),
+            ])
+            suites = summary.get('suites') or {}
+            if suites:
+                lines.append(T('Этапы: ') + ' · '.join(
+                    f"{name}={item.get('status', '—')}"
+                    for name, item in suites.items() if isinstance(item, dict)
+                ))
+            mtp_info = summary.get('mtp') or {}
+            request_mtp = mtp_info.get('request_timings') or {}
+            if request_mtp.get('available'):
+                lines.append(
+                    T('MTP по Speed timings: ') +
+                    f"{request_mtp.get('accepted_tokens')} / {request_mtp.get('draft_tokens')} · " +
+                    (f"{request_mtp.get('acceptance_rate') * 100:.1f}%" if request_mtp.get('acceptance_rate') is not None else '—')
+                )
+            server_mtp = mtp_info.get('server_metrics_delta') or {}
+            if server_mtp.get('available'):
+                lines.append(
+                    T('MTP по счётчикам сервера: ') +
+                    f"{server_mtp.get('accepted_tokens')} / {server_mtp.get('draft_tokens')} · " +
+                    (f"{server_mtp.get('acceptance_rate') * 100:.1f}%" if server_mtp.get('acceptance_rate') is not None else '—') +
+                    (f" · шагов проверки: {server_mtp.get('drafts')}" if server_mtp.get('drafts') is not None else '')
+                )
+        else:
+            lines.extend(['', T('Для этого профиля пока нет сохранённых испытаний.')])
+        self.lab_profile_info.setPlainText('\n'.join(lines))
+        self.lab_selected_record = record
+        samples = model_dashboard.load_telemetry(record.get('telemetry_path')) if record else []
+        self.lab_chart.set_samples(samples, self.lab_metric_combo.currentData())
+
+        if record:
+            self.lab_detail.setPlainText(
+                T('Выбран отчёт: ') + str(record.get('summary_path')) +
+                T('\n\nМетрики берутся только из сохранённой телеметрии и JSON-отчёта. Отсутствующее значение означает, что источник его не предоставил; это не нулевой результат.')
+            )
+        else:
+            self.lab_detail.setPlainText(T('После первого Benchmark v2 здесь появятся фактические показатели, графики и история.'))
+
+    def update_lab_plot_metric(self, *_):
+        record = self.lab_selected_record if isinstance(getattr(self, 'lab_selected_record', None), dict) else None
+        selected = self.selected_lab_records()
+        if selected:
+            record = selected[0]
+        samples = model_dashboard.load_telemetry(record.get('telemetry_path')) if record else []
+        self.lab_chart.set_samples(samples, self.lab_metric_combo.currentData())
+
+    def update_lab_selection(self):
+        selected = self.selected_lab_records()
+        if len(selected) == 1:
+            record = selected[0]
+            self.render_lab_passport(str(record.get('alias') or '__all__'), record)
+        elif len(selected) == 2:
+            self.compare_lab_records()
+
+    def compare_lab_records(self):
+        selected = self.selected_lab_records()
+        if len(selected) != 2:
+            QMessageBox.information(self, T('Сравнение'), T('Выбери ровно две записи истории (Ctrl + щелчок).'))
+            return
+        first, second = sorted(selected, key=lambda item: str(item.get('timestamp') or ''))
+        a = model_dashboard.extract_metrics(first)
+        b = model_dashboard.extract_metrics(second)
+        lines = [
+            T('СРАВНЕНИЕ ЗАПИСЕЙ'),
+            f"A: {first.get('name') or first.get('alias')} · {first.get('kind')} · {self._lab_time(first.get('timestamp'))}",
+            f"B: {second.get('name') or second.get('alias')} · {second.get('kind')} · {self._lab_time(second.get('timestamp'))}",
+            T('Тип испытания совпадает: ') + ('да' if first.get('kind') == second.get('kind') else 'НЕТ — результаты не полностью сопоставимы'),
+            '',
+        ]
+        comparisons = [
+            ('generation_tps', T('Генерация, tok/s')),
+            ('prompt_tps', T('Обработка промпта, tok/s')),
+            ('vram_peak_mib', T('Пиковая VRAM, MiB')),
+            ('ram_peak_gib', T('Пиковая RAM, GiB')),
+            ('power_avg_w', T('Средняя мощность, W')),
+            ('temperature_peak_c', T('Максимальная температура, °C')),
+            ('verified_context_tokens', T('Проверенный контекст, токенов')),
+            ('mtp_acceptance_rate', T('MTP acceptance')),
+        ]
+        for key, label in comparisons:
+            left, right = a.get(key), b.get(key)
+            if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+                delta = right - left
+                percent = (delta / abs(left) * 100) if left else None
+                suffix = f" ({percent:+.1f}%)" if percent is not None else ''
+                lines.append(f"{label}: {left:.3f} → {right:.3f} ({delta:+.3f}){suffix}")
+            else:
+                lines.append(f"{label}: {self._lab_number(left)} → {self._lab_number(right)}")
+        first_summary = first.get('summary') or {}
+        second_summary = second.get('summary') or {}
+        first_profile = first_summary.get('profile') if isinstance(first_summary.get('profile'), dict) else None
+        second_profile = second_summary.get('profile') if isinstance(second_summary.get('profile'), dict) else None
+        lines.extend(['', T('Изменения конфигурации') + ':'])
+        if first_profile is not None and second_profile is not None:
+            config_keys = (
+                'context', 'gpu', 'backend', 'ngl', 'n_cpu_moe', 'parallel', 'batch',
+                'ubatch', 'flash_attn', 'no_kv_offload', 'cache_type_k', 'cache_type_v',
+                'jinja', 'reasoning_off', 'thinking_off', 'mmproj', 'image_min_tokens', 'sampling'
+            )
+            changes = []
+            for key in config_keys:
+                left, right = first_profile.get(key), second_profile.get(key)
+                if left != right:
+                    changes.append(f"{key}: {left if left is not None else '—'} → {right if right is not None else '—'}")
+            first_backend = first_summary.get('backend') or {}
+            second_backend = second_summary.get('backend') or {}
+            for key in ('id', 'server_bin', 'version', 'mtp_configuration_sources'):
+                left, right = first_backend.get(key), second_backend.get(key)
+                if left != right:
+                    changes.append(f"backend.{key}: {left if left is not None else '—'} → {right if right is not None else '—'}")
+            lines.extend(changes or [T('Конфигурация не изменилась по сохранённым полям.')])
+        else:
+            lines.append(T('Снимки конфигурации недоступны для одной или обеих записей.'))
+        lines.extend([
+            '',
+            T('Сравнение показывает разницу сохранённых измерений. Для строгого вывода проверь одинаковый тип теста, промпт, бюджет, backend и настройки профиля.')
+        ])
+        self.lab_detail.setPlainText('\n'.join(lines))
+
+    def open_lab_report(self):
+        selected = self.selected_lab_records()
+        record = selected[0] if selected else getattr(self, 'lab_selected_record', None)
+        if not isinstance(record, dict) or not record.get('report_dir'):
+            return
+        path = Path(record['report_dir'])
+        if path.is_dir():
+            self.open_url(path.as_uri())
 
     # ---------- Settings tab ----------
     # ---------- Profile editor ----------
@@ -3012,6 +3919,7 @@ class Window(QMainWindow):
         self.update_instances_table()
         self.refresh_model_action_button()
         self.refresh_test_instances()
+        self.refresh_benchmark_v2_profiles()
 
     def closeEvent(self,event):
         if self.shutdown_job and self.shutdown_job.isRunning():

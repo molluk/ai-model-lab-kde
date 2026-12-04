@@ -13,7 +13,8 @@ AI Model Lab is an experimental desktop application built with **Python and Qt6*
 - **Local monitoring:** GPU load, VRAM, RAM, process status, live logs and benchmark history.
 - **AI clients:** open a running model with **Pi** or **OpenCode**, keeping per-model client preferences. Optional [Pi Office Bridge](docs/PI_OFFICE_BRIDGE.md) displays actual Pi sessions in Agent Office.
 - **Services:** manage compatible Open WebUI, Agent Office and ComfyUI setups, or add custom local services. Open each built-in web UI in a browser tab, regular window, or standalone Chromium-style app window without browser controls.
-- **Benchmarks:** API throughput, simple QA checks, synthetic context-recall tasks and sample Android code-navigation scenarios; results stay on your machine.
+- **Benchmarks v2:** run one, several or all model profiles sequentially; compare generation speed, QA, 4K/16K context recall, Kotlin + DI, tool calling and optional vision. Live overall/model/stage progress, elapsed time and ETA are built in.
+- **Model passports:** a dedicated visual tab with per-profile configuration, generation/prompt speed, VRAM/RAM peaks, power, temperature, verified context, MTP acceptance, telemetry charts, run history and two-run comparison. Missing measurements remain explicitly unavailable.
 - **Localization:** Russian and English UI; translation catalogs are extendable.
 - **Build identification:** footer shows the application version and exact installed Git commit (full SHA on hover).
 - **KDE system tray:** close the GUI while keeping managed servers running, or explicitly stop all owned services when exiting.
@@ -46,7 +47,7 @@ All guides and release history are under **[`docs/`](docs/INDEX.md)**:
 
 - [Documentation index (EN / RU)](docs/INDEX.md)
 - [Installation and troubleshooting](docs/INSTALL.md) · [Установка и диагностика](docs/INSTALL_RU.md)
-- [Benchmarks and safety](docs/BENCHMARKS.md) · [Localization / Локализация](docs/LOCALIZATION.md)
+- [Benchmarks and safety](docs/BENCHMARKS.md) · [Model passports](docs/MODEL_PASSPORTS_RU.md) · [Localization / Локализация](docs/LOCALIZATION.md)
 - [Contributing](docs/CONTRIBUTING.md) · [Security](docs/SECURITY.md)
 - [Changelog](docs/CHANGELOG.md) · [Git history provenance](docs/HISTORY_PROVENANCE.md)
 - [License history](docs/LICENSING_HISTORY.md) · [Licensing guide](docs/LICENSING_GUIDE.md)

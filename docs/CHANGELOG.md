@@ -3,6 +3,21 @@
 **Provenance:** the commit history is reconstructed; entries describe observed
 features/changes in the corresponding ZIP, not claims about original commit dates.
 
+## Unreleased — visual model passports and MTP telemetry
+- Add a dedicated Model Passports tab with per-profile configuration, backend/runtime version, measured generation and prompt throughput, VRAM/RAM peaks, power, temperature and verified context.
+- Add historical run table, per-run telemetry charts and two-record comparison; distinguish missing measurements from zero values.
+- Capture speculative-decoding draft/accepted-token counts from completion timings and per-run /metrics counter deltas when the selected backend exposes them.
+- Add separate Benchmark v2 progress bars for all models, current model and current stage, plus elapsed time and ETA.
+- Package the dashboard reader, add headless telemetry/report tests and Qt startup smoke assertions.
+
+## Unreleased — Benchmark v2 integrated multi-profile runner
+- Add one/multiple/all profile selection with sequential model startup, API verification, telemetry and safe cleanup of only benchmark-owned server processes.
+- Add overall percentage progress and a replaceable live status line, separate from the append-only event log.
+- Add Kotlin + DI generation/static analysis, trusted offline Gradle compilation, and opt-in bubblewrap runtime smoke testing.
+- Increase default Kotlin generation allowance to 240 seconds and per-profile suite budget to 600 seconds; expose request/context/tool/profile limits in the UI.
+- Add 4K text and 16K code-context recall, deterministic QA/log checks, local two-step tool calling and optional mmproj vision tests.
+- Save per-model JSON, Markdown/CSV summaries and telemetry under data/reports; add headless regression tests and update installation/preflight packaging.
+
 ## Unreleased — installed build identification
 - Show version and short installed Git commit hash at the lower-right edge of the main window; show full SHA and local-change marker on hover.
 - Generate the build manifest during Linux installation from the actual source checkout, without changing user profiles or depending on Git at GUI runtime.
