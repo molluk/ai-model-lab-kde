@@ -86,7 +86,11 @@ export function publishOfficeEvent(event, root = OFFICE_ROOT) {
 export function registerAgentTools(pi) {
   const alias = String(process.env.AI_MODEL_LAB_MODEL_ALIAS || '').trim();
   const apiUrl = String(process.env.AI_MODEL_LAB_API_URL || '').trim();
-  if (!alias || !apiUrl || typeof pi.registerMcpServer !== 'function') return false;
+  if (!alias || !apiUrl) return false;
+  if (typeof pi.registerMcpServer !== 'function') {
+    console.error('[AI Model Lab] This Pi version does not support registerMcpServer; update Pi to enable MCP tools.');
+    return false;
+  }
 
   const appRoot = process.env.AI_MODEL_LAB_ROOT ||
     resolve(dirname(fileURLToPath(import.meta.url)), '..');
