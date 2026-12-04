@@ -46,12 +46,17 @@ class QtStartupSmokeTest(unittest.TestCase):
                      "purpose": "Импортирован из Uncensored"},
                     {"id": "normal-model", "name": "Working profile",
                      "path": str(root / "valid.gguf"), "context": 32768,
-                     "port": 8082, "purpose": "Code"}
+                     "port": 8082, "purpose": "Code", "backend": "prism"}
                 ],
             }), encoding="utf-8")
             settings = root / "settings.json"
-            settings.write_text('{"language":"ru","logs_retention_days":0,"reports_retention_days":0}',
-                                encoding="utf-8")
+            settings.write_text(json.dumps({
+                "language": "ru", "logs_retention_days": 0, "reports_retention_days": 0,
+                "backends": {
+                    "prism": {"name": "PrismML", "server_bin": "/does-not-exist/prism/llama-server",
+                              "library_dirs": [], "env": {}}
+                }
+            }), encoding="utf-8")
             data = root / "data"
             with mock.patch.object(core, "MODELS", config), \
                  mock.patch.object(core, "SETTINGS", settings), \
@@ -64,6 +69,15 @@ class QtStartupSmokeTest(unittest.TestCase):
                 try:
                     models = list(window.iter_model_items())
                     self.assertEqual(len(models), 2)
+                    self.assertIn('backend', window.edit_fields)
+                    self.assertEqual(window.edit_fields['backend'].currentData(), 'upstream')
+                    normal_editor_item = next(
+                        window.settings_tree.topLevelItem(i)
+                        for i in range(window.settings_tree.topLevelItemCount())
+                        if window.settings_tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) == 'normal-model'
+                    )
+                    window.settings_tree.setCurrentItem(normal_editor_item)
+                    self.assertEqual(window.edit_fields['backend'].currentData(), 'prism')
                     aliases = [item.data(0, Qt.ItemDataRole.UserRole)
                                for item in models]
                     self.assertIn(bad, aliases)

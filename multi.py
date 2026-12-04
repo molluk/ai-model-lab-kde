@@ -17,6 +17,7 @@ import subprocess
 import time
 
 import core
+import backend_manager
 
 INSTANCES = core.DATA / 'instances'
 _CHILDREN = {}  # Hold Popen handles until graceful shutdown; prevents zombies/warnings.
@@ -107,6 +108,18 @@ def inspect(alias):
                 "port": None, "error": "Некорректный ID модели: длина максимум 80 символов"}
     m = metadata(alias)
     p = profile_by_id(alias) or {'port': m.get('port', 8080)}
+    try:
+        selected_backend = backend_manager.resolve(profile=p)
+        backend_info = {
+            'backend_id': selected_backend['id'],
+            'backend_name': selected_backend['name'],
+            'backend_bin': selected_backend['server_bin'],
+        }
+    except Exception as exc:
+        backend_info = {
+            'backend_id': str(p.get('backend') or backend_manager.DEFAULT_BACKEND_ID),
+            'backend_error': str(exc),
+        }
     # Metadata stores the *last* launch port. For a stopped model, respect the
     # newly edited profile port; for a live process, use its actual launch port.
     live = owned(m)
@@ -115,11 +128,11 @@ def inspect(alias):
         active = core.json_api(f'http://127.0.0.1:{port}/health', timeout=.3)
         running = isinstance(active, dict) and active.get('status') == 'ok'
         stage = 'running' if running else 'starting'
-        return {**m, 'state': stage, 'managed': True, 'port': port, 'alive': True}
+        return {**backend_info, **m, 'state': stage, 'managed': True, 'port': port, 'alive': True}
     # Legacy v3.1 server remains manageable, but isn't implicitly replaced.
     legacy = core.verified('llama')
     if legacy and legacy.get('alias') == alias:
-        return {**legacy, 'state': 'running', 'managed': True, 'legacy': True,
+        return {**backend_info, **legacy, 'state': 'running', 'managed': True, 'legacy': True,
                 'port': 8080, 'alive': True}
     if m:
         stage = m.get('state', 'stopped')
@@ -134,11 +147,11 @@ def inspect(alias):
             for file in INSTANCES.glob('*.json'):
                 other = core.load_json(file, {}) or {}
                 if other.get('alias') != alias and owned(other) and int(other.get('port',0)) == port:
-                    return {**m, 'state':'port_conflict', 'other_alias':other['alias'], 'managed':False, 'port':port, 'alive':False}
+                    return {**m, **backend_info, 'state':'port_conflict', 'other_alias':other['alias'], 'managed':False, 'port':port, 'alive':False}
         if legacy and legacy.get('alias') != alias and port == 8080:
-            return {**m, 'state':'port_conflict', 'other_alias':legacy['alias'], 'managed':False, 'port':port, 'alive':False}
-        return {**m, 'state': 'external', 'managed': False, 'port': port, 'alive': False}
-    return {**m, 'state': stage, 'managed': False, 'port': port, 'alive': False}
+            return {**m, **backend_info, 'state':'port_conflict', 'other_alias':legacy['alias'], 'managed':False, 'port':port, 'alive':False}
+        return {**m, **backend_info, 'state': 'external', 'managed': False, 'port': port, 'alive': False}
+    return {**m, **backend_info, 'state': stage, 'managed': False, 'port': port, 'alive': False}
 
 
 def all_states():
@@ -164,7 +177,8 @@ def launch(alias):
     port = port_of(p)
     gpu = gpu_of(p)
     verify_gpu_selection(gpu)
-    cmd = core.server_command(p)
+    backend = backend_manager.resolve(profile=p)
+    cmd = core.server_command(p, backend=backend)
     core.prepare()
     with locked():
         prior = metadata(alias)
@@ -178,10 +192,7 @@ def launch(alias):
             if rec.stem != alias and owned(other) and int(other.get('port', 0)) == port:
                 raise RuntimeError(f'Порт {port} назначен работающему экземпляру {rec.stem}')
         log = core.LOGS / f'llama_{alias}_{dt.datetime.now():%Y%m%d_%H%M%S}.log'
-        env = os.environ.copy()
-        if gpu:
-            env['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
-            env['CUDA_VISIBLE_DEVICES'] = gpu
+        env = backend_manager.build_environment(backend, gpu=gpu)
         with log.open('ab', buffering=0) as stream:
             child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stream,
                                      stderr=subprocess.STDOUT, start_new_session=True, env=env)
@@ -198,6 +209,8 @@ def launch(alias):
         meta = {'alias': alias, 'pid': child.pid, 'ticks': ticks,
                 'exe': str(Path(f'/proc/{child.pid}/exe').resolve()),
                 'gpu': gpu, 'port': port, 'context': int(p['context']),
+                'backend_id': backend['id'], 'backend_name': backend['name'],
+                'backend_bin': backend['server_bin'],
                 'log': str(log), 'state': 'starting', 'started_at': dt.datetime.now().isoformat()}
         core.atomic_json(meta_path(alias), meta)
         _CHILDREN[alias] = child
@@ -212,7 +225,7 @@ def launch(alias):
                 record(alias, state='error', error='Не совпадает alias /props')
                 raise RuntimeError('Несовпадение alias загруженной модели')
             record(alias, state='running', error='')
-            return f'✅ {alias} работает: GPU={gpu or "авто"}, порт={port}, лог={log}'
+            return f'✅ {alias} работает: backend={backend["name"]}, GPU={gpu or "авто"}, порт={port}, лог={log}'
         time.sleep(1)
     return f'{alias}: сервер ещё загружается; GPU={gpu or "авто"}, порт={port}; лог={log}'
 

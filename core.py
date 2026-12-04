@@ -83,14 +83,21 @@ def resolve_gguf(profile):
     return found[0]
 
 
-def server_exe():
-    return Path(config().get('server_bin', '~/llama.cpp/build/bin/llama-server')).expanduser().resolve()
+def server_exe(backend=None):
+    """Return the executable for a resolved backend or the legacy upstream default."""
+    if backend is None:
+        import backend_manager
+        backend = backend_manager.resolve()
+    return Path(backend['server_bin']).expanduser().resolve()
 
 
-def server_command(profile):
-    """Build one model server command. GPU affinity is handled in multi.launch env."""
+def server_command(profile, backend=None):
+    """Build one model server command for the profile's selected backend."""
     import shlex
-    exe = server_exe()
+    if backend is None:
+        import backend_manager
+        backend = backend_manager.resolve(profile=profile)
+    exe = server_exe(backend)
     if not exe.is_file():
         raise FileNotFoundError(f'Не найден llama-server: {exe}')
     gguf = resolve_gguf(profile)

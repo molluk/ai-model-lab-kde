@@ -1,6 +1,7 @@
 """Multi-instance safety tests with two real local mock HTTP servers, no GPUs required."""
 from pathlib import Path
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import multi
 import core
+import backend_manager
 
 FAKE_SERVER = r'''import argparse,json,os
 from http.server import HTTPServer,BaseHTTPRequestHandler
@@ -19,7 +21,7 @@ a=p.parse_args()
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
-        body=json.dumps({'status':'ok'} if self.path=='/health' else {'model_alias':a.alias,'visible_gpu':os.environ.get('CUDA_VISIBLE_DEVICES'),'device_order':os.environ.get('CUDA_DEVICE_ORDER')})
+        body=json.dumps({'status':'ok'} if self.path=='/health' else {'model_alias':a.alias,'visible_gpu':os.environ.get('CUDA_VISIBLE_DEVICES'),'device_order':os.environ.get('CUDA_DEVICE_ORDER'),'library_path':os.environ.get('LD_LIBRARY_PATH'),'preload':os.environ.get('LD_PRELOAD')})
         self.send_response(200)
         self.send_header('Content-Type','application/json')
         self.end_headers()
@@ -60,17 +62,23 @@ class TestMulti(unittest.TestCase):
             root=Path(tmp)
             (root/'llama-server').write_text(FAKE_SERVER)
             (root/'llama-server').chmod(0o700)
-            profiles=[{'id':'one','port':a,'gpu':'0','context':8192,'name':'One'},
-                      {'id':'two','port':b,'gpu':'GPU-12345678-aaaa-bbbb-cccc-111111111111','context':8192,'name':'Two'},
-                      {'id':'three','port':a,'gpu':'1','context':8192,'name':'Same-port'}]
-            def server_command(profile):
+            profiles=[{'id':'one','port':a,'gpu':'0','context':8192,'name':'One','backend':'upstream'},
+                      {'id':'two','port':b,'gpu':'GPU-12345678-aaaa-bbbb-cccc-111111111111','context':8192,'name':'Two','backend':'prism'},
+                      {'id':'three','port':a,'gpu':'1','context':8192,'name':'Same-port','backend':'prism'}]
+            def server_command(profile, backend=None):
                 return [sys.executable,str(root/'llama-server'),'--port',str(profile['port']),'--alias',profile['id']]
-            with mock.patch.object(multi,'INSTANCES',root/'data'/'instances'),\
+            def resolve_backend(profile=None, backend_id=None):
+                selected = backend_id or (profile or {}).get('backend') or 'upstream'
+                return {'id':selected, 'name':selected.title(), 'server_bin':str(root/'llama-server'),
+                        'library_dirs':[], 'env':{}}
+            with mock.patch.dict(os.environ, {'LD_LIBRARY_PATH':'/foreign/prism/lib', 'LD_PRELOAD':'/foreign/preload.so'}),\
+                 mock.patch.object(multi,'INSTANCES',root/'data'/'instances'),\
                  mock.patch.object(core,'DATA',root/'data'),\
                  mock.patch.object(core,'LOGS',root/'data'/'logs'),\
                  mock.patch.object(core,'REPORTS',root/'data'/'reports'),\
                  mock.patch.object(multi,'profile_by_id',side_effect=lambda alias:next((x for x in profiles if x['id']==alias),None)),\
                  mock.patch.object(core,'server_command',side_effect=server_command),\
+                 mock.patch.object(backend_manager,'resolve',side_effect=resolve_backend),\
                  mock.patch.object(core,'verified',return_value=None),\
                  mock.patch.object(multi,'gpu_inventory',return_value=[{'index':0,'name':'Mock RTX','uuid':'GPU-12345678-aaaa-bbbb-cccc-000000000000','memory':'22 GiB'}, {'index':1,'name':'Mock RTX','uuid':'GPU-12345678-aaaa-bbbb-cccc-111111111111','memory':'22 GiB'}]):
                 try:
@@ -80,6 +88,9 @@ class TestMulti(unittest.TestCase):
                     self.assertIn('работает',y)
                     self.assertTrue(multi.inspect('one')['managed'])
                     self.assertTrue(multi.inspect('two')['managed'])
+                    self.assertEqual(multi.metadata('one')['backend_id'], 'upstream')
+                    self.assertEqual(multi.metadata('two')['backend_id'], 'prism')
+                    self.assertEqual(multi.inspect('two')['backend_name'], 'Prism')
                     self.assertEqual(multi.inspect('three')['state'],'port_conflict')
                     with self.assertRaises(RuntimeError):multi.launch('three')
                     # Cannot launch an alias twice.
@@ -90,6 +101,10 @@ class TestMulti(unittest.TestCase):
                     self.assertEqual(core.json_api(f'http://127.0.0.1:{a}/props')['visible_gpu'],'0')
                     self.assertEqual(core.json_api(f'http://127.0.0.1:{b}/props')['visible_gpu'],'GPU-12345678-aaaa-bbbb-cccc-111111111111')
                     self.assertEqual(core.json_api(f'http://127.0.0.1:{b}/props')['device_order'],'PCI_BUS_ID')
+                    self.assertEqual(core.json_api(f'http://127.0.0.1:{a}/props')['library_path'], str(root))
+                    self.assertEqual(core.json_api(f'http://127.0.0.1:{b}/props')['library_path'], str(root))
+                    self.assertIsNone(core.json_api(f'http://127.0.0.1:{a}/props')['preload'])
+                    self.assertIsNone(core.json_api(f'http://127.0.0.1:{b}/props')['preload'])
                     # A forged PID start tick must never allow stopping another service.
                     wrong=dict(one,ticks=0)
                     self.assertFalse(multi.owned(wrong))
