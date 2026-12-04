@@ -16,7 +16,8 @@
   "browser_open_modes": {
     "webui": "tab",
     "office": "tab",
-    "comfy": "tab"
+    "comfy": "tab",
+    "dreamteam": "tab"
   },
   "backends": {}
 }

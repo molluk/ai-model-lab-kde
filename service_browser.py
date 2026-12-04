@@ -16,7 +16,7 @@ import webbrowser
 import core
 
 OPEN_MODES = ('tab', 'window', 'app')
-SERVICES = ('webui', 'office', 'comfy')
+SERVICES = ('webui', 'office', 'comfy', 'dreamteam')
 PREFERENCE_KEY = 'browser_open_modes'
 
 # Commands for browsers that support an explicit new-window flag.
@@ -142,6 +142,14 @@ def ensure_ready(service_id: str) -> str:
                 'Укажи параметр «URL Agent Office» в настройках программы.\n'
                 f'{exc}'
             ) from exc
+
+    if service_id == 'dreamteam':
+        url = core.dreamteam_url()
+        if http_ready(url):
+            return url
+        if not core.verified('dreamteam') and not core.port_open(8765):
+            core.dreamteam_start()
+        return wait_http_ready(url, timeout=60)
 
     if service_id == 'comfy':
         url = 'http://127.0.0.1:8188'

@@ -198,6 +198,7 @@ def verified(name):
         command = cmdline(pid)
         if name == 'llama' and '--alias ' + str(meta.get('alias')) not in command: return None
         if name == 'office' and 'run.py' not in command: return None
+        if name == 'dreamteam' and ('dreamteam' not in command or 'serve' not in command): return None
         if name == 'comfy' and 'main.py' not in command: return None
         return meta
     except (OSError, ValueError, KeyError): return None
@@ -235,7 +236,7 @@ def stop(name):
     # If it still leads its own session/process group, stop only that owned
     # group (including child workers), never use pkill or broad name matches.
     try:
-        if os.getpgid(pid) == pid and name in ('office','comfy','webui'):
+        if os.getpgid(pid) == pid and name in ('office','comfy','webui','dreamteam'):
             os.killpg(pid, signal.SIGTERM)
         else:
             os.kill(pid, signal.SIGTERM)
@@ -353,6 +354,23 @@ def office_start():
     time.sleep(1.2)
     if proc.poll() is not None: raise RuntimeError(f'Agent Office завершился; журнал: {log}')
     return f'Agent Office: запущен, PID {proc.pid}; журнал: {log}'
+
+
+def dreamteam_url():
+    return 'http://127.0.0.1:8765'
+
+
+def dreamteam_start():
+    import agent_tools
+    if verified('dreamteam'):
+        return 'DreamTeam already running'
+    if port_open(8765):
+        raise RuntimeError('Port 8765 is occupied; external process will not be adopted')
+    proc, log = spawn('dreamteam', [agent_tools.executable('dreamteam'), 'serve'])
+    time.sleep(1.2)
+    if proc.poll() is not None:
+        raise RuntimeError(f'DreamTeam exited; log: {log}')
+    return f'DreamTeam: PID {proc.pid}; log: {log}'
 
 
 def comfy_path():

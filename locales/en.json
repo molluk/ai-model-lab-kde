@@ -556,6 +556,21 @@
     "Конфигурация не изменилась по сохранённым полям.": "No changes in the saved configuration fields.",
     "Снимки конфигурации недоступны для одной или обеих записей.": "Configuration snapshots are unavailable for one or both records.",
     "Показать отчёт": "Show report",
-    "Для сравнения отдельных профилей Benchmark v2 выбери две записи во вкладке «Паспорта моделей».": "To compare individual Benchmark v2 profiles, select two records on the Model Passports tab."
+    "Для сравнения отдельных профилей Benchmark v2 выбери две записи во вкладке «Паспорта моделей».": "To compare individual Benchmark v2 profiles, select two records on the Model Passports tab.",
+    "Инструменты агентов": "Agent tools",
+    "Установить": "Install",
+    "Установлен": "Installed",
+    "Не установлен": "Not installed",
+    "Проверить версию": "Check version",
+    "Открыть DreamTeam": "Open DreamTeam",
+    "Сканировать папку навыка": "Scan skill folder",
+    "Сканировать файл навыка": "Scan skill file",
+    "OCR: проверить LLM": "OCR: test LLM",
+    "OCR: ревью Git diff": "OCR: review Git diff",
+    "Локальная модель": "Local model",
+    "Сначала запусти локальную модель.": "Start a local model first.",
+    "Скачать и установить инструмент в домашний каталог? Требуется интернет.": "Download and install the tool in your home directory? Internet required.",
+    "Статическая проверка без LLM. Возможны сетевые запросы к OSV.dev. Продолжить?": "Static scan without LLM. OSV.dev network requests are possible. Continue?",
+    "Передать Git diff выбранной локальной модели? CLI не является песочницей ОС.": "Send Git diff to the selected local model? CLI is not an OS sandbox."
   }
 }
