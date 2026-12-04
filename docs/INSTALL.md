@@ -48,6 +48,8 @@ Install optional agents and UIs **separately using their upstream instructions**
 
 The client launcher targets the selected local API address and normally leaves your global client configuration untouched. When needed, an isolated Pi profile is created under `data/clients/`. The tools/permissions available to an agent are still governed by the agent itself.
 
+When launched through AI Model Lab, Pi and OpenCode also receive the local `ai_model_lab_tools` MCP server. It exposes SkillSpector static scans (with user approval for OSV.dev lookups) and read-only Open Code Review using the selected local model. See [Agent tools](AGENT_TOOLS.md). Restart the client after updating AI Model Lab; unrelated standalone sessions are not modified.
+
 **Open WebUI** is expected at `http://127.0.0.1:3000`. The integrated service start/stop operations depend on a suitable systemd-user service; a manually installed Open WebUI may require external setup. Agent Office and ComfyUI locations are configurable separately.
 
 ## 6. Benchmarks and reports

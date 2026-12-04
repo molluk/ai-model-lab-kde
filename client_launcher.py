@@ -79,25 +79,72 @@ def output_limit(info):
     return max(512, min(8192, info['context'] // 4))
 
 
-def opencode_v1_config(info):
-    provider = 'ai-model-lab'
-    return {'provider': {provider: {
-        'npm': '@ai-sdk/openai-compatible',
-        'name': 'AI Model Lab — local',
-        'options': {'baseURL': info['url'], 'apiKey': 'local'},
-        'models': {info['alias']: {'name': info['name'],
-                                   'limit': {'context': info['context'], 'output': output_limit(info)}}}
-    }}, 'model': f"{provider}/{info['alias']}"}
+def _agent_tools_environment(info, workspace, network_mode='online'):
+    workspace = Path(workspace or Path.cwd()).expanduser().resolve()
+    return {
+        'AI_MODEL_LAB_ROOT': str(core.ROOT.resolve()),
+        'AI_MODEL_LAB_PYTHON': sys.executable,
+        'AI_MODEL_LAB_MODEL_ALIAS': str(info['alias']),
+        'AI_MODEL_LAB_API_URL': str(info['url']),
+        'AI_MODEL_LAB_WORKSPACE': str(workspace),
+        'AI_MODEL_LAB_NETWORK_MODE': network_mode,
+    }
 
 
-def opencode_v2_config(info):
+def _agent_tools_server(info, workspace, network_mode='online'):
+    script = core.ROOT / 'agent_tools_mcp.py'
+    if not script.is_file():
+        raise FileNotFoundError('AI Model Lab Agent Tools MCP server is missing: ' + str(script))
+    workspace = Path(workspace or Path.cwd()).expanduser().resolve()
+    return {
+        'type': 'local',
+        'command': [sys.executable, str(script.resolve())],
+        'cwd': str(workspace),
+        'environment': _agent_tools_environment(info, workspace, network_mode),
+    }
+
+
+def opencode_v1_config(info, workspace=None, network_mode='online'):
     provider = 'ai-model-lab'
-    return {'providers': {provider: {
-        'name': 'AI Model Lab — local',
-        'package': '@opencode/ai/providers/openai-compatible',
-        'settings': {'baseURL': info['url'], 'apiKey': 'local'},
-        'models': {info['alias']: {'name': info['name']}}
-    }}, 'model': f"{provider}/{info['alias']}"}
+    server = _agent_tools_server(info, workspace, network_mode)
+    server['enabled'] = True
+    return {
+        'provider': {provider: {
+            'npm': '@ai-sdk/openai-compatible',
+            'name': 'AI Model Lab — local',
+            'options': {'baseURL': info['url'], 'apiKey': 'local'},
+            'models': {info['alias']: {'name': info['name'],
+                                       'limit': {'context': info['context'], 'output': output_limit(info)}}}
+        }},
+        'model': f"{provider}/{info['alias']}",
+        'mcp': {'ai_model_lab_tools': server},
+        'permission': {'ai_model_lab_tools_skillspector_scan': 'ask'},
+    }
+
+
+def opencode_v2_config(info, workspace=None, network_mode='online'):
+    provider = 'ai-model-lab'
+    server = _agent_tools_server(info, workspace, network_mode)
+    server.update({
+        'protocol': 'legacy',
+        'codemode': False,
+        'timeout': {'execution': 900000},
+    })
+    return {
+        'providers': {provider: {
+            'name': 'AI Model Lab — local',
+            'package': '@opencode/ai/providers/openai-compatible',
+            'settings': {'baseURL': info['url'], 'apiKey': 'local'},
+            'models': {info['alias']: {'name': info['name']}}
+        }},
+        'model': f"{provider}/{info['alias']}",
+        'mcp': {'servers': {'ai_model_lab_tools': server}},
+        'permissions': [{
+            'action': 'ai_model_lab_tools_skillspector_scan',
+            'resource': '*',
+            'effect': 'ask',
+        }],
+    }
 
 
 def opencode_major(executable):
@@ -140,19 +187,22 @@ def safe_write_json(path, data):
     core.atomic_json(path, data)
 
 
-def build_command(info, client, executable, version=None):
+def build_command(info, client, executable, version=None, workspace=None, network_mode='online'):
     env = os.environ.copy()
+    workspace = Path(workspace or workspace_dir()).expanduser().resolve()
+    env.update(_agent_tools_environment(info, workspace, network_mode))
     if client == 'opencode':
         major = version if version is not None else opencode_major(executable)
         if major not in (1, 2):
             raise RuntimeError('Поддерживаются OpenCode 1.x и 2.x')
-        cfg = opencode_v1_config(info) if major == 1 else opencode_v2_config(info)
+        cfg = (opencode_v1_config(info, workspace, network_mode) if major == 1
+               else opencode_v2_config(info, workspace, network_mode))
         env['OPENCODE_CONFIG_CONTENT'] = json.dumps(cfg, ensure_ascii=False)
         argv = [executable]
         if major == 2:
             argv.append('--standalone')  # V2 shared service may ignore per-invocation overrides.
         argv += ['--model', f"ai-model-lab/{info['alias']}"]
-        return argv, env, f'OpenCode {major}.x (отдельная сессия)'
+        return argv, env, f'OpenCode {major}.x (отдельная сессия + AI Model Lab MCP)'
     if client == 'pi':
         argv = [executable]
         if pi_global_matches(info):
@@ -169,7 +219,7 @@ def build_command(info, client, executable, version=None):
         if pi_bridge_manager.needs_explicit_extension(agent_dir):
             argv += ['--extension', str(pi_bridge_manager.bridge_file())]
         argv += ['--provider', provider, '--model', info['alias'], '--thinking', 'off']
-        return argv, env, name
+        return argv, env, name + ' + AI Model Lab MCP'
     raise ValueError('Неизвестный клиент: ' + str(client))
 
 
@@ -179,13 +229,15 @@ def execute(client, alias):
     info = effective_instance(alias)
     executable = find_executable(client)
     workspace = workspace_dir()
-    argv, env, label = build_command(info, client, executable)
+    profile = multi.profile_by_id(alias) or {}
+    network_mode = offline_client.mode(profile)
+    argv, env, label = build_command(info, client, executable, workspace=workspace,
+                                     network_mode=network_mode)
     print(f'AI Model Lab → {label}', flush=True)
     print(f"Модель: {alias} | API: {info['url']} | контекст: {info['context']}", flush=True)
     print(f'Рабочий каталог: {workspace}', flush=True)
     print('Важно: доступ к файловой системе и инструментам контролируется самим клиентом.', flush=True)
-    profile = multi.profile_by_id(alias) or {}
-    if offline_client.mode(profile) == 'offline':
+    if network_mode == 'offline':
         # No silent fallback: missing bwrap or failed namespace setup must
         # leave Pi/OpenCode unlaunched rather than leaking network access.
         print('🔒 Сеть клиента: ОФЛАЙН. Интернет в новом сетевом пространстве '

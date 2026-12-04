@@ -17,6 +17,7 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 | Benchmarks / Тесты | [BENCHMARKS.md](BENCHMARKS.md) | [BENCHMARKS_RU.md](BENCHMARKS_RU.md) |
 | Model passports / Паспорта моделей | [Model passports](MODEL_PASSPORTS_RU.md) | [MODEL_PASSPORTS_RU.md](MODEL_PASSPORTS_RU.md) |
 | Localization / Переводы | [LOCALIZATION.md](LOCALIZATION.md) | [LOCALIZATION.md](LOCALIZATION.md) |
+| Agent tools / Инструменты агентов | [AGENT_TOOLS.md](AGENT_TOOLS.md) | [AGENT_TOOLS_RU.md](AGENT_TOOLS_RU.md) |
 | Pi Office Bridge | [PI_OFFICE_BRIDGE.md](PI_OFFICE_BRIDGE.md) | [PI_OFFICE_BRIDGE_RU.md](PI_OFFICE_BRIDGE_RU.md) |
 | Licensing / Лицензия | [LICENSING_GUIDE.md](LICENSING_GUIDE.md) | [LICENSING_GUIDE_RU.md](LICENSING_GUIDE_RU.md) |
 | Publishing / Публикация | [PUBLISH_TO_GITHUB.md](PUBLISH_TO_GITHUB.md) | [PUBLISH_TO_GITHUB_RU.md](PUBLISH_TO_GITHUB_RU.md) |

@@ -1,5 +1,12 @@
 # Changelog (verified against attached release archives)
 
+## Unreleased — Pi/OpenCode MCP agent tools
+- Add one dependency-free local stdio MCP server exposing NVIDIA SkillSpector and Open Code Review to Pi and OpenCode sessions launched by AI Model Lab.
+- Bind OCR to the selected running local model and active workspace; return bounded structured review results to the agent.
+- Restrict tool inputs to the workspace, reject symlink escapes, require user approval for SkillSpector OSV.dev lookups, and keep OCR read-only/local.
+- Register MCP for Pi sessions through the existing Office Bridge extension and inject version-specific MCP configuration/permissions for OpenCode 1.x and 2.x.
+- Add headless MCP protocol, path-security, client-config, extension approval and packaging tests plus RU/EN documentation.
+
 **Provenance:** the commit history is reconstructed; entries describe observed
 features/changes in the corresponding ZIP, not claims about original commit dates.
 

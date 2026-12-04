@@ -128,22 +128,64 @@ class AgentToolsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             info = {"alias": "blend-q4", "url": "http://127.0.0.1:8091/v1"}
-            git_result = SimpleNamespace(returncode=0, stdout="true\n")
+            git_results = [SimpleNamespace(returncode=0, stdout="true\n"),
+                           SimpleNamespace(returncode=0, stdout=str(repo) + "\n")]
             with mock.patch.object(client_launcher, "effective_instance", return_value=info), \
                  mock.patch("agent_tools._ocr_env", return_value={"HOME": td}), \
                  mock.patch("agent_tools.executable", return_value="/usr/bin/ocr"), \
-                 mock.patch("agent_tools.subprocess.run", return_value=git_result) as git, \
+                 mock.patch("agent_tools.subprocess.run", side_effect=git_results) as git, \
                  mock.patch("agent_tools._run", return_value="Log: review.log") as run:
-                result = agent_tools.review("blend-q4", str(repo))
-            git.assert_called_once()
-            self.assertEqual(git.call_args.args[0][:4], ["git", "-C", str(repo), "rev-parse"])
+                result = agent_tools.review("blend-q4", str(repo), workspace=repo)
+            self.assertEqual(git.call_count, 2)
+            self.assertEqual(git.call_args_list[0].args[0][:4], ["git", "-C", str(repo), "rev-parse"])
+            self.assertIn("--show-toplevel", git.call_args_list[1].args[0])
             argv = run.call_args.args[0]
             self.assertEqual(argv[:3], ["/usr/bin/ocr", "review", "--provider"])
             self.assertIn("ai-model-lab-local", argv)
             self.assertIn("--model", argv)
             self.assertIn("blend-q4", argv)
+            self.assertIn("--concurrency", argv)
+            self.assertEqual(argv[argv.index("--concurrency") + 1], "2")
             self.assertEqual(run.call_args.kwargs["cwd"], repo)
             self.assertIn("Report:", result)
+
+    def test_workspace_path_rejects_escape_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "workspace"
+            outside = Path(td) / "outside"
+            root.mkdir()
+            outside.mkdir()
+            (outside / "secret.txt").write_text("secret")
+            with self.assertRaises(ValueError):
+                agent_tools.resolve_workspace_path("../outside/secret.txt", root)
+            link = root / "escape"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except OSError:
+                self.skipTest("Symlink creation is unavailable")
+            with self.assertRaises(ValueError):
+                agent_tools.resolve_workspace_path("escape/secret.txt", root)
+
+    def test_review_rejects_git_root_outside_workspace(self):
+        import client_launcher
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            workspace = repo / "nested"
+            workspace.mkdir()
+            info = {"alias": "blend-q4", "url": "http://127.0.0.1:8091/v1"}
+            git_results = [
+                SimpleNamespace(returncode=0, stdout="true\n"),
+                SimpleNamespace(returncode=0, stdout=str(repo) + "\n"),
+            ]
+            with mock.patch.object(client_launcher, "effective_instance", return_value=info), \
+                 mock.patch("agent_tools._ocr_env", return_value={}), \
+                 mock.patch("agent_tools.executable", return_value="/usr/bin/ocr"), \
+                 mock.patch("agent_tools.subprocess.run", side_effect=git_results), \
+                 mock.patch("agent_tools._run") as run:
+                with self.assertRaises(ValueError):
+                    agent_tools.review("blend-q4", str(workspace), workspace=workspace)
+            run.assert_not_called()
 
     def test_review_rejects_non_git_directory(self):
         import client_launcher
@@ -156,7 +198,7 @@ class AgentToolsTests(unittest.TestCase):
                  mock.patch("agent_tools.subprocess.run", return_value=SimpleNamespace(returncode=1, stdout="")), \
                  mock.patch("agent_tools._run") as run:
                 with self.assertRaises(ValueError):
-                    agent_tools.review("blend-q4", td)
+                    agent_tools.review("blend-q4", td, workspace=td)
             run.assert_not_called()
 
 

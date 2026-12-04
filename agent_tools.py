@@ -63,15 +63,46 @@ def install(name):
     raise ValueError('Unknown tool')
 
 
-def scan(target):
-    path = Path(target).expanduser().resolve(strict=True)
+def resolve_workspace_path(target, workspace):
+    """Resolve an existing local path and reject traversal or symlink escapes."""
+    if not isinstance(target, str) or not target.strip() or len(target) > 4096:
+        raise ValueError('A non-empty local path is required')
+    root = Path(workspace).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError('Workspace is not a directory')
+    candidate = Path(target).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError('Agent tools are restricted to the current workspace') from exc
+    cursor = root
+    for part in relative.parts:
+        if part in ('', '.'):
+            continue
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError('Symlink paths are not allowed for agent tool inputs')
+    resolved = candidate.resolve(strict=True)
+    if not resolved.is_relative_to(root):
+        raise ValueError('Agent tools are restricted to the current workspace')
+    if not (resolved.is_file() or resolved.is_dir()):
+        raise ValueError('Expected a local file or directory')
+    return resolved
+
+
+def scan(target, *, workspace=None):
+    path = (resolve_workspace_path(target, workspace) if workspace is not None
+            else Path(target).expanduser().resolve(strict=True))
     if not (path.is_dir() or path.is_file()):
         raise ValueError('Expected local file or directory')
     core.prepare()
     report = core.LOGS / ('skillspector_' + dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f') + '.json')
-    # The scanner may query OSV even in static mode. GUI requires explicit approval.
+    # Static-only avoids sending Skill contents to an LLM. OSV lookups may still
+    # send dependency names/versions; the client asks before starting this scan.
     return _run([executable('skillspector'), 'scan', str(path), '--no-llm',
-                 '--format', 'json', '--output', str(report)]) + f'\nReport: {report}'
+                 '--format', 'json', '--output', str(report)], timeout=180) + f'\nReport: {report}'
 
 
 def _ocr_env(info):
@@ -89,20 +120,35 @@ def _ocr_env(info):
     return env
 
 
-def review(alias, directory=None):
+def review(alias, directory=None, *, workspace=None, timeout=1800):
     import client_launcher
     info = client_launcher.effective_instance(alias)
+    expected_url = os.environ.get('AI_MODEL_LAB_API_URL', '').rstrip('/')
+    if expected_url and info['url'].rstrip('/') != expected_url:
+        raise RuntimeError('The selected local model endpoint changed; restart the agent from AI Model Lab')
     env = _ocr_env(info)
     if directory is None:
-        return _run([executable('ocr'), 'llm', 'test'], env=env, timeout=180)
-    path = Path(directory).expanduser().resolve(strict=True)
+        return _run([executable('ocr'), 'llm', 'test'], env=env, timeout=min(int(timeout), 60))
+    path = (resolve_workspace_path(directory, workspace) if workspace is not None
+            else Path(directory).expanduser().resolve(strict=True))
     if not path.is_dir():
         raise ValueError('Expected Git repository directory')
     check = subprocess.run(['git', '-C', str(path), 'rev-parse', '--is-inside-work-tree'],
                            capture_output=True, text=True, timeout=10, check=False)
     if check.returncode or check.stdout.strip() != 'true':
         raise ValueError('Not a Git working tree')
+    top = subprocess.run(['git', '-C', str(path), 'rev-parse', '--show-toplevel'],
+                         capture_output=True, text=True, timeout=10, check=False)
+    if top.returncode or not top.stdout.strip():
+        raise ValueError('Could not resolve the Git worktree root')
+    git_root = Path(top.stdout.strip()).expanduser().resolve(strict=True)
+    if workspace is not None:
+        workspace_root = Path(workspace).expanduser().resolve(strict=True)
+        if not git_root.is_relative_to(workspace_root):
+            raise ValueError('Git worktree root is outside the current workspace')
+    if not git_root.is_dir():
+        raise ValueError('Git worktree root is not a directory')
     report = core.LOGS / ('ocr_' + dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f') + '.json')
     return _run([executable('ocr'), 'review', '--provider', 'ai-model-lab-local',
-                 '--model', info['alias'], '--format', 'json', '--output', str(report)],
-                cwd=path, env=env) + f'\nReport: {report}'
+                 '--model', info['alias'], '--format', 'json', '--concurrency', '2', '--output', str(report)],
+                cwd=git_root, env=env, timeout=int(timeout)) + f'\nReport: {report}'

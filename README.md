@@ -11,7 +11,7 @@ AI Model Lab is an experimental desktop application built with **Python and Qt6*
 - **LLM profiles:** add, edit, clone and remove GGUF configurations; adjust context, sampling, CPU/GPU offload, KV cache and multimodal settings. Preview/import locally available GGUFs from both `Censored` and `Uncensored` directories without changing existing profiles ([guide](docs/MODEL_IMPORT_RU.md), Russian).
 - **Multiple independent servers:** assign a port and NVIDIA GPU index/UUID per profile; run more than one model simultaneously when hardware resources permit. Each profile can select an independent llama.cpp backend with isolated dynamic-library paths ([backend guide](docs/BACKENDS_RU.md), Russian).
 - **Local monitoring:** GPU load, VRAM, RAM, process status, live logs and benchmark history.
-- **AI clients:** open a running model with **Pi** or **OpenCode**, keeping per-model client preferences. Optional [Pi Office Bridge](docs/PI_OFFICE_BRIDGE.md) displays actual Pi sessions in Agent Office.
+- **AI clients and agent tools:** open a running model with **Pi** or **OpenCode**. AI Model Lab attaches a local MCP server with NVIDIA SkillSpector and Open Code Review tools, bound to the selected model and workspace ([guide](docs/AGENT_TOOLS.md)). Optional [Pi Office Bridge](docs/PI_OFFICE_BRIDGE.md) displays actual Pi sessions in Agent Office.
 - **Services:** manage compatible Open WebUI, Agent Office and ComfyUI setups, or add custom local services. Open each built-in web UI in a browser tab, regular window, or standalone Chromium-style app window without browser controls.
 - **Benchmarks v2:** run one, several or all model profiles sequentially; compare generation speed, QA, 4K/16K context recall, Kotlin + DI, tool calling and optional vision. Live overall/model/stage progress, elapsed time and ETA are built in.
 - **Model passports:** a dedicated visual tab with per-profile configuration, generation/prompt speed, VRAM/RAM peaks, power, temperature, verified context, MTP acceptance, telemetry charts, run history and two-run comparison. Missing measurements remain explicitly unavailable.
@@ -47,7 +47,7 @@ All guides and release history are under **[`docs/`](docs/INDEX.md)**:
 
 - [Documentation index (EN / RU)](docs/INDEX.md)
 - [Installation and troubleshooting](docs/INSTALL.md) · [Установка и диагностика](docs/INSTALL_RU.md)
-- [Benchmarks and safety](docs/BENCHMARKS.md) · [Model passports](docs/MODEL_PASSPORTS_RU.md) · [Localization / Локализация](docs/LOCALIZATION.md)
+- [Agent tools (Pi / OpenCode)](docs/AGENT_TOOLS.md) · [Benchmarks and safety](docs/BENCHMARKS.md) · [Model passports](docs/MODEL_PASSPORTS_RU.md) · [Localization / Локализация](docs/LOCALIZATION.md)
 - [Contributing](docs/CONTRIBUTING.md) · [Security](docs/SECURITY.md)
 - [Changelog](docs/CHANGELOG.md) · [Git history provenance](docs/HISTORY_PROVENANCE.md)
 - [License history](docs/LICENSING_HISTORY.md) · [Licensing guide](docs/LICENSING_GUIDE.md)

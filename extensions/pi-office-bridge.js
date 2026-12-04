@@ -12,7 +12,8 @@ import {
   readFileSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const OFFICE_ROOT = join(process.env.HERMES_HOME || join(homedir(), '.hermes'), 'pixel-office');
 const WRITER_ID = randomUUID().replaceAll('-', '');
@@ -77,8 +78,77 @@ export function publishOfficeEvent(event, root = OFFICE_ROOT) {
   }
 }
 
+/**
+ * Register the shared AI Model Lab MCP server only for sessions launched by
+ * AI Model Lab with a verified local-model alias. Standalone Pi sessions keep
+ * the observer bridge but do not receive a stale model endpoint.
+ */
+export function registerAgentTools(pi) {
+  const alias = String(process.env.AI_MODEL_LAB_MODEL_ALIAS || '').trim();
+  const apiUrl = String(process.env.AI_MODEL_LAB_API_URL || '').trim();
+  if (!alias || !apiUrl || typeof pi.registerMcpServer !== 'function') return false;
+
+  const appRoot = process.env.AI_MODEL_LAB_ROOT ||
+    resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const serverPath = join(appRoot, 'agent_tools_mcp.py');
+  if (!existsSync(serverPath)) {
+    console.error('[AI Model Lab] MCP server file is missing:', serverPath);
+    return false;
+  }
+
+  const networkMode = process.env.AI_MODEL_LAB_NETWORK_MODE === 'offline' ? 'offline' : 'online';
+  const serverEnv = {
+    AI_MODEL_LAB_ROOT: appRoot,
+    AI_MODEL_LAB_PYTHON: process.env.AI_MODEL_LAB_PYTHON || 'python3',
+    AI_MODEL_LAB_MODEL_ALIAS: alias,
+    AI_MODEL_LAB_API_URL: apiUrl,
+    AI_MODEL_LAB_WORKSPACE: process.env.AI_MODEL_LAB_WORKSPACE || process.cwd(),
+    AI_MODEL_LAB_NETWORK_MODE: networkMode,
+  };
+
+  try {
+    pi.registerMcpServer('ai_model_lab_tools', {
+      command: serverEnv.AI_MODEL_LAB_PYTHON,
+      args: [serverPath],
+      cwd: serverEnv.AI_MODEL_LAB_WORKSPACE,
+      env: serverEnv,
+      exposure: 'direct',
+      toolExposure: {
+        skillspector_scan: 'direct',
+        open_code_review: 'direct',
+        open_code_review_check: 'direct',
+      },
+      timeout: 900,
+      description: 'Local AI Model Lab tools: SkillSpector security scan and Open Code Review using the selected local model.',
+    });
+  } catch (error) {
+    console.error('[AI Model Lab] Could not register MCP tools:', error);
+    return false;
+  }
+
+  // SkillSpector's static scan still queries OSV.dev for dependency
+  // coordinates. Require a visible, per-call approval before that network use.
+  pi.on('tool_call', async (event, ctx) => {
+    if (event.toolName !== 'mcp__ai_model_lab_tools__skillspector_scan') return;
+    if (!ctx.hasUI || typeof ctx.ui?.confirm !== 'function') {
+      return { block: true, reason: 'SkillSpector requires interactive user approval before the OSV.dev lookup.' };
+    }
+    const target = String(event.input?.target || '').slice(0, 300);
+    const detail = networkMode === 'offline'
+      ? 'Сканирование статическое (--no-llm). Сеть клиента изолирована; запрос OSV.dev не выйдет в интернет, будет использован доступный локальный fallback.'
+      : 'Сканирование статическое (--no-llm). Имена и версии найденных зависимостей могут быть отправлены в OSV.dev для проверки уязвимостей. Содержимое Skill не отправляется внешней LLM.';
+    const approved = await ctx.ui.confirm(
+      'Разрешить NVIDIA SkillSpector?',
+      detail + '\nЦель: ' + target
+    );
+    if (!approved) return { block: true, reason: 'Пользователь отклонил запуск SkillSpector.' };
+  });
+  return true;
+}
+
 /** The observer must never block or disrupt Pi's normal operation. */
 export default function piOfficeBridge(pi) {
+  registerAgentTools(pi);
   let currentSession = '';
   let openPrompt = '';
   // Truly distinct processes cannot claim the same active office sprite.

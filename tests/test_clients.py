@@ -16,22 +16,34 @@ INFO = {'alias': 'blend-q4', 'name': 'Blend Q4', 'port': 8081,
 
 class TestClients(unittest.TestCase):
     def test_v1_config_points_to_selected_port(self):
-        cfg = client.opencode_v1_config(INFO)
+        cfg = client.opencode_v1_config(INFO, Path.cwd(), 'offline')
         entry = cfg['provider']['ai-model-lab']
         self.assertEqual(entry['options']['baseURL'], INFO['url'])
         self.assertIn('blend-q4', entry['models'])
         self.assertEqual(entry['models']['blend-q4']['limit']['context'], 131072)
+        server = cfg['mcp']['ai_model_lab_tools']
+        self.assertEqual(server['type'], 'local')
+        self.assertEqual(server['environment']['AI_MODEL_LAB_MODEL_ALIAS'], 'blend-q4')
+        self.assertEqual(server['environment']['AI_MODEL_LAB_NETWORK_MODE'], 'offline')
+        self.assertEqual(server['timeout'], 900000)
+        self.assertEqual(cfg['permission']['ai_model_lab_tools_skillspector_scan'], 'ask')
 
     def test_v2_config_points_to_selected_port(self):
-        cfg = client.opencode_v2_config(INFO)
+        cfg = client.opencode_v2_config(INFO, Path.cwd(), 'online')
         entry = cfg['providers']['ai-model-lab']
         self.assertEqual(entry['settings']['baseURL'], INFO['url'])
         self.assertEqual(cfg['model'], 'ai-model-lab/blend-q4')
+        server = cfg['mcp']['servers']['ai_model_lab_tools']
+        self.assertEqual(server['type'], 'local')
+        self.assertEqual(server['protocol'], 'legacy')
+        self.assertFalse(server['codemode'])
+        self.assertEqual(server['environment']['AI_MODEL_LAB_API_URL'], INFO['url'])
+        self.assertEqual(cfg['permissions'][0]['effect'], 'ask')
 
     def test_opencode_versions(self):
         for version in (1, 2):
             with mock.patch.object(client, 'opencode_major', return_value=version):
-                argv, env, label = client.build_command(INFO, 'opencode', '/tmp/opencode')
+                argv, env, label = client.build_command(INFO, 'opencode', '/tmp/opencode', workspace=Path.cwd())
             self.assertEqual(env.get('OPENCODE_CONFIG_CONTENT') is not None, True)
             self.assertEqual(argv[-1], 'ai-model-lab/blend-q4')
             self.assertEqual('--standalone' in argv, version == 2)
@@ -49,8 +61,11 @@ class TestClients(unittest.TestCase):
                 core.MODELS = Path(tmp) / 'models.json'
                 core.SETTINGS = Path(tmp) / 'settings.json'
                 with mock.patch.object(client, 'pi_global_matches', return_value=False):
-                    argv, env, _ = client.build_command(INFO, 'pi', '/tmp/pi')
+                    argv, env, _ = client.build_command(INFO, 'pi', '/tmp/pi', workspace=Path(tmp))
                 self.assertEqual(argv[-1], 'off')
+                self.assertEqual(env['AI_MODEL_LAB_MODEL_ALIAS'], 'blend-q4')
+                self.assertEqual(env['AI_MODEL_LAB_API_URL'], INFO['url'])
+                self.assertEqual(env['AI_MODEL_LAB_WORKSPACE'], str(Path(tmp).resolve()))
                 self.assertEqual(argv[argv.index('--provider') + 1], 'ai-model-lab')
                 path = Path(env['PI_CODING_AGENT_DIR']) / 'models.json'
                 self.assertTrue(path.is_file())
@@ -68,7 +83,7 @@ class TestClients(unittest.TestCase):
 
     def test_pi_reuses_matching_global_provider(self):
         with mock.patch.object(client, 'pi_global_matches', return_value=True):
-            argv, env, _ = client.build_command(INFO, 'pi', '/tmp/pi')
+            argv, env, _ = client.build_command(INFO, 'pi', '/tmp/pi', workspace=Path.cwd())
         self.assertEqual(argv[argv.index('--provider') + 1], 'local-lab')
         self.assertNotIn('PI_CODING_AGENT_DIR', env) if 'PI_CODING_AGENT_DIR' not in os.environ else None
 

@@ -6,9 +6,23 @@ import { pathToFileURL } from 'node:url';
 
 const root = mkdtempSync(join(tmpdir(), 'ai-lab-pi-office-'));
 process.env.HERMES_HOME = root;
+process.env.AI_MODEL_LAB_ROOT = resolve('.');
+process.env.AI_MODEL_LAB_PYTHON = 'python3';
+process.env.AI_MODEL_LAB_MODEL_ALIAS = 'blend-q4';
+process.env.AI_MODEL_LAB_API_URL = 'http://127.0.0.1:8081/v1';
+process.env.AI_MODEL_LAB_WORKSPACE = process.cwd();
+process.env.AI_MODEL_LAB_NETWORK_MODE = 'online';
 const { default: extension, publishOfficeEvent } = await import(pathToFileURL(resolve('extensions/pi-office-bridge.js')).href);
 const events = new Map();
-extension({ on(type, fn) { events.set(type, fn); } });
+const mcpServers = [];
+extension({
+  on(type, fn) { events.set(type, fn); },
+  registerMcpServer(name, config) { mcpServers.push({ name, config }); },
+});
+assert.equal(mcpServers.length, 1);
+assert.equal(mcpServers[0].name, 'ai_model_lab_tools');
+assert.equal(mcpServers[0].config.args[0], resolve('agent_tools_mcp.py'));
+assert.equal(mcpServers[0].config.env.AI_MODEL_LAB_MODEL_ALIAS, 'blend-q4');
 const session = { sessionManager: { getSessionId: () => 'session-123' } };
 const send = (type, payload = {}, ctx = session) => events.get(type)(payload, ctx);
 const list = () => readdirSync(join(root, 'pixel-office', 'inbox')).filter(f => f.endsWith('.json'));
@@ -27,6 +41,23 @@ const read = () => list().sort().map(f => {
 
 assert.equal(existsSync(join(root, 'pixel-office', 'inbox')), false); // factory does not publish
 assert.ok(events.has('agent_settled'));
+assert.ok(events.has('tool_call'));
+const approvals = [];
+const denied = await events.get('tool_call')({
+  toolName: 'mcp__ai_model_lab_tools__skillspector_scan',
+  input: { target: 'skills/example' },
+}, {
+  hasUI: true,
+  ui: { confirm: async (title, message) => { approvals.push({ title, message }); return false; } },
+});
+assert.equal(denied.block, true);
+assert.equal(approvals.length, 1);
+assert.match(approvals[0].message, /OSV.dev/);
+const allowed = await events.get('tool_call')({
+  toolName: 'mcp__ai_model_lab_tools__open_code_review',
+  input: { repo_path: '.' },
+}, { hasUI: true, ui: { confirm: async () => { throw new Error('OCR must not prompt'); } } });
+assert.equal(allowed, undefined);
 await send('session_start');
 await send('agent_start');
 await send('tool_execution_start', { toolName: 'read', toolCallId: 'tool-1', args: { path: '/secrets/.env' } });
