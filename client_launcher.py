@@ -108,6 +108,7 @@ def opencode_v1_config(info, workspace=None, network_mode='online'):
     provider = 'ai-model-lab'
     server = _agent_tools_server(info, workspace, network_mode)
     server['enabled'] = True
+    server['timeout'] = 900000
     return {
         'provider': {provider: {
             'npm': '@ai-sdk/openai-compatible',
