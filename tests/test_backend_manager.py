@@ -178,6 +178,10 @@ class BackendManagerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 backend_manager.ready_for_profile(profile, backend,
                     {"status": "ok", "loaded": True, "max_context": 4096})
+        with mock.patch.object(core, "json_api", return_value={"data": [{"id": "another"}]}):
+            with self.assertRaises(RuntimeError):
+                backend_manager.ready_for_profile(profile, backend,
+                    {"status": "ok", "loaded": True, "max_context": 32768})
         profile["id"] = "other"
         with self.assertRaises(ValueError):
             core.server_command(profile, backend=backend)

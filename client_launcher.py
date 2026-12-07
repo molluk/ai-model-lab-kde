@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 import core
+import backend_manager
 import multi
 import pi_bridge_manager
 import offline_client
@@ -54,15 +55,22 @@ def effective_instance(alias):
         raise RuntimeError(f'{alias}: профиль отсутствует в models.json')
     port = int(state.get('port', profile.get('port', 8080)))
     props = core.json_api(f'http://127.0.0.1:{port}/props', timeout=1.5) or {}
-    if props.get('model_alias') != alias:
+    is_strata = state.get('backend_kind') == 'strata'
+    health = {}
+    if is_strata:
+        health = core.json_api(f'http://127.0.0.1:{port}/health', timeout=1.5) or {}
+        if not backend_manager.ready_for_profile({**profile, 'port': port, 'context': state.get('context') or profile['context']},
+                                                {'kind': 'strata'}, health):
+            raise RuntimeError(f'{alias}: STRATA ещё не готова')
+    elif props.get('model_alias') != alias:
         raise RuntimeError(f'{alias}: на порту {port} не подтверждён нужный alias (данные /props)')
     settings = props.get('default_generation_settings') or {}
-    ctx = settings.get('n_ctx') or props.get('n_ctx') or state.get('context') or profile['context']
+    ctx = health.get('max_context') or settings.get('n_ctx') or props.get('n_ctx') or state.get('context') or profile['context']
     ctx = int(ctx)
     if ctx < 4096:
         raise RuntimeError('Сервер сообщил слишком маленький контекст')
     return {'alias': alias, 'name': profile.get('name', alias), 'port': port,
-            'context': ctx, 'mmproj': bool(profile.get('mmproj')),
+            'context': ctx, 'mmproj': bool(health.get('images')) if is_strata else bool(profile.get('mmproj')),
             'url': f'http://127.0.0.1:{port}/v1'}
 
 

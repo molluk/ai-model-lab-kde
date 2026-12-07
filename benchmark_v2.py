@@ -489,7 +489,6 @@ def ensure_server(profile, timeout):
                 return {"port": port, "props": p, "owned": False, "process": None, "command": None, "log": None}
             time.sleep(1)
         raise RuntimeError(f"Порт {port} занят, но сервер не подтвердил alias {alias}; процесс не затронут.")
-    backend = backend_manager.resolve(profile=profile)
     command = core.server_command(profile, backend=backend)
     env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
     if backend.get("kind") == "strata":

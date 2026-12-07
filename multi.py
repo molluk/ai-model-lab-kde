@@ -130,7 +130,13 @@ def inspect(alias):
         active = core.json_api(f'http://127.0.0.1:{port}/health', timeout=.3)
         running = isinstance(active, dict) and active.get('status') == 'ok'
         if m.get("backend_kind") == "strata":
-            running = running and active.get("loaded") is True and m.get("state") != "error"
+            try:
+                running = backend_manager.ready_for_profile(
+                    {**p, 'id': alias, 'port': port, 'context': m['context']},
+                    {'kind': 'strata'}, active)
+            except (RuntimeError, KeyError, ValueError) as exc:
+                return {**backend_info, **m, 'state': 'error', 'error': str(exc),
+                        'managed': True, 'port': port, 'alive': True}
         stage = 'running' if running else 'starting'
         return {**backend_info, **m, 'state': stage, 'managed': True, 'port': port, 'alive': True}
     # Legacy v3.1 server remains manageable, but isn't implicitly replaced.

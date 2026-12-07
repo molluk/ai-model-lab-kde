@@ -1730,6 +1730,12 @@ class Window(QMainWindow):
         state = multi.inspect(p['id'])
         try:
             selected_backend = backend_manager.resolve(profile=p)
+            if selected_backend.get('kind') == 'strata':
+                try:
+                    path = str(backend_manager.strata_config(p))
+                    presence = 'STRATA config: OK'
+                except Exception as exc:
+                    path, presence = str(exc), 'STRATA config: check'
             backend_label = state.get('backend_name') or selected_backend['name']
             backend_id = state.get('backend_id') or selected_backend['id']
             backend_line = f"Backend: {backend_label} ({backend_id})\n"
@@ -3751,7 +3757,7 @@ class Window(QMainWindow):
         f.addRow(T('Порт API'),spin('port',1024,65535,8080))
         ef['backend'] = QComboBox()
         self.populate_backend_choices()
-        ef['backend'].setToolTip(T('Выбирает отдельный бинарник llama.cpp и его библиотеки для этого профиля.'))
+        ef['backend'].setToolTip('llama.cpp / STRATA: select the runtime for this profile. STRATA uses its own JSON configuration.')
         f.addRow(T('Вычислительный backend'), ef['backend'])
         ef['gpu'] = QComboBox()
         ef['gpu'].setEditable(True)

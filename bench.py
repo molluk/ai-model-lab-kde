@@ -161,6 +161,11 @@ def generate_context(target):
 def run_api(kind,model,args,d):
     pre=core.json_api(f'http://127.0.0.1:{args.port}/props') or {}
     if pre.get('model_alias') and pre['model_alias']!=model:
+        import backend_manager
+        profile = core.model_by_id(model) or {}
+        backend = backend_manager.resolve(profile=profile)
+        if backend.get('kind') != 'strata':
+            raise RuntimeError(f'На порту {args.port} загружен другой alias')
         listing = core.json_api(f'http://127.0.0.1:{args.port}/v1/models') or {}
         if model not in [x.get('id') for x in listing.get('data', []) if isinstance(x, dict)]:
             raise RuntimeError(f'На порту {args.port} загружен другой alias')
