@@ -150,6 +150,38 @@ class BackendManagerTests(unittest.TestCase):
         self.assertTrue(result["cuda_detected"])
         self.assertIn("RTX 2080 Ti", result["devices"][0])
 
+    def test_strata_command_uses_native_config_and_preserves_python_venv(self):
+        import json
+        script = self.root / "server.py"
+        script.touch()
+        config = self.root / "strata-qwen.json"
+        config.write_text(json.dumps({"model_name": "qwen4", "aliases": ["lab-qwen"]}))
+        link = self.root / "python"
+        link.symlink_to(sys.executable)
+        self.settings["backends"] = {"strata": {"kind": "strata", "server_bin": str(link),
+                                                    "server_script": str(script)}}
+        profile = {"id": "lab-qwen", "backend": "strata", "strata_config": str(config),
+                   "port": 8098, "context": 32768, "gpu": "0"}
+        backend = backend_manager.resolve(profile=profile)
+        cmd = core.server_command(profile, backend=backend)
+        self.assertEqual(cmd[0], str(link))
+        self.assertEqual(cmd[1], str(script))
+        self.assertIn("--offline", cmd)
+        self.assertIn("--strict-model", cmd)
+        self.assertEqual(cmd[cmd.index("--port") + 1], "8098")
+        self.assertNotIn("-ngl", cmd)
+        with mock.patch.object(core, "json_api", return_value={"data": [{"id": "lab-qwen"}]}):
+            self.assertTrue(backend_manager.ready_for_profile(profile, backend,
+                {"status": "ok", "loaded": True, "max_context": 32768}))
+            self.assertFalse(backend_manager.ready_for_profile(profile, backend,
+                {"status": "ok", "loaded": False, "max_context": 32768}))
+            with self.assertRaises(RuntimeError):
+                backend_manager.ready_for_profile(profile, backend,
+                    {"status": "ok", "loaded": True, "max_context": 4096})
+        profile["id"] = "other"
+        with self.assertRaises(ValueError):
+            core.server_command(profile, backend=backend)
+
     def test_binary_must_exist_and_be_executable(self):
         self.settings["backends"] = {
             "missing": {"name": "Missing", "server_bin": str(self.root / "absent")}

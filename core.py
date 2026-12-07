@@ -97,6 +97,9 @@ def server_command(profile, backend=None):
     if backend is None:
         import backend_manager
         backend = backend_manager.resolve(profile=profile)
+    if backend.get("kind") == "strata":
+        import backend_manager
+        return backend_manager.strata_command(profile, backend)
     exe = server_exe(backend)
     if not exe.is_file():
         raise FileNotFoundError(f'Не найден llama-server: {exe}')
@@ -255,6 +258,10 @@ def stop(name):
 def start_model(alias):
     profile = model_by_id(alias)
     if not profile: raise ValueError('Неизвестная модель: ' + alias)
+    import backend_manager
+    if backend_manager.resolve(profile=profile).get("kind") == "strata":
+        import multi
+        return multi.launch(alias)
     current = verified('llama')
     if current: raise RuntimeError(f"Сначала останови управляемый llama: {current.get('alias')}")
     if port_open(8080): raise RuntimeError('Порт 8080 занят другим сервером. Не останавливаю его автоматически.')

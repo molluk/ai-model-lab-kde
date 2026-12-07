@@ -3587,6 +3587,16 @@ class Window(QMainWindow):
             name_edit = QLineEdit(initial.get('name', backend_id))
             form.addRow(T('Название'), name_edit)
 
+            kind_edit = QComboBox()
+            kind_edit.addItem("llama.cpp", "llama")
+            kind_edit.addItem("STRATA (experimental)", "strata")
+            kind_edit.setCurrentIndex(max(0, kind_edit.findData(initial.get("kind", "llama"))))
+            kind_edit.setEnabled(backend_id != backend_manager.DEFAULT_BACKEND_ID)
+            form.addRow("Backend type", kind_edit)
+            script_edit = QLineEdit(initial.get("server_script", ""))
+            script_edit.setPlaceholderText("~/AI/Strata/terminal/serve/server.py")
+            form.addRow("STRATA server.py", script_edit)
+
             binary_row = QHBoxLayout()
             binary_edit = QLineEdit(initial.get('server_bin', ''))
             browse_binary = slim_btn(T('Выбрать…'), lambda: None)
@@ -3599,7 +3609,7 @@ class Window(QMainWindow):
             browse_binary.clicked.connect(choose_binary)
             binary_row.addWidget(binary_edit, 1)
             binary_row.addWidget(browse_binary)
-            form.addRow(T('Путь к llama-server'), binary_row)
+            form.addRow('llama-server / STRATA Python (venv)', binary_row)
 
             library_edit = QPlainTextEdit('\n'.join(initial.get('library_dirs', [])))
             library_edit.setPlaceholderText('/path/to/cuda-runtime/lib\n/path/to/cublas/lib')
@@ -3625,6 +3635,8 @@ class Window(QMainWindow):
                 updated = backend_manager.registry()
                 updated[backend_id] = {
                     'name': name_edit.text().strip(),
+                    'kind': kind_edit.currentData(),
+                    'server_script': script_edit.text().strip(),
                     'server_bin': binary_edit.text().strip(),
                     'library_dirs': [
                         line.strip() for line in library_edit.toPlainText().splitlines()
@@ -3757,6 +3769,8 @@ class Window(QMainWindow):
         f.addRow('', btn(T('↻ Обновить список GPU'), self.refresh_gpu_inventory))
         f.addRow(T('Путь GGUF (относительный)'),text('path'))
         f.addRow(T('Шаблон GGUF'),text('match'))
+        f.addRow('STRATA config (JSON)', text('strata_config'))
+        ef['strata_config'].setToolTip('STRATA: use a prepared config; context, KV, MTP and sampling are defined there, not by llama.cpp controls.')
         f.addRow(T('Доп. аргументы llama.cpp'),text('extra_args'))
         self.editor_scroll_tab(T('Основные'),basic)
 
@@ -3852,7 +3866,7 @@ class Window(QMainWindow):
         try:
             ef=self.edit_fields
             def set_line(k,value): ef[k].setText(str(value or ''))
-            for k in ('id','name','path','match','mmproj'):
+            for k in ('id','name','path','match','mmproj','strata_config'):
                 set_line(k,profile.get(k,''))
             current_gpu = str(profile.get('gpu') or '')
             choice = ef['gpu'].findData(current_gpu)
@@ -3915,12 +3929,12 @@ class Window(QMainWindow):
         alias=multi.validate_alias(ef['id'].text().strip())
         original=self.profile_lookup(self.editor_current_alias) or {}
         profile=dict(original)
-        for k in ('name','path','match','mmproj','purpose','extra_args'):
+        for k in ('name','path','match','mmproj','purpose','extra_args','strata_config'):
             value=ef[k].toPlainText().strip() if k=='purpose' else ef[k].text().strip()
             profile[k]=value
         profile['gpu'] = self.editor_gpu_value()
         backend_id = str(ef['backend'].currentData() or backend_manager.DEFAULT_BACKEND_ID)
-        backend_manager.resolve(backend_id=backend_id)
+        selected_backend = backend_manager.resolve(backend_id=backend_id)
         profile['backend'] = backend_id
         profile['id']=alias
         profile['preferred_client'] = str(ef['preferred_client'].currentData())
@@ -3934,7 +3948,10 @@ class Window(QMainWindow):
         profile['sampling']={k:ef[k].value() for k in ('temp','top_p','top_k','min_p','repeat_penalty')}
         # Validate, but don't require file existence during editing/import.
         multi.port_of(profile); multi.gpu_of(profile)
-        if not profile['path'] and not profile['match']:
+        if selected_backend.get('kind') == 'strata':
+            if not profile['strata_config']:
+                raise ValueError('STRATA config (JSON) is required')
+        elif not profile['path'] and not profile['match']:
             raise ValueError(T('Укажи путь к GGUF или шаблон для поиска'))
         if profile['ubatch']>profile['batch']:
             raise ValueError(T('Micro batch не может быть больше batch'))

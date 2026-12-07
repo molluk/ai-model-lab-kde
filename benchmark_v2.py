@@ -366,6 +366,10 @@ def backend_snapshot(profile):
             "mtp_configuration_sources": [],
         }
     version = "не удалось определить"
+    if backend.get("kind") == "strata":
+        return {"id": backend["id"], "name": backend["name"], "server_bin": backend["server_bin"],
+                "version": "STRATA (engine version in server log)", "mtp_configured": False,
+                "mtp_configuration_sources": [], "strata_config": profile.get("strata_config", "")}
     try:
         env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
         probe = subprocess.run(
@@ -475,20 +479,21 @@ def stop_owned(process):
 def ensure_server(profile, timeout):
     global CHILD_PID
     alias, port = str(profile["id"]), int(profile.get("port", 8080))
+    backend = backend_manager.resolve(profile=profile)
     if core.port_open(port):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and not STOP.is_set():
             health = core.json_api(f"http://127.0.0.1:{port}/health", timeout=1)
             p = props(port)
-            if isinstance(health, dict) and health.get("status") == "ok":
-                if p.get("model_alias") != alias:
-                    raise RuntimeError(f"Порт {port} занят другой моделью: {p.get('model_alias') or 'alias неизвестен'}")
+            if backend_manager.ready_for_profile(profile, backend, health, p):
                 return {"port": port, "props": p, "owned": False, "process": None, "command": None, "log": None}
             time.sleep(1)
         raise RuntimeError(f"Порт {port} занят, но сервер не подтвердил alias {alias}; процесс не затронут.")
     backend = backend_manager.resolve(profile=profile)
     command = core.server_command(profile, backend=backend)
     env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
+    if backend.get("kind") == "strata":
+        env.pop("STRATA_API_KEY", None)
     log_path = core.LOGS / f"benchmark_v2_{safe_name(alias)}_{dt.datetime.now():%Y%m%d_%H%M%S}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("ab", buffering=0) as stream:
@@ -501,10 +506,8 @@ def ensure_server(profile, timeout):
             if process.poll() is not None:
                 raise RuntimeError(f"llama-server завершился с кодом {process.returncode}; лог: {log_path}")
             health = core.json_api(f"http://127.0.0.1:{port}/health", timeout=1)
-            if isinstance(health, dict) and health.get("status") == "ok":
-                p = props(port)
-                if p.get("model_alias") != alias:
-                    raise RuntimeError(f"Сервер на порту {port} вернул неожиданный alias {p.get('model_alias')!r}")
+            p = props(port) if isinstance(health, dict) and health.get("status") == "ok" else {}
+            if backend_manager.ready_for_profile(profile, backend, health, p):
                 return {"port": port, "props": p, "owned": True, "process": process,
                         "command": command, "log": str(log_path)}
             time.sleep(1)

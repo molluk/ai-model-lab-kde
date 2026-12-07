@@ -161,7 +161,9 @@ def generate_context(target):
 def run_api(kind,model,args,d):
     pre=core.json_api(f'http://127.0.0.1:{args.port}/props') or {}
     if pre.get('model_alias') and pre['model_alias']!=model:
-        raise RuntimeError(f'На порту {args.port} загружен другой alias')
+        listing = core.json_api(f'http://127.0.0.1:{args.port}/v1/models') or {}
+        if model not in [x.get('id') for x in listing.get('data', []) if isinstance(x, dict)]:
+            raise RuntimeError(f'На порту {args.port} загружен другой alias')
     cases=[]
     if kind=='speed':
         prompt='Напиши ровно двадцать практических рекомендаций по архитектуре Android приложений на Kotlin, каждую отдельным пунктом.'

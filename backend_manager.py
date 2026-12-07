@@ -7,6 +7,7 @@ loader variables from the GUI process.
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -74,12 +75,22 @@ def _normalise_backend(backend_id: str, value: dict) -> dict:
             raise ValueError(f"Backend {backend_id}: значение env.{key} должно быть скалярным")
         clean_env[key] = str(item)
 
-    binary = Path(server_bin).expanduser().resolve()
+    kind = value.get("kind", "llama")
+    if kind not in ("llama", "strata") or (backend_id == DEFAULT_BACKEND_ID and kind != "llama"):
+        raise ValueError("Недопустимый тип backend")
+    script = value.get("server_script", "")
+    if kind == "strata" and (not isinstance(script, str) or not script.strip()):
+        raise ValueError("STRATA: укажи путь к terminal/serve/server.py")
+    # Do not resolve the Python venv symlink: Python locates pyvenv.cfg from argv[0].
+    binary = Path(server_bin).expanduser()
+    binary = Path(os.path.abspath(binary)) if kind == "strata" else binary.resolve()
     dirs = [str(Path(item).expanduser().resolve()) for item in library_dirs]
     return {
         "id": backend_id,
         "name": name.strip(),
         "server_bin": str(binary),
+        "kind": kind,
+        "server_script": str(Path(script).expanduser().resolve()) if kind == "strata" else "",
         "library_dirs": dirs,
         "env": clean_env,
     }
@@ -146,6 +157,8 @@ def save_registry(backends: dict[str, dict]) -> None:
         saved[backend_id] = {
             "name": item["name"],
             "server_bin": item["server_bin"],
+            "kind": item["kind"],
+            "server_script": item["server_script"],
             "library_dirs": item["library_dirs"],
             "env": item["env"],
         }
@@ -201,7 +214,7 @@ def build_environment(
     else:
         env.pop("LD_LIBRARY_PATH", None)
 
-    if gpu:
+    if gpu and item["kind"] != "strata":
         if not isinstance(gpu, str) or not GPU_RE.fullmatch(gpu):
             raise ValueError("GPU должен быть индексом CUDA или полным UUID NVIDIA")
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -218,6 +231,23 @@ def probe(backend_id: str, *, timeout: float = 12.0) -> dict:
     if not os.access(executable, os.X_OK):
         raise PermissionError(f"Нет права выполнения llama-server: {executable}")
     env = build_environment(item)
+
+    if item["kind"] == "strata":
+        script = Path(item["server_script"])
+        if not script.is_file():
+            raise FileNotFoundError(f"STRATA server.py: {script}")
+        result = subprocess.run([str(executable), str(script), "--help"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                errors="replace", timeout=timeout, check=False, env=env)
+        help_text = (result.stdout or "") + (result.stderr or "")
+        if result.returncode or not all(flag in help_text for flag in ("--engine", "--config", "--port", "--offline")):
+            raise RuntimeError("STRATA server.py: проверка CLI не пройдена")
+        return {"id": item["id"], "name": item["name"], "server_bin": item["server_bin"],
+                "version": "STRATA HTTP CLI (версия движка при запуске)",
+                "version_output": help_text, "capabilities": {f: f in help_text for f in
+                    ("--offline", "--gpu", "--strict-model", "--parallel")},
+                "devices": [], "cuda_detected": False, "version_exit_code": 0,
+                "help_exit_code": result.returncode, "devices_exit_code": None}
 
     def run(flag: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -264,3 +294,71 @@ def probe(backend_id: str, *, timeout: float = 12.0) -> dict:
         "help_exit_code": help_result.returncode,
         "devices_exit_code": devices_result.returncode,
     }
+
+
+def strata_config(profile):
+    """Read an existing trusted STRATA setup config; never rewrite or download it."""
+    value = profile.get("strata_config")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("STRATA: укажи путь к подготовленному strata-*.json")
+    path = Path(value).expanduser().resolve()
+    with path.open(encoding="utf-8") as stream:
+        cfg = json.load(stream)
+    if not isinstance(cfg, dict):
+        raise ValueError("STRATA: конфиг должен быть JSON-объектом")
+    alias = profile["id"]
+    aliases = cfg.get("aliases") or []
+    if not isinstance(aliases, list) or not all(isinstance(x, str) for x in aliases):
+        raise ValueError("STRATA: aliases должен быть списком строк")
+    if alias != cfg.get("model_name") and alias not in aliases:
+        raise ValueError(f"STRATA: добавь {alias!r} в aliases конфига (model_name не меняй)")
+    if cfg.get("api_key") not in (None, "", "none") or cfg.get("api_keys"):
+        raise ValueError("STRATA: MVP поддерживает только локальный конфиг без API-ключей")
+    if cfg.get("lazy_load") or cfg.get("idle_unload_s"):
+        raise ValueError("STRATA: для управляемого профиля отключи lazy_load и idle_unload_s")
+    if cfg.get("before_load") or cfg.get("mcp_servers") or cfg.get("mcp"):
+        raise ValueError("STRATA: отключи before_load и встроенные MCP в конфиге")
+    return path
+
+
+def strata_command(profile, backend):
+    path = strata_config(profile)
+    script = Path(backend["server_script"])
+    if not script.is_file():
+        raise FileNotFoundError(f"STRATA server.py: {script}")
+    port = int(profile.get("port", 8080))
+    if not 1024 <= port <= 65535:
+        raise ValueError("Недопустимый порт")
+    context = int(profile["context"])
+    if not 4096 <= context <= 524288:
+        raise ValueError("Недопустимый context")
+    gpu = str(profile.get("gpu") or "").strip()
+    if gpu and not re.fullmatch(r"\d{1,3}", gpu):
+        raise ValueError("STRATA MVP: выбери числовой индекс GPU, не UUID")
+    cmd = [backend["server_bin"], str(script), "--engine", "strata",
+           "--config", str(path), "--host", "127.0.0.1", "--port", str(port),
+           "--offline", "--strict-model", "--no-api-key"]
+    if gpu:
+        cmd += ["--gpu", gpu]
+    return cmd
+
+
+def ready_for_profile(profile, backend, health, props=None):
+    """Return False while loading; reject a ready server with the wrong identity."""
+    if not isinstance(health, dict) or health.get("status") != "ok":
+        return False
+    port = int(profile.get("port", 8080))
+    if backend.get("kind") == "strata":
+        if health.get("loaded") is not True:
+            return False
+        listing = core.json_api(f"http://127.0.0.1:{port}/v1/models", timeout=1.5) or {}
+        if profile["id"] not in [x.get("id") for x in listing.get("data", []) if isinstance(x, dict)]:
+            raise RuntimeError("STRATA: alias отсутствует в /v1/models")
+        actual = health.get("max_context")
+        if actual != int(profile["context"]):
+            raise RuntimeError(f"STRATA: context в конфиге {actual}, в профиле {profile['context']}")
+    else:
+        props = props if props is not None else (core.json_api(f"http://127.0.0.1:{port}/props", timeout=1.5) or {})
+        if props.get("model_alias") != profile["id"]:
+            raise RuntimeError("Несовпадение alias загруженной модели")
+    return True

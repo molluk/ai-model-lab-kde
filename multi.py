@@ -86,6 +86,8 @@ def owned(meta):
             return False
         raw = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
         args = [x.decode(errors='replace') for x in raw if x]
+        if meta.get("backend_kind") == "strata":
+            return args == meta.get("argv") and "--engine" in args and args[args.index("--engine") + 1] == "strata"
         if '--alias' not in args or args[args.index('--alias') + 1] != meta['alias']:
             return False
         if '--port' not in args or int(args[args.index('--port') + 1]) != int(meta['port']):
@@ -127,6 +129,8 @@ def inspect(alias):
     if live:
         active = core.json_api(f'http://127.0.0.1:{port}/health', timeout=.3)
         running = isinstance(active, dict) and active.get('status') == 'ok'
+        if m.get("backend_kind") == "strata":
+            running = running and active.get("loaded") is True and m.get("state") != "error"
         stage = 'running' if running else 'starting'
         return {**backend_info, **m, 'state': stage, 'managed': True, 'port': port, 'alive': True}
     # Legacy v3.1 server remains manageable, but isn't implicitly replaced.
@@ -193,6 +197,9 @@ def launch(alias):
                 raise RuntimeError(f'Порт {port} назначен работающему экземпляру {rec.stem}')
         log = core.LOGS / f'llama_{alias}_{dt.datetime.now():%Y%m%d_%H%M%S}.log'
         env = backend_manager.build_environment(backend, gpu=gpu)
+        is_strata = backend.get("kind") == "strata"
+        if is_strata:
+            env.pop("STRATA_API_KEY", None)
         with log.open('ab', buffering=0) as stream:
             child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stream,
                                      stderr=subprocess.STDOUT, start_new_session=True, env=env)
@@ -201,7 +208,7 @@ def launch(alias):
             if child.poll() is not None:
                 break
             ticks = core.start_ticks(child.pid)
-            if ticks is not None and 'llama-server' in core.cmdline(child.pid):
+            if ticks is not None and (is_strata or 'llama-server' in core.cmdline(child.pid)):
                 break
             time.sleep(.02)
         if child.poll() is not None or ticks is None:
@@ -211,6 +218,7 @@ def launch(alias):
                 'gpu': gpu, 'port': port, 'context': int(p['context']),
                 'backend_id': backend['id'], 'backend_name': backend['name'],
                 'backend_bin': backend['server_bin'],
+                'backend_kind': backend.get('kind', 'llama'), 'argv': cmd,
                 'log': str(log), 'state': 'starting', 'started_at': dt.datetime.now().isoformat()}
         core.atomic_json(meta_path(alias), meta)
         _CHILDREN[alias] = child
@@ -219,11 +227,14 @@ def launch(alias):
             record(alias, state='error', error='Процесс завершился при загрузке')
             raise RuntimeError(f'{alias}: процесс завершился; см. лог: {log}')
         h = core.json_api(f'http://127.0.0.1:{port}/health', timeout=.8)
-        if isinstance(h, dict) and h.get('status') == 'ok':
-            props = core.json_api(f'http://127.0.0.1:{port}/props', timeout=1.5) or {}
-            if props.get('model_alias') != alias:
-                record(alias, state='error', error='Не совпадает alias /props')
-                raise RuntimeError('Несовпадение alias загруженной модели')
+        try:
+            ready = backend_manager.ready_for_profile(p, backend, h)
+        except RuntimeError as exc:
+            record(alias, state='error', error=str(exc))
+            if owned(meta):
+                child.terminate()
+            raise
+        if ready:
             record(alias, state='running', error='')
             return f'✅ {alias} работает: backend={backend["name"]}, GPU={gpu or "авто"}, порт={port}, лог={log}'
         time.sleep(1)
