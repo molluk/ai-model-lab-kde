@@ -200,5 +200,135 @@ class BackendManagerTests(unittest.TestCase):
             backend_manager.build_environment(backend_manager.resolve("not-executable"))
 
 
+
+
+class StrataCliBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.model = self.root / "Qwen4-35B-A3B-Ultra.strata"
+        self.model.write_text("mock model", encoding="utf-8")
+        self.config = self.root / "strata-ultra.json"
+        self.config.write_text(
+            __import__("json").dumps({
+                "model_name": "Qwen4-35B-A3B Ultra",
+                "args": ["--model", str(self.model), "--max-ctx", "32768"],
+            }),
+            encoding="utf-8",
+        )
+        self.cli = self.root / "strata"
+        self.argv_log = self.root / "argv.json"
+        self.cli.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json,sys\n"
+            f"open({str(self.argv_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+            "a=sys.argv[1:]\n"
+            f"config={str(self.config)!r}\n"
+            "if a == ['--version']:\n"
+            " print('strata 0.1.77 (build test)')\n"
+            "elif a == ['launch','--help']:\n"
+            " print('--model-path --context --kv --vision --mtp --port --no-tui --output')\n"
+            "elif a == ['runtime','start','--help']:\n"
+            " print('--profile --die-with-pid --wait --output')\n"
+            "elif a == ['profile','list','--output','json']:\n"
+            " print(json.dumps({'ok':True,'profiles':[{'id':'launch-ultra-32k','source_config':config}]}))\n"
+            "elif len(a) >= 3 and a[:2] == ['profile','show']:\n"
+            " print(json.dumps({'ok':True,'profile':{'id':a[2],'source_config':config,'overrides':{'port':8098}}}))\n"
+            "elif a[:2] == ['runtime','status']:\n"
+            " print(json.dumps({'ok':True,'profile':'launch-ultra-32k','state':'ready','owner_id':'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','instance_id':'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'}))\n"
+            "elif a[:2] == ['runtime','start']:\n"
+            " print(json.dumps({'ok':True,'profile':'launch-ultra-32k','state':'ready','owner_id':'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','instance_id':'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','host_pid':1234}))\n"
+            "elif a[:2] == ['runtime','stop']:\n"
+            " print(json.dumps({'ok':True,'profile':'launch-ultra-32k','state':'stopped'}))\n"
+            "else:\n"
+            " print(json.dumps({'ok':False,'error':{'message':'unsupported'}})); sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        self.cli.chmod(0o700)
+        self.settings = {
+            "backends": {
+                "strata-cli": {
+                    "name": "STRATA CLI",
+                    "kind": "strata-cli",
+                    "server_bin": str(self.cli),
+                    "library_dirs": [],
+                    "env": {},
+                }
+            }
+        }
+        self.settings_patch = mock.patch.object(core, "settings", side_effect=lambda: self.settings)
+        self.config_patch = mock.patch.object(core, "config", return_value={"server_bin": str(self.cli)})
+        self.settings_patch.start()
+        self.config_patch.start()
+        self.addCleanup(self.settings_patch.stop)
+        self.addCleanup(self.config_patch.stop)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_strata_cli_is_builtin_and_keeps_its_own_loader_environment(self):
+        item = backend_manager.resolve("strata-cli")
+        self.assertEqual(item["kind"], "strata-cli")
+        env = backend_manager.build_environment(
+            item,
+            gpu="0",
+            base_env={
+                "PATH": "/usr/bin",
+                "LD_LIBRARY_PATH": "/foreign/lib",
+                "LD_PRELOAD": "/foreign/preload.so",
+                "CUDA_VISIBLE_DEVICES": "7",
+                "CUDA_DEVICE_ORDER": "FASTEST_FIRST",
+                "KEEP_ME": "yes",
+            },
+        )
+        self.assertNotIn("LD_LIBRARY_PATH", env)
+        self.assertNotIn("LD_PRELOAD", env)
+        self.assertNotIn("CUDA_VISIBLE_DEVICES", env)
+        self.assertNotIn("CUDA_DEVICE_ORDER", env)
+        self.assertEqual(env["KEEP_ME"], "yes")
+
+    def test_probe_checks_current_launch_and_runtime_cli_without_loading_weights(self):
+        result = backend_manager.probe("strata-cli")
+        self.assertEqual(result["version"], "strata 0.1.77 (build test)")
+        self.assertTrue(result["capabilities"]["--model-path"])
+        self.assertTrue(result["capabilities"]["--die-with-pid"])
+
+    def test_profile_discovery_matches_exact_model_context_and_port(self):
+        item = backend_manager.resolve("strata-cli")
+        profile = {
+            "id": "qwen4-35b-a3b-ultra",
+            "path": str(self.model),
+            "context": 32768,
+            "port": 8098,
+            "strata_profile": "",
+        }
+        self.assertEqual(
+            backend_manager.strata_cli_profile_for_model(profile, item),
+            "launch-ultra-32k",
+        )
+
+    def test_runtime_start_and_stop_are_scoped_to_saved_profile_and_owner(self):
+        item = backend_manager.resolve("strata-cli")
+        payload, _, code = backend_manager.strata_cli_runtime_start(
+            item, "launch-ultra-32k", owner_pid=4567, wait=60
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["state"], "ready")
+        argv = __import__("json").loads(self.argv_log.read_text(encoding="utf-8"))
+        self.assertEqual(argv[:3], ["runtime", "start", "--profile"])
+        self.assertIn("launch-ultra-32k", argv)
+        self.assertEqual(argv[argv.index("--die-with-pid") + 1], "4567")
+        stopped, _, stop_code = backend_manager.strata_cli_runtime_stop(
+            item, "launch-ultra-32k",
+            owner_id="a" * 32, instance_id="b" * 32, wait=30,
+        )
+        self.assertEqual(stop_code, 0)
+        self.assertEqual(stopped["state"], "stopped")
+        stop_argv = __import__("json").loads(self.argv_log.read_text(encoding="utf-8"))
+        self.assertEqual(stop_argv[:3], ["runtime", "stop", "--profile"])
+        self.assertEqual(stop_argv[stop_argv.index("--if-owner-id") + 1], "a" * 32)
+        self.assertEqual(stop_argv[stop_argv.index("--if-instance-id") + 1], "b" * 32)
+
+
 if __name__ == "__main__":
     unittest.main()

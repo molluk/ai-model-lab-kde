@@ -77,12 +77,37 @@ def record(alias, **updates):
     return prior
 
 
-def owned(meta):
+
+def owned(meta, status=None):
+    """Confirm this app owns the exact process or STRATA runtime instance in metadata."""
+    if meta.get("backend_kind") == "strata-cli":
+        try:
+            profile_id = str(meta["strata_profile"])
+            expected_owner = str(meta["owner_id"])
+            if not profile_id or not expected_owner:
+                return False
+            if status is None:
+                backend = backend_manager.resolve(backend_id=meta["backend_id"])
+                status = backend_manager.strata_cli_runtime_status(backend, profile_id)
+            if status.get("profile") not in (None, profile_id):
+                return False
+            stage = status.get("state")
+            if stage not in ("ready", "starting", "failed", "stale"):
+                return False
+            if stage != "stale" and status.get("owner_id") != expected_owner:
+                return False
+            expected_instance = meta.get("instance_id")
+            actual_instance = status.get("instance_id")
+            if expected_instance and actual_instance and actual_instance != expected_instance:
+                return False
+            return True
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError):
+            return False
     try:
         pid = int(meta['pid'])
         if pid < 2 or int(meta.get('ticks', -1)) != core.start_ticks(pid):
             return False
-        if str(Path('/proc') .joinpath(str(pid), 'exe').resolve()) != meta.get('exe'):
+        if str(Path('/proc').joinpath(str(pid), 'exe').resolve()) != meta.get('exe'):
             return False
         raw = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
         args = [x.decode(errors='replace') for x in raw if x]
@@ -98,11 +123,7 @@ def owned(meta):
 
 
 def inspect(alias):
-    """Returns normalized state without crashing on malformed legacy profile IDs.
-
-    Invalid IDs cannot be launched. The GUI can still show the offending profile
-    so the user can repair it through the preview/backup workflow.
-    """
+    """Return normalized state for llama.cpp, legacy STRATA and current STRATA runtime profiles."""
     try:
         validate_alias(alias)
     except (ValueError, TypeError):
@@ -110,6 +131,7 @@ def inspect(alias):
                 "port": None, "error": "Некорректный ID модели: длина максимум 80 символов"}
     m = metadata(alias)
     p = profile_by_id(alias) or {'port': m.get('port', 8080)}
+    selected_backend = None
     try:
         selected_backend = backend_manager.resolve(profile=p)
         backend_info = {
@@ -122,11 +144,36 @@ def inspect(alias):
             'backend_id': str(p.get('backend') or backend_manager.DEFAULT_BACKEND_ID),
             'backend_error': str(exc),
         }
-    # Metadata stores the *last* launch port. For a stopped model, respect the
+
+    backend_kind = (selected_backend or {}).get("kind", m.get("backend_kind", "llama"))
+    if backend_kind == "strata-cli" and m.get("launch_pending"):
+        return {**backend_info, **m, 'state': 'starting', 'managed': True,
+                'port': port_of(p), 'alive': False}
+
+    runtime_status = None
+    if backend_kind == "strata-cli" and m.get("strata_profile") and selected_backend:
+        try:
+            runtime_status = backend_manager.strata_cli_runtime_status(
+                selected_backend, m["strata_profile"]
+            )
+        except Exception as exc:
+            runtime_status = {"state": "error", "error": str(exc)}
+    live = owned(m, status=runtime_status) if backend_kind == "strata-cli" else owned(m)
+
+    # Metadata stores the last launch port. For a stopped model, respect the
     # newly edited profile port; for a live process, use its actual launch port.
-    live = owned(m)
     port = int(m.get('port', port_of(p))) if live else port_of(p)
     if live:
+        if backend_kind == "strata-cli":
+            runtime_state = (runtime_status or {}).get("state", "unknown")
+            stage = "running" if runtime_state == "ready" else (
+                "starting" if runtime_state == "starting" else "error"
+            )
+            return {
+                **backend_info, **m, 'state': stage, 'runtime_state': runtime_state,
+                'runtime_error': (runtime_status or {}).get("error", ""),
+                'managed': True, 'port': port, 'alive': True,
+            }
         active = core.json_api(f'http://127.0.0.1:{port}/health', timeout=.3)
         running = isinstance(active, dict) and active.get('status') == 'ok'
         if m.get("backend_kind") == "strata":
@@ -139,6 +186,7 @@ def inspect(alias):
                         'managed': True, 'port': port, 'alive': True}
         stage = 'running' if running else 'starting'
         return {**backend_info, **m, 'state': stage, 'managed': True, 'port': port, 'alive': True}
+
     # Legacy v3.1 server remains manageable, but isn't implicitly replaced.
     legacy = core.verified('llama')
     if legacy and legacy.get('alias') == alias:
@@ -146,8 +194,10 @@ def inspect(alias):
                 'port': 8080, 'alive': True}
     if m:
         stage = m.get('state', 'stopped')
-        if stage in ('running', 'starting'):
-            stage = 'error'  # unexpected death/stale process
+        if backend_kind == "strata-cli" and (runtime_status or {}).get("state") == "stopped":
+            stage = "stopped"
+        elif stage in ('running', 'starting'):
+            stage = 'error'
         elif stage not in ('stopped', 'error'):
             stage = 'stopped'
     else:
@@ -156,13 +206,16 @@ def inspect(alias):
         if INSTANCES.is_dir():
             for file in INSTANCES.glob('*.json'):
                 other = core.load_json(file, {}) or {}
-                if other.get('alias') != alias and owned(other) and int(other.get('port',0)) == port:
-                    return {**m, **backend_info, 'state':'port_conflict', 'other_alias':other['alias'], 'managed':False, 'port':port, 'alive':False}
+                if other.get('alias') != alias and (
+                    owned(other) or (other.get("launch_pending") and int(other.get("port", 0)) == port)
+                ) and int(other.get('port', 0)) == port:
+                    return {**m, **backend_info, 'state': 'port_conflict',
+                            'other_alias': other['alias'], 'managed': False, 'port': port, 'alive': False}
         if legacy and legacy.get('alias') != alias and port == 8080:
-            return {**m, **backend_info, 'state':'port_conflict', 'other_alias':legacy['alias'], 'managed':False, 'port':port, 'alive':False}
+            return {**m, **backend_info, 'state': 'port_conflict', 'other_alias': legacy['alias'],
+                    'managed': False, 'port': port, 'alive': False}
         return {**m, **backend_info, 'state': 'external', 'managed': False, 'port': port, 'alive': False}
     return {**m, **backend_info, 'state': stage, 'managed': False, 'port': port, 'alive': False}
-
 
 def all_states():
     profiles = core.config().get('models', [])
@@ -179,6 +232,110 @@ def active_instances():
     return {k: v for k, v in all_states().items() if v.get('managed') and v.get('alive')}
 
 
+
+def _launch_strata_cli(alias, profile, backend, port, gpu):
+    """Start an existing STRATA profile under an owner tied to this AI Model Lab process."""
+    if gpu:
+        raise ValueError(
+            "STRATA CLI использует GPU из сохранённого STRATA runtime-профиля. "
+            "Очисти поле GPU в профиле AI Model Lab."
+        )
+    if core.verified('llama'):
+        raise RuntimeError("Сначала останови управляемый llama.cpp server.")
+    if core.port_open(port):
+        raise RuntimeError(
+            f"Порт {port} уже занят. Внешний процесс не перехватываю и не останавливаю."
+        )
+
+    profile_id = backend_manager.strata_cli_profile_for_model(profile, backend)
+    current = backend_manager.strata_cli_runtime_status(backend, profile_id)
+    if current.get("state") in ("ready", "starting"):
+        raise RuntimeError(
+            f"STRATA profile {profile_id} уже работает ({current.get('state')}). "
+            "AI Model Lab не перехватывает внешний runtime."
+        )
+
+    core.prepare()
+    with locked():
+        prior = metadata(alias)
+        if owned(prior):
+            raise RuntimeError("Экземпляр модели уже запущен")
+        if prior.get("launch_pending"):
+            raise RuntimeError("Запуск STRATA для этой модели уже выполняется")
+        if core.port_open(port):
+            raise RuntimeError(f"Порт {port} уже занят. Чужой процесс не останавливаю.")
+        for rec in INSTANCES.glob("*.json"):
+            other = core.load_json(rec, {}) or {}
+            if rec.stem == alias:
+                continue
+            same_port = int(other.get("port", 0)) == port
+            if same_port and (owned(other) or other.get("launch_pending")):
+                raise RuntimeError(f"Порт {port} уже назначен экземпляру {rec.stem}")
+        log = core.LOGS / f"strata_{alias}_{dt.datetime.now():%Y%m%d_%H%M%S}.log"
+        meta = {
+            "alias": alias, "port": port, "context": int(profile["context"]),
+            "gpu": "", "backend_id": backend["id"], "backend_name": backend["name"],
+            "backend_bin": backend["server_bin"], "backend_kind": "strata-cli",
+            "strata_profile": profile_id, "log": str(log), "state": "starting",
+            "launch_pending": True, "started_at": dt.datetime.now().isoformat(),
+        }
+        core.atomic_json(meta_path(alias), meta)
+
+    try:
+        payload, output, code = backend_manager.strata_cli_runtime_start(
+            backend, profile_id, owner_pid=os.getpid(), wait=1800, timeout=1830
+        )
+        with log.open("ab", buffering=0) as stream:
+            stream.write(output.encode("utf-8", errors="replace"))
+        stage = payload.get("state")
+        if code and stage not in ("ready", "starting"):
+            error = payload.get("error") or payload.get("message") or output.strip()[-1200:]
+            raise RuntimeError(f"STRATA runtime start завершился с кодом {code}: {error}")
+        if stage not in ("ready", "starting"):
+            error = payload.get("error") or payload.get("message") or "неизвестное состояние"
+            raise RuntimeError(f"STRATA не запустила модель: {error}")
+        meta.update({
+            "owner_id": payload.get("owner_id"),
+            "instance_id": payload.get("instance_id"),
+            "host_pid": payload.get("host_pid"),
+            "launch_pending": False,
+            "state": "running" if stage == "ready" else "starting",
+            "error": "",
+        })
+        core.atomic_json(meta_path(alias), meta)
+        return (
+            f"✅ {alias}: STRATA {stage}, runtime={profile_id}, "
+            f"GPU из STRATA profile, порт={port}, лог={log}"
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout or b""
+        if isinstance(partial, str):
+            partial = partial.encode("utf-8", errors="replace")
+        if partial:
+            with log.open("ab", buffering=0) as stream:
+                stream.write(partial)
+        try:
+            status = backend_manager.strata_cli_runtime_status(backend, profile_id)
+        except Exception:
+            status = {}
+        stage = status.get("state")
+        if stage in ("ready", "starting") and status.get("owner_id"):
+            meta.update({
+                "owner_id": status.get("owner_id"), "instance_id": status.get("instance_id"),
+                "host_pid": status.get("host_pid"), "launch_pending": False,
+                "state": "running" if stage == "ready" else "starting",
+            })
+            core.atomic_json(meta_path(alias), meta)
+            return f"{alias}: STRATA ещё загружает модель; runtime={profile_id}, порт={port}, лог={log}"
+        record(alias, state="error", launch_pending=False,
+               error="Тайм-аут ожидания STRATA runtime start")
+        raise RuntimeError(f"STRATA runtime start: тайм-аут; проверь журнал {log}") from None
+    except Exception as exc:
+        record(alias, state="error", launch_pending=False, error=str(exc))
+        raise
+
+
+
 def launch(alias):
     validate_alias(alias)
     p = profile_by_id(alias)
@@ -186,8 +343,10 @@ def launch(alias):
         raise ValueError('Неизвестный профиль: ' + alias)
     port = port_of(p)
     gpu = gpu_of(p)
-    verify_gpu_selection(gpu)
     backend = backend_manager.resolve(profile=p)
+    if backend.get("kind") == "strata-cli":
+        return _launch_strata_cli(alias, p, backend, port, gpu)
+    verify_gpu_selection(gpu)
     cmd = core.server_command(p, backend=backend)
     core.prepare()
     with locked():
@@ -251,6 +410,26 @@ def stop(alias):
     state = inspect(alias)
     if state.get('legacy'):
         return core.stop('llama')
+    if state.get("backend_kind") == "strata-cli":
+        if not state.get("managed") or not state.get("alive"):
+            return f'{alias}: управляемый STRATA runtime не обнаружен'
+        backend = backend_manager.resolve(backend_id=state["backend_id"])
+        payload, output, code = backend_manager.strata_cli_runtime_stop(
+            backend, state["strata_profile"],
+            owner_id=state.get("owner_id"), instance_id=state.get("instance_id"), wait=330,
+        )
+        log = state.get("log")
+        if log:
+            try:
+                with Path(log).open("ab", buffering=0) as stream:
+                    stream.write(output.encode("utf-8", errors="replace"))
+            except OSError:
+                pass
+        if code or not payload.get("ok") or payload.get("state") != "stopped":
+            error = payload.get("error") or payload.get("state") or output.strip()[-800:]
+            return f'{alias}: STRATA runtime не остановлен: {error}'
+        record(alias, state="stopped", launch_pending=False, stopped_at=dt.datetime.now().isoformat())
+        return f'{alias}: STRATA runtime {state["strata_profile"]} остановлен'
     if not state.get('managed') or not state.get('alive'):
         return f'{alias}: управляемый запущенный процесс не обнаружен'
     pid = int(state['pid'])
@@ -270,12 +449,11 @@ def stop(alias):
         time.sleep(.2)
     return f'{alias}: отправлен SIGTERM, процесс ещё работает; проверь статус'
 
-
 def stop_all():
     result = []
     for alias, state in active_instances().items():
         result.append(stop(alias))
-    return '\n'.join(result) if result else 'Работающих управляемых llama-server нет'
+    return '\n'.join(result) if result else 'Работающих управляемых моделей нет'
 
 
 def log_path(alias):

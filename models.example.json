@@ -87,6 +87,20 @@
       "gpu": "",
       "thinking_off": false,
       "preferred_client": "opencode"
+    },
+    {
+      "id": "qwen4-35b-a3b-ultra",
+      "name": "Qwen4-35B-A3B Ultra",
+      "purpose": "STRATA CLI runtime profile; 32K context, FP16 KV, MTP OFF, Vision OFF, 2048 MiB VRAM reserve. Reuses the existing saved STRATA run config.",
+      "path": "/mnt/Games/AI/Censored/Qwen4-35B-A3B/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ultra.strata",
+      "match": "",
+      "context": 32768,
+      "port": 8098,
+      "gpu": "",
+      "parallel": 1,
+      "backend": "strata-cli",
+      "strata_profile": "",
+      "preferred_client": "opencode"
     }
   ]
 }

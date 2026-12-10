@@ -1,4 +1,4 @@
-# Вычислительные backend llama.cpp
+# Вычислительные backend llama.cpp и STRATA
 
 AI Model Lab может запускать разные сборки llama.cpp независимо друг от друга. Backend назначается каждому профилю модели, поэтому Upstream и PrismML могут использоваться одновременно, если хватает VRAM и RAM.
 
@@ -55,6 +55,19 @@ AI Model Lab может запускать разные сборки llama.cpp �
 4. Убедись, что в библиотечные каталоги не попали файлы другой сборки llama.cpp или несовместимый CUDA Runtime.
 
 Проверка backend не заменяет реальный запуск модели. Совместимость CUDA, MTP, Flash Attention и отдельных аргументов нужно подтвердить на целевой системе.
+
+
+## STRATA CLI (актуальный runtime backend)
+
+Для современных версий STRATA используется встроенный backend `strata-cli`. Он запускает не отдельный `server.py`, а уже сохранённый STRATA runtime-профиль через официальный CLI и менеджер процессов.
+
+1. В `Настройки → Вычислительные backend` выбери встроенный `STRATA CLI`. Исполняемый файл по умолчанию — `~/.local/bin/strata`; при необходимости измени путь. Нажми «Проверить backend»: проверяются `strata launch --help` и `strata runtime start --help`; модели не загружаются.
+2. В профиле модели выбери backend `strata-cli`, укажи абсолютный путь к установленному файлу `.strata`, фактический context и порт. Поле `STRATA runtime profile` можно оставить пустым: AI Model Lab найдёт сохранённый профиль по точному пути модели, context и порту. Если найдено несколько совпадений, укажи ID явно.
+3. AI Model Lab использует уже подготовленный STRATA профиль и его run config без переписывания. Параметры KV, MTP, Vision, GPU, PLE, VRAM reserve и другие настройки остаются под управлением STRATA; одноимённые поля llama.cpp в редакторе на этот backend не влияют.
+4. Запуск выполняется командой `strata runtime start --profile … --die-with-pid …`: STRATA связывает owner host с PID AI Model Lab. Статус читается через `runtime status`, остановка — через `runtime stop` с проверкой owner ID и instance ID. При закрытии AI Model Lab runtime корректно завершает свой экземпляр.
+5. Если порт уже занят внешним процессом, AI Model Lab показывает `external` и не перехватывает, не перезапускает и не останавливает его. Чтобы передать профиль под управление приложения, сначала штатно останови внешний STRATA runtime, затем запусти его из AI Model Lab.
+
+Пример профиля Qwen4-35B-A3B Ultra в `models.example.json` использует путь `/mnt/Games/AI/Censored/Qwen4-35B-A3B/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ultra.strata`, context 32768 и порт 8098. Он рассчитан на ранее подготовленный STRATA runtime profile с настройками 32K / FP16 KV / MTP OFF / Vision OFF / VRAM reserve 2048 MiB. В `models.json` существующие профили не перезаписываются: пример нужно добавить в массив `models` вручную, если конфигурация уже создана.
 
 ## STRATA (экспериментальный backend)
 

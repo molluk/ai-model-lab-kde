@@ -115,6 +115,89 @@ class TestMulti(unittest.TestCase):
                     multi.stop('one')
                     multi.stop('two')
 
+
+
+class TestStrataCliRuntime(unittest.TestCase):
+    def test_runtime_profile_is_started_owned_and_stopped_by_exact_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data = root / "data"
+            logs = data / "logs"
+            logs.mkdir(parents=True)
+            instances = data / "instances"
+            model = root / "Qwen4-35B-A3B-Ultra.strata"
+            model.write_text("mock", encoding="utf-8")
+            profile = {
+                "id": "ultra", "name": "Qwen4-35B-A3B Ultra",
+                "path": str(model), "match": "", "context": 32768, "port": 8098,
+                "gpu": "", "backend": "strata-cli", "strata_profile": "",
+            }
+            backend = {
+                "id": "strata-cli", "name": "STRATA CLI", "kind": "strata-cli",
+                "server_bin": "/tmp/strata", "library_dirs": [], "env": {},
+            }
+            owner = "a" * 32
+            instance = "b" * 32
+            stopped = {"ok": True, "profile": "launch-ultra-32k", "state": "stopped"}
+            ready = {
+                "ok": True, "profile": "launch-ultra-32k", "state": "ready",
+                "owner_id": owner, "instance_id": instance, "host_pid": 4321,
+            }
+            with mock.patch.object(multi, "INSTANCES", instances), \
+                 mock.patch.object(core, "DATA", data), \
+                 mock.patch.object(core, "LOGS", logs), \
+                 mock.patch.object(core, "prepare", return_value=None), \
+                 mock.patch.object(multi, "profile_by_id", return_value=profile), \
+                 mock.patch.object(backend_manager, "resolve", return_value=backend), \
+                 mock.patch.object(backend_manager, "strata_cli_profile_for_model", return_value="launch-ultra-32k"), \
+                 mock.patch.object(backend_manager, "strata_cli_runtime_status", side_effect=[stopped, ready, ready]), \
+                 mock.patch.object(backend_manager, "strata_cli_runtime_start", return_value=(ready, '{"ok":true}', 0)) as start, \
+                 mock.patch.object(backend_manager, "strata_cli_runtime_stop", return_value=(
+                     {"ok": True, "profile": "launch-ultra-32k", "state": "stopped"}, '{"ok":true}', 0
+                 )) as stop, \
+                 mock.patch.object(core, "verified", return_value=None), \
+                 mock.patch.object(core, "port_open", return_value=False):
+                message = multi.launch("ultra")
+                self.assertIn("STRATA ready", message)
+                start.assert_called_once()
+                self.assertEqual(start.call_args.kwargs["owner_pid"], os.getpid())
+                state = multi.inspect("ultra")
+                self.assertEqual(state["state"], "running")
+                self.assertTrue(state["managed"])
+                self.assertTrue(state["alive"])
+                self.assertEqual(state["owner_id"], owner)
+                result = multi.stop("ultra")
+                self.assertIn("остановлен", result)
+                stop.assert_called_once()
+                self.assertEqual(stop.call_args.kwargs["owner_id"], owner)
+                self.assertEqual(stop.call_args.kwargs["instance_id"], instance)
+                self.assertEqual(multi.metadata("ultra")["state"], "stopped")
+
+    def test_busy_external_port_is_never_taken_over_by_strata_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            model = root / "Ultra.strata"
+            model.write_text("mock", encoding="utf-8")
+            profile = {
+                "id": "ultra", "name": "Ultra", "path": str(model),
+                "context": 32768, "port": 8098, "gpu": "", "backend": "strata-cli",
+            }
+            backend = {
+                "id": "strata-cli", "name": "STRATA CLI", "kind": "strata-cli",
+                "server_bin": "/tmp/strata", "library_dirs": [], "env": {},
+            }
+            with mock.patch.object(multi, "profile_by_id", return_value=profile), \
+                 mock.patch.object(backend_manager, "resolve", return_value=backend), \
+                 mock.patch.object(core, "verified", return_value=None), \
+                 mock.patch.object(core, "port_open", return_value=True), \
+                 mock.patch.object(backend_manager, "strata_cli_profile_for_model") as discover, \
+                 mock.patch.object(backend_manager, "strata_cli_runtime_start") as start:
+                with self.assertRaisesRegex(RuntimeError, "Порт 8098 уже занят"):
+                    multi.launch("ultra")
+                discover.assert_not_called()
+                start.assert_not_called()
+
+
 class TestGpuAffinity(unittest.TestCase):
     def test_gpu_inventory_and_uuid_validation(self):
         output = ('0, NVIDIA GeForce RTX 2080 Ti, GPU-12345678-aaaa-bbbb-cccc-000000000000, 22528 MiB\n'

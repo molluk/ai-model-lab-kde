@@ -100,6 +100,8 @@ def server_command(profile, backend=None):
     if backend.get("kind") == "strata":
         import backend_manager
         return backend_manager.strata_command(profile, backend)
+    if backend.get("kind") == "strata-cli":
+        raise ValueError("STRATA CLI запускается через runtime manager, не через llama-server command builder")
     exe = server_exe(backend)
     if not exe.is_file():
         raise FileNotFoundError(f'Не найден llama-server: {exe}')
@@ -259,7 +261,7 @@ def start_model(alias):
     profile = model_by_id(alias)
     if not profile: raise ValueError('Неизвестная модель: ' + alias)
     import backend_manager
-    if backend_manager.resolve(profile=profile).get("kind") == "strata":
+    if backend_manager.resolve(profile=profile).get("kind") in ("strata", "strata-cli"):
         import multi
         return multi.launch(alias)
     current = verified('llama')

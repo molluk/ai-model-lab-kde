@@ -10,12 +10,16 @@ import os
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 import core
 
 DEFAULT_BACKEND_ID = "upstream"
 DEFAULT_SERVER_BIN = "~/llama.cpp/build/bin/llama-server"
+STRATA_CLI_BACKEND_ID = "strata-cli"
+DEFAULT_STRATA_CLI = "~/.local/bin/strata"
+STRATA_BACKEND_KINDS = ("strata", "strata-cli")
 BACKEND_ID_RE = re.compile(r"[a-z][a-z0-9_.-]{0,39}\Z")
 ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 GPU_RE = re.compile(r"(?:\d{1,3}|GPU-[A-Za-z0-9-]{10,80})\Z")
@@ -29,12 +33,28 @@ _BLOCKED_ENV_KEYS = {
 }
 
 
+
 def _default_upstream() -> dict:
     model_config = core.config()
     return {
         "id": DEFAULT_BACKEND_ID,
         "name": "Upstream llama.cpp",
         "server_bin": str(model_config.get("server_bin") or DEFAULT_SERVER_BIN),
+        "kind": "llama",
+        "library_dirs": [],
+        "env": {},
+    }
+
+
+def _default_strata_cli() -> dict:
+    """The current STRATA command-line frontend; it owns its own runtime and libraries."""
+    executable = shutil.which("strata") or DEFAULT_STRATA_CLI
+    return {
+        "id": STRATA_CLI_BACKEND_ID,
+        "name": "STRATA CLI",
+        "server_bin": executable,
+        "kind": "strata-cli",
+        "server_script": "",
         "library_dirs": [],
         "env": {},
     }
@@ -46,13 +66,18 @@ def _normalise_backend(backend_id: str, value: dict) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"Backend {backend_id}: ожидается объект настроек")
 
-    fallback = _default_upstream() if backend_id == DEFAULT_BACKEND_ID else {}
+    if backend_id == DEFAULT_BACKEND_ID:
+        fallback = _default_upstream()
+    elif backend_id == STRATA_CLI_BACKEND_ID:
+        fallback = _default_strata_cli()
+    else:
+        fallback = {}
     name = value.get("name", fallback.get("name", backend_id))
     server_bin = value.get("server_bin", fallback.get("server_bin", ""))
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
         raise ValueError(f"Backend {backend_id}: укажи название длиной 1–100 символов")
     if not isinstance(server_bin, str) or not server_bin.strip():
-        raise ValueError(f"Backend {backend_id}: не указан путь к llama-server")
+        raise ValueError(f"Backend {backend_id}: не указан исполняемый файл")
 
     library_dirs = value.get("library_dirs", fallback.get("library_dirs", []))
     if not isinstance(library_dirs, list) or any(
@@ -75,14 +100,16 @@ def _normalise_backend(backend_id: str, value: dict) -> dict:
             raise ValueError(f"Backend {backend_id}: значение env.{key} должно быть скалярным")
         clean_env[key] = str(item)
 
-    kind = value.get("kind", "llama")
-    if kind not in ("llama", "strata") or (backend_id == DEFAULT_BACKEND_ID and kind != "llama"):
+    kind = value.get("kind", fallback.get("kind", "llama"))
+    if kind not in ("llama", "strata", "strata-cli"):
         raise ValueError("Недопустимый тип backend")
-    script = value.get("server_script", "")
+    if backend_id == DEFAULT_BACKEND_ID and kind != "llama":
+        raise ValueError("Upstream должен использовать llama.cpp")
+    script = value.get("server_script", fallback.get("server_script", ""))
     if kind == "strata" and (not isinstance(script, str) or not script.strip()):
-        raise ValueError("STRATA: укажи путь к terminal/serve/server.py")
-    # Do not resolve the Python venv symlink: Python locates pyvenv.cfg from argv[0].
+        raise ValueError("Legacy STRATA: укажи путь к terminal/serve/server.py")
     binary = Path(server_bin).expanduser()
+    # Keep the Python venv symlink for legacy STRATA; resolve normal executables.
     binary = Path(os.path.abspath(binary)) if kind == "strata" else binary.resolve()
     dirs = [str(Path(item).expanduser().resolve()) for item in library_dirs]
     return {
@@ -97,7 +124,7 @@ def _normalise_backend(backend_id: str, value: dict) -> dict:
 
 
 def registry() -> dict[str, dict]:
-    """Return validated backend definitions, always including legacy upstream."""
+    """Return validated backend definitions, including legacy and current STRATA modes."""
     settings = core.settings()
     raw = settings.get("backends", {})
     if raw is None:
@@ -106,15 +133,19 @@ def registry() -> dict[str, dict]:
         raise ValueError("settings.json: backends должен быть JSON-объектом")
 
     result = {}
-    upstream = _default_upstream()
-    if DEFAULT_BACKEND_ID in raw:
-        if not isinstance(raw[DEFAULT_BACKEND_ID], dict):
-            raise ValueError("Backend upstream: ожидается объект настроек")
-        upstream.update(raw[DEFAULT_BACKEND_ID])
-    result[DEFAULT_BACKEND_ID] = _normalise_backend(DEFAULT_BACKEND_ID, upstream)
+    defaults = {
+        DEFAULT_BACKEND_ID: _default_upstream(),
+        STRATA_CLI_BACKEND_ID: _default_strata_cli(),
+    }
+    for backend_id, default in defaults.items():
+        if backend_id in raw:
+            if not isinstance(raw[backend_id], dict):
+                raise ValueError(f"Backend {backend_id}: ожидается объект настроек")
+            default.update(raw[backend_id])
+        result[backend_id] = _normalise_backend(backend_id, default)
 
     for backend_id, value in raw.items():
-        if backend_id == DEFAULT_BACKEND_ID:
+        if backend_id in defaults:
             continue
         result[backend_id] = _normalise_backend(backend_id, value)
     return result
@@ -122,9 +153,10 @@ def registry() -> dict[str, dict]:
 
 def list_backends() -> list[dict]:
     items = registry()
-    return [items[DEFAULT_BACKEND_ID], *(
-        items[key] for key in sorted(items) if key != DEFAULT_BACKEND_ID
-    )]
+    fixed = [items[DEFAULT_BACKEND_ID], items[STRATA_CLI_BACKEND_ID]]
+    return [*fixed, *(items[key] for key in sorted(items) if key not in (
+        DEFAULT_BACKEND_ID, STRATA_CLI_BACKEND_ID
+    ))]
 
 
 def resolve(backend_id: str | None = None, *, profile: dict | None = None) -> dict:
@@ -148,8 +180,8 @@ def save_registry(backends: dict[str, dict]) -> None:
     if not isinstance(backends, dict):
         raise ValueError("Ожидается словарь backend")
     candidate = dict(backends)
-    if DEFAULT_BACKEND_ID not in candidate:
-        candidate[DEFAULT_BACKEND_ID] = _default_upstream()
+    candidate.setdefault(DEFAULT_BACKEND_ID, _default_upstream())
+    candidate.setdefault(STRATA_CLI_BACKEND_ID, _default_strata_cli())
 
     saved = {}
     for backend_id, value in candidate.items():
@@ -176,20 +208,33 @@ def build_environment(
     gpu: str = "",
     base_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Build an isolated child environment for one backend.
+    """Build a clean child environment without leaking GUI loader or GPU identity.
 
-    The backend's own binary directory is first in LD_LIBRARY_PATH, followed by
-    explicitly configured runtime/library directories. Parent LD_/DYLD_ variables
-    are never inherited. GPU visibility is always controlled by the model profile.
+    llama.cpp gets an isolated LD_LIBRARY_PATH and optional CUDA_VISIBLE_DEVICES.
+    STRATA CLI owns engine loading and GPU selection inside its saved runtime profile.
     """
     if not isinstance(backend, dict) or not backend.get("id"):
         raise ValueError("Не задана конфигурация backend")
     item = _normalise_backend(str(backend["id"]), backend)
     executable = Path(item["server_bin"])
     if not executable.is_file():
-        raise FileNotFoundError(f"Не найден llama-server: {executable}")
+        raise FileNotFoundError(f"Не найден исполняемый файл backend: {executable}")
     if not os.access(executable, os.X_OK):
-        raise PermissionError(f"Нет права выполнения llama-server: {executable}")
+        raise PermissionError(f"Нет права выполнения backend: {executable}")
+
+    source = os.environ if base_env is None else base_env
+    env = {
+        str(key): str(value)
+        for key, value in source.items()
+        if not str(key).startswith(("LD_", "DYLD_"))
+        and key not in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "PYTHONPATH", "PYTHONHOME")
+    }
+    env.update(item["env"])
+
+    if item["kind"] == "strata-cli":
+        # Do not inject a library path or CUDA_VISIBLE_DEVICES: STRATA resolves its
+        # own engine and applies the numeric GPU selection from its saved profile.
+        return env
 
     directories = []
     for value in [str(executable.parent), *item["library_dirs"]]:
@@ -199,15 +244,6 @@ def build_environment(
         resolved = str(path)
         if resolved not in directories:
             directories.append(resolved)
-
-    source = os.environ if base_env is None else base_env
-    env = {
-        str(key): str(value)
-        for key, value in source.items()
-        if not str(key).startswith(("LD_", "DYLD_"))
-        and key not in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER")
-    }
-    env.update(item["env"])
 
     if directories:
         env["LD_LIBRARY_PATH"] = os.pathsep.join(directories)
@@ -227,46 +263,66 @@ def probe(backend_id: str, *, timeout: float = 12.0) -> dict:
     item = resolve(backend_id)
     executable = Path(item["server_bin"])
     if not executable.is_file():
-        raise FileNotFoundError(f"Не найден llama-server: {executable}")
+        raise FileNotFoundError(f"Не найден исполняемый файл backend: {executable}")
     if not os.access(executable, os.X_OK):
-        raise PermissionError(f"Нет права выполнения llama-server: {executable}")
+        raise PermissionError(f"Нет права выполнения backend: {executable}")
     env = build_environment(item)
+
+    def run(args: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(executable), *args], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, errors="replace",
+            timeout=timeout, check=False, env=env,
+        )
+
+    if item["kind"] == "strata-cli":
+        version_result = run(["--version"])
+        launch_result = run(["launch", "--help"])
+        runtime_result = run(["runtime", "start", "--help"])
+        version_text = (version_result.stdout or version_result.stderr).strip()
+        launch_help = (launch_result.stdout or "") + (launch_result.stderr or "")
+        runtime_help = (runtime_result.stdout or "") + (runtime_result.stderr or "")
+        launch_flags = ("--model-path", "--context", "--kv", "--vision", "--mtp", "--port", "--no-tui", "--output")
+        runtime_flags = ("--profile", "--die-with-pid", "--wait", "--output")
+        if version_result.returncode or launch_result.returncode or runtime_result.returncode:
+            raise RuntimeError("STRATA CLI: не удалось проверить launch/runtime. Обнови STRATA и повтори проверку.")
+        missing = [flag for flag in launch_flags if flag not in launch_help]
+        missing += [flag for flag in runtime_flags if flag not in runtime_help]
+        if missing:
+            raise RuntimeError("STRATA CLI: не хватает параметров управления: " + ", ".join(missing))
+        return {
+            "id": item["id"], "name": item["name"], "server_bin": item["server_bin"],
+            "version": version_text.splitlines()[0] if version_text else "STRATA CLI",
+            "version_output": version_text,
+            "capabilities": {flag: flag in launch_help for flag in launch_flags} |
+                            {flag: flag in runtime_help for flag in runtime_flags},
+            "devices": [], "cuda_detected": False,
+            "version_exit_code": version_result.returncode,
+            "help_exit_code": launch_result.returncode,
+            "runtime_exit_code": runtime_result.returncode,
+        }
 
     if item["kind"] == "strata":
         script = Path(item["server_script"])
         if not script.is_file():
             raise FileNotFoundError(f"STRATA server.py: {script}")
-        result = subprocess.run([str(executable), str(script), "--help"],
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                errors="replace", timeout=timeout, check=False, env=env)
+        result = run([str(script), "--help"])
         help_text = (result.stdout or "") + (result.stderr or "")
         if result.returncode or not all(flag in help_text for flag in ("--engine", "--config", "--port", "--offline")):
             raise RuntimeError("STRATA server.py: проверка CLI не пройдена")
         return {"id": item["id"], "name": item["name"], "server_bin": item["server_bin"],
-                "version": "STRATA HTTP CLI (версия движка при запуске)",
+                "version": "Legacy STRATA HTTP CLI (версия движка при запуске)",
                 "version_output": help_text, "capabilities": {f: f in help_text for f in
                     ("--offline", "--gpu", "--strict-model", "--parallel")},
                 "devices": [], "cuda_detected": False, "version_exit_code": 0,
                 "help_exit_code": result.returncode, "devices_exit_code": None}
 
-    def run(flag: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [str(executable), flag],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-            check=False,
-            env=env,
-        )
-
-    version_result = run("--version")
+    version_result = run(["--version"])
     version_text = (version_result.stdout or version_result.stderr).strip()
     if version_result.returncode and not version_text:
         raise RuntimeError(f"{item['name']}: --version завершился с кодом {version_result.returncode}")
 
-    help_result = run("--help")
+    help_result = run(["--help"])
     help_text = (help_result.stdout or "") + "\n" + (help_result.stderr or "")
     flags = (
         "--spec-type", "--spec-draft-n-max", "--spec-draft-device",
@@ -278,7 +334,7 @@ def probe(backend_id: str, *, timeout: float = 12.0) -> dict:
         capabilities["--spec-type"] and "draft-mtp" in help_text
     )
 
-    devices_result = run("--list-devices")
+    devices_result = run(["--list-devices"])
     devices_text = (devices_result.stdout or devices_result.stderr).strip()
     devices = [line.strip() for line in devices_text.splitlines() if line.strip()]
     return {
@@ -295,6 +351,176 @@ def probe(backend_id: str, *, timeout: float = 12.0) -> dict:
         "devices_exit_code": devices_result.returncode,
     }
 
+
+def strata_model_path(profile: dict) -> Path:
+    """Resolve the .strata model file or folder configured in an AI Model Lab profile."""
+    value = profile.get("path")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("STRATA CLI: укажи путь к локальной модели в поле «Путь к модели».")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        root = Path(core.config().get("model_root") or "~/AI/models").expanduser()
+        path = root / path
+    try:
+        return path.resolve(strict=True)
+    except OSError as exc:
+        raise FileNotFoundError(f"STRATA model path недоступен: {path} ({exc})") from None
+
+
+def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0):
+    """Run a STRATA CLI command and return (JSON payload, combined output, exit code)."""
+    item = _normalise_backend(str(backend.get("id") or ""), backend)
+    if item["kind"] != "strata-cli":
+        raise ValueError("Выбран не STRATA CLI backend")
+    executable = Path(item["server_bin"])
+    env = build_environment(item)
+    result = subprocess.run(
+        [str(executable), *[str(arg) for arg in args]],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        errors="replace", timeout=timeout, check=False, env=env,
+    )
+    output = (result.stdout or "") + (result.stderr or "")
+    payload = None
+    for line in reversed((result.stdout or "").splitlines()):
+        try:
+            candidate = json.loads(line.strip())
+        except (TypeError, ValueError):
+            continue
+        if isinstance(candidate, dict):
+            payload = candidate
+            break
+    if payload is None:
+        raise RuntimeError(
+            "STRATA CLI не вернул JSON для команды " + " ".join(args) +
+            (": " + output.strip()[-1200:] if output.strip() else "")
+        )
+    return payload, output, result.returncode
+
+
+def _strata_config_model_matches(config: dict, model_path: Path) -> bool:
+    args = config.get("args")
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        return False
+    candidates = []
+    for index, arg in enumerate(args):
+        if arg in ("--model", "-m", "--model-path") and index + 1 < len(args):
+            candidates.append(args[index + 1])
+        elif arg.startswith("--model=") or arg.startswith("--model-path="):
+            candidates.append(arg.split("=", 1)[1])
+    for value in candidates:
+        try:
+            if Path(value).expanduser().resolve() == model_path:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _strata_config_context(config: dict) -> int | None:
+    args = config.get("args") or []
+    for flag in ("--max-ctx", "--max-context", "--context"):
+        if flag in args:
+            index = args.index(flag)
+            if index + 1 < len(args):
+                try:
+                    return int(args[index + 1])
+                except (TypeError, ValueError):
+                    return None
+    return None
+
+
+def strata_cli_profile_for_model(profile: dict, backend: dict) -> str:
+    """Find the already-prepared STRATA runtime profile matching this exact model, context and port.
+
+    This is read-only: it does not create presets, rewrite run configs, start or stop anything.
+    """
+    model_path = strata_model_path(profile)
+    requested_id = str(profile.get("strata_profile") or "").strip()
+    listing, _, code = strata_cli_call(backend, ["profile", "list", "--output", "json"])
+    if code or not listing.get("ok"):
+        error = listing.get("error") or {}
+        message = error.get("message") if isinstance(error, dict) else error
+        raise RuntimeError("STRATA profile list: " + str(message or "ошибка чтения профилей"))
+    rows = listing.get("profiles")
+    if not isinstance(rows, list):
+        raise RuntimeError("STRATA CLI вернул некорректный список runtime-профилей")
+
+    matches = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        profile_id = str(row.get("id") or "")
+        if not profile_id or (requested_id and profile_id != requested_id):
+            continue
+        source = row.get("source_config")
+        if not isinstance(source, str) or not source:
+            continue
+        try:
+            config_path = Path(source).expanduser().resolve(strict=True)
+            config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(config, dict) or not _strata_config_model_matches(config, model_path):
+            continue
+        actual_context = _strata_config_context(config)
+        if actual_context is not None and actual_context != int(profile.get("context", 0)):
+            continue
+        shown, _, show_code = strata_cli_call(
+            backend, ["profile", "show", profile_id, "--output", "json"]
+        )
+        saved = shown.get("profile") if show_code == 0 and shown.get("ok") else None
+        if not isinstance(saved, dict):
+            continue
+        overrides = saved.get("overrides") or {}
+        try:
+            saved_port = int(overrides.get("port", 8080))
+        except (TypeError, ValueError):
+            continue
+        if saved_port != int(profile.get("port", 8080)):
+            continue
+        matches.append(profile_id)
+
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        if requested_id:
+            raise ValueError(
+                f"STRATA profile {requested_id!r} не найден или не соответствует модели, context и порту."
+            )
+        raise ValueError(
+            "Не найден сохранённый STRATA runtime-профиль для этого файла модели, context и порта. "
+            "Нужен уже подготовленный профиль launch-* из STRATA."
+        )
+    raise ValueError("Найдено несколько STRATA runtime-профилей: " + ", ".join(matches) +
+                     ". Укажи точный ID в поле STRATA runtime profile.")
+
+
+def strata_cli_runtime_status(backend: dict, profile_id: str) -> dict:
+    payload, _, _ = strata_cli_call(
+        backend, ["runtime", "status", "--profile", profile_id, "--output", "json"]
+    )
+    return payload
+
+
+def strata_cli_runtime_start(backend: dict, profile_id: str, *, owner_pid: int,
+                             wait: int = 1800, timeout: float | None = None):
+    return strata_cli_call(
+        backend,
+        ["runtime", "start", "--profile", profile_id, "--die-with-pid", str(int(owner_pid)),
+         "--wait", str(int(wait)), "--output", "json"],
+        timeout=timeout if timeout is not None else float(wait) + 30.0,
+    )
+
+
+def strata_cli_runtime_stop(backend: dict, profile_id: str, *, owner_id: str | None,
+                            instance_id: str | None, wait: int = 330):
+    args = ["runtime", "stop", "--profile", profile_id, "--wait", str(int(wait))]
+    if owner_id:
+        args += ["--if-owner-id", owner_id]
+    if instance_id:
+        args += ["--if-instance-id", instance_id]
+    args += ["--output", "json"]
+    return strata_cli_call(backend, args, timeout=float(wait) + 15.0)
 
 def strata_config(profile):
     """Read an existing trusted STRATA setup config; never rewrite or download it."""

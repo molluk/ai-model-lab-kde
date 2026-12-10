@@ -1728,18 +1728,28 @@ class Window(QMainWindow):
         try: path = str(core.resolve_gguf(p)); presence = T('✓ GGUF найден')
         except Exception as exc: path = str(exc); presence = T('⚠ Проверить GGUF')
         state = multi.inspect(p['id'])
+        selected_backend = None
         try:
             selected_backend = backend_manager.resolve(profile=p)
             if selected_backend.get('kind') == 'strata':
                 try:
                     path = str(backend_manager.strata_config(p))
-                    presence = 'STRATA config: OK'
+                    presence = 'Legacy STRATA config: OK'
                 except Exception as exc:
-                    path, presence = str(exc), 'STRATA config: check'
+                    path, presence = str(exc), 'Legacy STRATA config: check'
+            elif selected_backend.get('kind') == 'strata-cli':
+                try:
+                    model_path = backend_manager.strata_model_path(p)
+                    path = str(model_path)
+                    presence = '✓ STRATA model found'
+                except Exception as exc:
+                    path, presence = str(exc), '⚠ STRATA model: check'
             backend_label = state.get('backend_name') or selected_backend['name']
             backend_id = state.get('backend_id') or selected_backend['id']
             backend_line = f"Backend: {backend_label} ({backend_id})\n"
             backend_line += f"Server: {state.get('backend_bin') or selected_backend['server_bin']}\n"
+            if selected_backend.get('kind') == 'strata-cli':
+                backend_line += f"STRATA runtime profile: {p.get('strata_profile') or state.get('strata_profile') or 'auto-discovery'}\n"
         except Exception as exc:
             backend_line = T('Ошибка backend: ') + str(exc) + '\n'
         purpose_display = T(p.get('purpose', '—'))
@@ -1748,7 +1758,7 @@ class Window(QMainWindow):
             f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\n{backend_line}Контекст: {int(p['context']):,} токенов\n"
             f"GPU: {p.get('gpu') or 'автоматически'} · порт API: {p.get('port', 8080)}\n"
             f"Статус: {state.get('state')}\n"
-            f"KV: {p.get('cache_type_k','q8_0')} / {p.get('cache_type_v','q8_0')}\n\n"
+            f"KV: {'STRATA runtime profile' if selected_backend and selected_backend.get('kind') == 'strata-cli' else (str(p.get('cache_type_k','q8_0')) + ' / ' + str(p.get('cache_type_v','q8_0')))}\n\n"
             f"{presence}\n{path}"))
         self.reset_log_view()
         self.refresh_model_action_button()
@@ -3595,13 +3605,18 @@ class Window(QMainWindow):
 
             kind_edit = QComboBox()
             kind_edit.addItem("llama.cpp", "llama")
-            kind_edit.addItem("STRATA (experimental)", "strata")
+            kind_edit.addItem("STRATA legacy server.py", "strata")
+            kind_edit.addItem("STRATA CLI (runtime manager)", "strata-cli")
             kind_edit.setCurrentIndex(max(0, kind_edit.findData(initial.get("kind", "llama"))))
             kind_edit.setEnabled(backend_id != backend_manager.DEFAULT_BACKEND_ID)
             form.addRow("Backend type", kind_edit)
             script_edit = QLineEdit(initial.get("server_script", ""))
             script_edit.setPlaceholderText("~/AI/Strata/terminal/serve/server.py")
-            form.addRow("STRATA server.py", script_edit)
+            form.addRow("STRATA server.py (legacy mode)", script_edit)
+            def update_backend_fields(_index=None):
+                script_edit.setEnabled(kind_edit.currentData() == "strata")
+            kind_edit.currentIndexChanged.connect(update_backend_fields)
+            update_backend_fields()
 
             binary_row = QHBoxLayout()
             binary_edit = QLineEdit(initial.get('server_bin', ''))
@@ -3615,7 +3630,7 @@ class Window(QMainWindow):
             browse_binary.clicked.connect(choose_binary)
             binary_row.addWidget(binary_edit, 1)
             binary_row.addWidget(browse_binary)
-            form.addRow('llama-server / STRATA Python (venv)', binary_row)
+            form.addRow('Исполняемый файл (llama-server / STRATA CLI / Python)', binary_row)
 
             library_edit = QPlainTextEdit('\n'.join(initial.get('library_dirs', [])))
             library_edit.setPlaceholderText('/path/to/cuda-runtime/lib\n/path/to/cublas/lib')
@@ -3662,8 +3677,8 @@ class Window(QMainWindow):
             backend_id = selected_id()
             if not backend_id:
                 return
-            if backend_id == backend_manager.DEFAULT_BACKEND_ID:
-                QMessageBox.information(dialog, T('Backend Manager'), T('Upstream — обязательный backend, его нельзя удалить.'))
+            if backend_id in (backend_manager.DEFAULT_BACKEND_ID, backend_manager.STRATA_CLI_BACKEND_ID):
+                QMessageBox.information(dialog, T('Backend Manager'), T('Upstream и STRATA CLI — встроенные backend, их нельзя удалить.'))
                 return
             used = [
                 profile.get('id', '?') for profile in self.cfg.get('models', [])
@@ -3773,10 +3788,12 @@ class Window(QMainWindow):
         self.gpu_info.setToolTip(T('Фактические индексы, имена, UUID и VRAM из nvidia-smi'))
         f.addRow(T('Найденные GPU'),self.gpu_info)
         f.addRow('', btn(T('↻ Обновить список GPU'), self.refresh_gpu_inventory))
-        f.addRow(T('Путь GGUF (относительный)'),text('path'))
+        f.addRow(T('Путь к модели (GGUF / STRATA)'),text('path'))
         f.addRow(T('Шаблон GGUF'),text('match'))
-        f.addRow('STRATA config (JSON)', text('strata_config'))
-        ef['strata_config'].setToolTip('STRATA: use a prepared config; context, KV, MTP and sampling are defined there, not by llama.cpp controls.')
+        f.addRow('Legacy STRATA config (JSON)', text('strata_config'))
+        ef['strata_config'].setToolTip('Только для старого STRATA server.py backend.')
+        f.addRow('STRATA runtime profile (optional)', text('strata_profile'))
+        ef['strata_profile'].setToolTip('Оставь пустым для автоматического поиска уже сохранённого STRATA launch-профиля по пути модели, context и порту.')
         f.addRow(T('Доп. аргументы llama.cpp'),text('extra_args'))
         self.editor_scroll_tab(T('Основные'),basic)
 
@@ -3872,7 +3889,7 @@ class Window(QMainWindow):
         try:
             ef=self.edit_fields
             def set_line(k,value): ef[k].setText(str(value or ''))
-            for k in ('id','name','path','match','mmproj','strata_config'):
+            for k in ('id','name','path','match','mmproj','strata_config','strata_profile'):
                 set_line(k,profile.get(k,''))
             current_gpu = str(profile.get('gpu') or '')
             choice = ef['gpu'].findData(current_gpu)
@@ -3935,7 +3952,7 @@ class Window(QMainWindow):
         alias=multi.validate_alias(ef['id'].text().strip())
         original=self.profile_lookup(self.editor_current_alias) or {}
         profile=dict(original)
-        for k in ('name','path','match','mmproj','purpose','extra_args','strata_config'):
+        for k in ('name','path','match','mmproj','purpose','extra_args','strata_config','strata_profile'):
             value=ef[k].toPlainText().strip() if k=='purpose' else ef[k].text().strip()
             profile[k]=value
         profile['gpu'] = self.editor_gpu_value()
@@ -3956,7 +3973,10 @@ class Window(QMainWindow):
         multi.port_of(profile); multi.gpu_of(profile)
         if selected_backend.get('kind') == 'strata':
             if not profile['strata_config']:
-                raise ValueError('STRATA config (JSON) is required')
+                raise ValueError('Legacy STRATA config (JSON) is required')
+        elif selected_backend.get('kind') == 'strata-cli':
+            if not profile['path']:
+                raise ValueError(T('Для STRATA CLI укажи путь к уже установленной модели .strata'))
         elif not profile['path'] and not profile['match']:
             raise ValueError(T('Укажи путь к GGUF или шаблон для поиска'))
         if profile['ubatch']>profile['batch']:

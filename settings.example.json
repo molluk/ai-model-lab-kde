@@ -19,5 +19,14 @@
     "comfy": "tab",
     "dreamteam": "tab"
   },
-  "backends": {}
+  "backends": {
+    "strata-cli": {
+      "name": "STRATA CLI",
+      "kind": "strata-cli",
+      "server_bin": "~/.local/bin/strata",
+      "server_script": "",
+      "library_dirs": [],
+      "env": {}
+    }
+  }
 }
