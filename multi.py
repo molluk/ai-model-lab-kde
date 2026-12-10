@@ -145,17 +145,32 @@ def inspect(alias):
             'backend_error': str(exc),
         }
 
-    backend_kind = (selected_backend or {}).get("kind", m.get("backend_kind", "llama"))
+    metadata_active = bool(
+        m.get("launch_pending") or m.get("state") in ("running", "starting", "error")
+    )
+    backend_kind = m.get("backend_kind") if metadata_active else (
+        selected_backend or {}
+    ).get("kind", m.get("backend_kind", "llama"))
     if backend_kind == "strata-cli" and m.get("launch_pending"):
         return {**backend_info, **m, 'state': 'starting', 'managed': True,
                 'port': port_of(p), 'alive': False}
 
     runtime_status = None
-    if backend_kind == "strata-cli" and m.get("strata_profile") and selected_backend:
+    if backend_kind == "strata-cli" and m.get("strata_profile") and metadata_active:
         try:
-            runtime_status = backend_manager.strata_cli_runtime_status(
-                selected_backend, m["strata_profile"]
+            runtime_backend = backend_manager.resolve(
+                backend_id=m.get("backend_id") or (selected_backend or {}).get("id")
             )
+            runtime_status = backend_manager.strata_cli_runtime_status(
+                runtime_backend, m["strata_profile"]
+            )
+            if runtime_status.get("state") == "stopped":
+                record(
+                    alias, state="stopped", launch_pending=False,
+                    owner_id="", instance_id="", host_pid=None,
+                    stopped_at=dt.datetime.now().isoformat(),
+                )
+                m = metadata(alias)
         except Exception as exc:
             runtime_status = {"state": "error", "error": str(exc)}
     live = owned(m, status=runtime_status) if backend_kind == "strata-cli" else owned(m)
@@ -428,7 +443,11 @@ def stop(alias):
         if code or not payload.get("ok") or payload.get("state") != "stopped":
             error = payload.get("error") or payload.get("state") or output.strip()[-800:]
             return f'{alias}: STRATA runtime не остановлен: {error}'
-        record(alias, state="stopped", launch_pending=False, stopped_at=dt.datetime.now().isoformat())
+        record(
+            alias, state="stopped", launch_pending=False,
+            owner_id="", instance_id="", host_pid=None,
+            stopped_at=dt.datetime.now().isoformat(),
+        )
         return f'{alias}: STRATA runtime {state["strata_profile"]} остановлен'
     if not state.get('managed') or not state.get('alive'):
         return f'{alias}: управляемый запущенный процесс не обнаружен'

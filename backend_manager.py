@@ -227,7 +227,8 @@ def build_environment(
         str(key): str(value)
         for key, value in source.items()
         if not str(key).startswith(("LD_", "DYLD_"))
-        and key not in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "PYTHONPATH", "PYTHONHOME")
+        and key not in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER")
+        and not (item["kind"] == "strata-cli" and key in ("PYTHONPATH", "PYTHONHOME"))
     }
     env.update(item["env"])
 
