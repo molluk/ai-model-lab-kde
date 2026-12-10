@@ -3608,7 +3608,9 @@ class Window(QMainWindow):
             kind_edit.addItem("STRATA legacy server.py", "strata")
             kind_edit.addItem("STRATA CLI (runtime manager)", "strata-cli")
             kind_edit.setCurrentIndex(max(0, kind_edit.findData(initial.get("kind", "llama"))))
-            kind_edit.setEnabled(backend_id != backend_manager.DEFAULT_BACKEND_ID)
+            kind_edit.setEnabled(backend_id not in (
+                backend_manager.DEFAULT_BACKEND_ID, backend_manager.STRATA_CLI_BACKEND_ID
+            ))
             form.addRow("Backend type", kind_edit)
             script_edit = QLineEdit(initial.get("server_script", ""))
             script_edit.setPlaceholderText("~/AI/Strata/terminal/serve/server.py")

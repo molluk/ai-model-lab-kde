@@ -105,6 +105,8 @@ def _normalise_backend(backend_id: str, value: dict) -> dict:
         raise ValueError("Недопустимый тип backend")
     if backend_id == DEFAULT_BACKEND_ID and kind != "llama":
         raise ValueError("Upstream должен использовать llama.cpp")
+    if backend_id == STRATA_CLI_BACKEND_ID and kind != "strata-cli":
+        raise ValueError("Встроенный STRATA CLI должен использовать тип strata-cli")
     script = value.get("server_script", fallback.get("server_script", ""))
     if kind == "strata" and (not isinstance(script, str) or not script.strip()):
         raise ValueError("Legacy STRATA: укажи путь к terminal/serve/server.py")

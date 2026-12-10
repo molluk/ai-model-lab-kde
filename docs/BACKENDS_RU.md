@@ -67,7 +67,7 @@ AI Model Lab может запускать разные сборки llama.cpp �
 4. Запуск выполняется командой `strata runtime start --profile … --die-with-pid …`: STRATA связывает owner host с PID AI Model Lab. Статус читается через `runtime status`, остановка — через `runtime stop` с проверкой owner ID и instance ID. При закрытии AI Model Lab runtime корректно завершает свой экземпляр.
 5. Если порт уже занят внешним процессом, AI Model Lab показывает `external` и не перехватывает, не перезапускает и не останавливает его. Чтобы передать профиль под управление приложения, сначала штатно останови внешний STRATA runtime, затем запусти его из AI Model Lab.
 
-Пример профиля Qwen4-35B-A3B Ultra в `models.example.json` использует путь `/mnt/Games/AI/Censored/Qwen4-35B-A3B/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ultra.strata`, context 32768 и порт 8098. Он рассчитан на ранее подготовленный STRATA runtime profile с настройками 32K / FP16 KV / MTP OFF / Vision OFF / VRAM reserve 2048 MiB. В `models.json` существующие профили не перезаписываются: пример нужно добавить в массив `models` вручную, если конфигурация уже создана.
+Пример профиля Qwen4-35B-A3B Ultra в `models.example.json` использует путь `/mnt/Games/AI/Censored/Qwen4-35B-A3B/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ultra.strata`, context 32768 и порт 8098. Он рассчитан на ранее подготовленный STRATA runtime profile с контекстом 32K. Параметры KV, MTP, Vision, PLE и VRAM не переводятся в поля llama.cpp и остаются в исходном STRATA run config. В `models.json` существующие профили не перезаписываются: пример нужно добавить в массив `models` вручную, если конфигурация уже создана.
 
 ## STRATA (экспериментальный backend)
 
