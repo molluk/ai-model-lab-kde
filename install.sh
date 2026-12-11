@@ -15,7 +15,10 @@ if [[ -f "$DEST/gui.py" ]]; then
   for f in core.py multi.py backend_manager.py model_catalog.py model_maintenance.py model_folders.py model_dashboard.py model_inventory.py offline_client.py artifact_cleanup.py cache_scheduler.py version_info.py gui.py bench.py benchmark_v2.py client_launcher.py pi_bridge_manager.py i18n.py custom_services.py shutdown_manager.py service_browser.py agent_tools.py agent_tools_mcp.py run.sh install.sh; do
     if [[ -f "$DEST/$f" ]]; then cp -p "$DEST/$f" "$BACKUP/$f"; fi
   done
-  printf 'Резервная копия прежнего кода: %s\n' "$BACKUP"
+  for f in models.json settings.json services.json; do
+    if [[ -f "$DEST/$f" ]]; then install -m 0600 "$DEST/$f" "$BACKUP/$f"; fi
+  done
+  printf 'Резервная копия прежнего кода и конфигураций: %s\n' "$BACKUP"
 fi
 
 # Preserve existing profiles and reports when upgrading.
@@ -43,6 +46,8 @@ done
 if [[ ! -f "$DEST/services.json" ]]; then
   install -m 0600 "$SOURCE/services.example.json" "$DEST/services.json"
 fi
+# Append the known local Ultra profile only when it exists and cannot collide.
+python3 "$DEST/backend_manager.py" --install-ultra-profile
 mkdir -p "$DEST/benchmarks/prompts" "$DEST/benchmarks/extensions" "$DEST/tests" "$DEST/assets" "$DEST/locales" "$DEST/docs" "$DEST/extensions"
 # Install consolidated documentation without changing user profiles or reports.
 for doc in "$SOURCE"/docs/*.md; do

@@ -20,7 +20,7 @@ import model_catalog
 DEFAULT_ROOT = Path("/mnt/Games/AI")
 DEFAULT_CONFIG = Path.home() / "AI/AI-Model-Lab/models.json"
 IGNORED_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules"}
-WEIGHT_EXTENSIONS = {".gguf", ".safetensors"}
+WEIGHT_EXTENSIONS = {".gguf", ".safetensors", ".strata"}
 SPLIT = model_catalog.SPLIT_RE
 
 
@@ -74,8 +74,8 @@ def scan_weights(base: Path) -> dict:
                     "root": label,
                     "bytes": size,
                     "extension": path.suffix.lower(),
-                    "kind": ("projector" if model_catalog._is_projector(path.name)
-                             else "model"),
+                    "kind": ("projector" if model_catalog._is_projector(path.name) or
+                             model_catalog._is_strata_sidecar(path.name) else "model"),
                     "quant": model_catalog._quant(path.name),
                     "magic_ok": magic == "GGUF" if path.suffix.lower() == ".gguf" else None,
                 })

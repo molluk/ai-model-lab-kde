@@ -81,3 +81,73 @@ AI Model Lab может запускать разные сборки llama.cpp �
 Настройки llama.cpp (ngl, KV, batch, MTP, mmproj, sampling, extra_args) не переводятся автоматически: за них отвечает подготовленный JSON STRATA. Изменяй его в STRATA. UUID GPU в MVP не поддерживается. Benchmark v2 может использовать HTTP API; метрики и паспорт MTP STRATA пока не нормализованы, требуется реальный тест. Никакие имеющиеся профили не переводятся на STRATA автоматически.
 
 Для OpenCode/Pi используется тот же проверенный alias из `/v1/models`. STRATA в редакторе и в отчётах пока имеет отдельный экспериментальный статус; наличие полей llama.cpp не означает, что они применяются.
+
+
+## Нативный STRATA launch — Qwen4-35B-A3B Ultra Quality
+
+Для STRATA v0.2.29 / Qwen4 Engine 0.1.77 CUDA. В редакторе выбери backend
+**STRATA CLI**, вкладку **STRATA**, режим «Нативный launch из профиля».
+Кнопка Ultra Quality заполняет параметры, но сохраняет ID и порт текущего профиля.
+Установщик добавляет профиль 8098 только при наличии известного файла весов
+и свободного порта. Уже изменённые пользователем профили не перезаписываются;
+нет автоматической миграции всех профилей llama.cpp. Предыдущие models.json,
+settings.json, services.json сохраняются в data/backups/release-*.
+
+| Поле | Ultra Quality |
+|---|---|
+| Family / quant | qwen4-35b-a3b / ultra |
+| Context / parallel | 32768 / 1 |
+| Effort / KV / PLE | high / fp16 / q8 |
+| MTP / Vision / Loop | off / off / off |
+| VRAM reserve | 2048 MiB |
+| GPU | авто или числовой индекс |
+| MEMLOCK | не включается дополнительным флагом |
+| Port / client | 8098 / OpenCode |
+
+Для каждого запуска создаётся отдельный случайный preset lab-…; предварительно
+CLI строит read-only plan. Если CLI не подтверждает нулевой объём загрузок и
+работоспособный локальный движок, запуск отменяется. Сам STRATA может проверять
+обновления; это не принудительная сетевая изоляция. AI Model Lab не запускает
+setup/update отдельно, не скачивает и не удаляет веса.
+
+После успешного launch проверяются точные runtime ID, owner_id, instance_id,
+файл модели, контекст, localhost, порт и API. PID launcher не считается PID
+сервера. Остановка использует runtime stop с условиями owner/instance; это
+строже, чем launch --stop --preset. Внешний сервер не останавливается, restart
+не используется. При неоднозначном результате запуска или тайм-ауте программа
+не присваивает себе чужой runtime. В сообщении остаётся имя уникального пресета
+и журнал: проверь strata runtime status --profile launch-lab-… --output json
+прежде чем вручную останавливать именно этот запуск.
+
+PID — child_pid Control. RAM — сумма RSS дерева процессов, возможен повторный
+учёт shared mappings. VRAM — сумма nvidia-smi compute-apps по PID дерева; если
+данные недоступны, выводится прочерк. GPU определяется по UUID процесса.
+Живой журнал использует log из STRATA run config, когда файл доступен;
+иначе журнал команды launch. Для OpenCode/Pi используется фактический API
+model ID, а не произвольный ID профиля. Если ID несколько и нет совпадения,
+укажи нужный в поле API model ID.
+
+Импорт GGUF / STRATA распознаёт локальные официальные Qwen4 Ultra, Balanced,
+Compact, исключает PLE/MTP/Vision и другие sidecars. Balanced/Compact импортируются
+как готовые runtime-профили без непроверенных параметров запуска; настройка и
+сравнение их качества — отдельный этап. Другие семейства .strata доступны в
+инвентаризации, но нативный launch для них пока не реализован.
+
+Обновление из Fish (закрой приложение, предварительно остановив нужные модели):
+
+```fish
+cd "/mnt/Games/AI/AI-Model-Lab-KDE/ai-model-lab-kde"
+git fetch origin
+git switch feature/strata-backend
+git pull --ff-only origin feature/strata-backend
+bash install.sh
+```
+
+Локальная проверка без GitHub Actions:
+
+```fish
+python3 -m unittest discover -s tests -p 'test_backend_manager.py'
+python3 -m unittest discover -s tests -p 'test_strata_native.py'
+python3 -m unittest discover -s tests -p 'test_model_catalog.py'
+python3 -m unittest discover -s tests -p 'test_clients.py'
+```

@@ -611,3 +611,66 @@ def verify_gpu_selection(selection):
     if gpu not in allowed:
         raise RuntimeError(f'GPU {gpu} не обнаружен. Доступны: ' + ', '.join(
             f"{v['index']} ({v['uuid']})" for v in inventory))
+
+
+def strata_telemetry(state):
+    """Linux RSS and NVIDIA compute memory for the confirmed server process tree.
+
+    RSS is a sum, not PSS; shared mappings can be counted more than once.
+    Missing/unsupported NVIDIA fields remain None instead of misleading zeroes.
+    """
+    result = {"ram_mib": None, "vram_mib": None, "gpu": ""}
+    if not state.get("managed") or not state.get("alive") or not owned(state):
+        return result
+    try:
+        root = int(state["pid"])
+        if root < 2:
+            return result
+        proc = Path("/proc")
+        pids = {root}
+        queue = [root]
+        while queue:
+            pid = queue.pop()
+            try:
+                tasks = list((proc / str(pid) / "task").iterdir())
+            except OSError:
+                continue
+            for task in tasks:
+                try:
+                    children = (task / "children").read_text().split()
+                except OSError:
+                    continue
+                for child in children:
+                    value = int(child)
+                    if value not in pids:
+                        pids.add(value)
+                        queue.append(value)
+        rss = []
+        for pid in pids:
+            try:
+                text = (proc / str(pid) / "status").read_text()
+                match = re.search(r"^VmRSS:\s+(\d+)\s+kB", text, re.M)
+                if match:
+                    rss.append(int(match.group(1)) / 1024)
+            except OSError:
+                continue
+        if rss:
+            result["ram_mib"] = sum(rss)
+        reply = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid,used_gpu_memory",
+             "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3)
+        if reply.returncode == 0:
+            amounts, uuids = [], set()
+            for line in reply.stdout.splitlines():
+                columns = [part.strip() for part in line.split(",")]
+                if len(columns) == 3 and columns[0].isdigit() and int(columns[0]) in pids:
+                    uuids.add(columns[1])
+                    if columns[2].isdigit():
+                        amounts.append(int(columns[2]))
+            if amounts:
+                result["vram_mib"] = sum(amounts)
+            inventory = {item["uuid"]: str(item["index"]) for item in gpu_inventory()}
+            result["gpu"] = ", ".join(inventory.get(u, u) for u in sorted(uuids))
+    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+        pass
+    return result

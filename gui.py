@@ -581,8 +581,9 @@ class Window(QMainWindow):
         paths = []
         try:
             for state in multi.active_instances().values():
-                if state.get('log'):
-                    paths.append(state.get('log'))
+                for key in ('log','engine_log'):
+                    if state.get(key):
+                        paths.append(state[key])
         except Exception:
             pass
         paths.extend(custom_services.active_log_paths())
@@ -1287,7 +1288,7 @@ class Window(QMainWindow):
             (T('⧉ Клонировать'), self.clone_selected_model),
             (T('－ Удалить'), self.delete_selected_model),
             (T('✎ Изменить'), self.open_selected_in_editor),
-            (T('🔎 Найти GGUF'), self.import_local_models),
+            (T('🔎 Найти GGUF / STRATA'), self.import_local_models),
             (T('🛠 Профили'), self.maintain_model_profiles),
         ]
         for n, (title, handler) in enumerate(controls):
@@ -1312,6 +1313,9 @@ class Window(QMainWindow):
         self.model_info = QPlainTextEdit(); self.model_info.setReadOnly(True)
         self.model_info.setMinimumHeight(210)
         f.addWidget(self.model_info, 1)
+        self.strata_metrics_label=QLabel('')
+        self.strata_metrics_label.setWordWrap(True)
+        f.addWidget(self.strata_metrics_label)
         self.model_action_btn = QPushButton(T('● Статус модели'))
         self.model_action_btn.clicked.connect(self.model_action)
         f.addWidget(self.model_action_btn)
@@ -1749,7 +1753,11 @@ class Window(QMainWindow):
             backend_line = f"Backend: {backend_label} ({backend_id})\n"
             backend_line += f"Server: {state.get('backend_bin') or selected_backend['server_bin']}\n"
             if selected_backend.get('kind') == 'strata-cli':
-                backend_line += f"STRATA runtime profile: {p.get('strata_profile') or state.get('strata_profile') or 'auto-discovery'}\n"
+                backend_line += f"STRATA runtime profile: {state.get('strata_profile') or p.get('strata_profile') or 'auto-discovery'}\n"
+                if p.get('strata_launch'):
+                    s=backend_manager.strata_launch_settings(p)
+                    backend_line += f"STRATA: {s['family']} / {s['model']} · effort={s['effort']} · KV={s['kv']} · PLE={s['ple']}\n"
+                    backend_line += f"MTP={s['mtp']} · Vision={s['vision']} · Loop={s['loop']} · Reserve={s['vram_reserve']} MiB\n"
         except Exception as exc:
             backend_line = T('Ошибка backend: ') + str(exc) + '\n'
         purpose_display = T(p.get('purpose', '—'))
@@ -1764,6 +1772,25 @@ class Window(QMainWindow):
         self.refresh_model_action_button()
         self.refresh_preferred_client_button()
         self.refresh_client_network_button()
+        self.update_strata_metrics()
+
+    def update_strata_metrics(self):
+        if not hasattr(self,'strata_metrics_label'):
+            return
+        alias=self.selected_alias()
+        state=multi.inspect(alias) if alias else {}
+        if state.get('backend_kind')!='strata-cli':
+            self.strata_metrics_label.setText('')
+            return
+        if not state.get('managed') or not state.get('alive'):
+            self.strata_metrics_label.setText(str(state.get('error') or ''))
+            return
+        m=multi.strata_telemetry(state)
+        ram='—' if m['ram_mib'] is None else f"{m['ram_mib']:.0f} MiB RSS"
+        vram='—' if m['vram_mib'] is None else f"{m['vram_mib']:.0f} MiB"
+        self.strata_metrics_label.setText(
+            f"STRATA · PID {state.get('pid') or '—'} · host {state.get('host_pid') or '—'}\n"
+            f"RAM {ram} · VRAM {vram} · GPU {m['gpu'] or '—'} · :{state.get('port')}")
 
     def refresh_client_network_button(self):
         if not hasattr(self, 'model_network_btn'):
@@ -3799,6 +3826,23 @@ class Window(QMainWindow):
         f.addRow(T('Доп. аргументы llama.cpp'),text('extra_args'))
         self.editor_scroll_tab(T('Основные'),basic)
 
+        native=QWidget(); sf=QFormLayout(native)
+        ef['strata_mode'] = QComboBox()
+        ef['strata_mode'].addItem(T('Готовый runtime (совместимость)'), 'saved')
+        ef['strata_mode'].addItem(T('Нативный launch из профиля'), 'native')
+        sf.addRow(T('Режим STRATA CLI'), ef['strata_mode'])
+        sf.addRow('Family', text('strata_family'))
+        sf.addRow(T('Каталог данных STRATA'), text('strata_data_dir'))
+        sf.addRow(T('API model ID (необязательно)'), text('strata_api_model'))
+        for key, choices in backend_manager.STRATA_LAUNCH_CHOICES.items():
+            sf.addRow(key.upper(), combo('strata_' + key, list(choices)))
+        sf.addRow('VRAM reserve (MiB)', spin('strata_vram_reserve',0,65536,2048))
+        sf.addRow('', check('strata_deterministic','Deterministic'))
+        note=QLabel(T('Только для backend STRATA CLI. Context, Parallel, порт и числовой индекс GPU берутся из общих полей. MEMLOCK: штатное поведение STRATA; дополнительных флагов нет. Настройки llama.cpp не передаются.'))
+        note.setWordWrap(True); sf.addRow(note)
+        sf.addRow('', btn(T('Ultra Quality — применить параметры'), self.apply_strata_ultra_editor))
+        self.editor_scroll_tab('STRATA',native)
+
         sampling=QWidget(); f=QFormLayout(sampling)
         for key,label,lo,hi,default in [
             ('temp','Temperature',0,5,.7),('top_p','Top P',0,1,.8),('min_p','Min P',0,1,0),
@@ -3838,6 +3882,36 @@ class Window(QMainWindow):
                     widget.editTextChanged.connect(self.mark_editor_dirty)
             elif isinstance(widget,QCheckBox):
                 widget.stateChanged.connect(self.mark_editor_dirty)
+
+    def apply_strata_ultra_editor(self):
+        ef=self.edit_fields
+        profile=backend_manager.ultra_profile()
+        if not self.editor_current_alias:
+            return
+        self.populate_backend_choices(backend_manager.STRATA_CLI_BACKEND_ID)
+        ef['strata_mode'].setCurrentIndex(ef['strata_mode'].findData('native'))
+        ef['path'].setText(profile['path'])
+        ef['context'].setValue(profile['context'])
+        ef['parallel'].setValue(1)
+        ef['gpu'].setCurrentIndex(0)
+        ef['preferred_client'].setCurrentIndex(ef['preferred_client'].findData('opencode'))
+        ef['strata_profile'].clear()
+        ef['strata_api_model'].clear()
+        # Preserve alias and assigned port to avoid collisions when applying to a clone.
+        self.set_strata_editor_values(profile['strata_launch'])
+        self.mark_editor_dirty()
+
+    def set_strata_editor_values(self, values):
+        ef=self.edit_fields
+        cfg={**backend_manager.STRATA_ULTRA, **(values or {})}
+        for key in ('family','data_dir'):
+            ef['strata_'+key].setText(str(cfg[key]))
+        for key in backend_manager.STRATA_LAUNCH_CHOICES:
+            widget=ef['strata_'+key]
+            idx=widget.findText(str(cfg[key]))
+            widget.setCurrentIndex(idx if idx >= 0 else 0)
+        ef['strata_vram_reserve'].setValue(int(cfg['vram_reserve']))
+        ef['strata_deterministic'].setChecked(bool(cfg['deterministic']))
 
     def populate_gpu_choices(self):
         picker = self.edit_fields['gpu']
@@ -3915,6 +3989,10 @@ class Window(QMainWindow):
             for key in ('cache_type_k','cache_type_v'):
                 idx=ef[key].findText(profile.get(key,'q8_0'))
                 ef[key].setCurrentIndex(idx if idx>=0 else 0)
+            native=profile.get('strata_launch')
+            ef['strata_mode'].setCurrentIndex(ef['strata_mode'].findData('native' if isinstance(native,dict) else 'saved'))
+            self.set_strata_editor_values(native if isinstance(native,dict) else None)
+            set_line('strata_api_model',profile.get('strata_api_model',''))
             extra=profile.get('extra_args',[])
             set_line('extra_args', extra if isinstance(extra,str) else ' '.join(extra))
             self.editor_current_alias=alias
@@ -3979,9 +4057,25 @@ class Window(QMainWindow):
         elif selected_backend.get('kind') == 'strata-cli':
             if not profile['path']:
                 raise ValueError(T('Для STRATA CLI укажи путь к уже установленной модели .strata'))
+            profile['strata_api_model']=ef['strata_api_model'].text().strip()
+            if ef['strata_mode'].currentData() == 'native':
+                profile['strata_launch']={
+                    'family': ef['strata_family'].text().strip(),
+                    'data_dir': ef['strata_data_dir'].text().strip(),
+                    **{key: ef['strata_'+key].currentText() for key in backend_manager.STRATA_LAUNCH_CHOICES},
+                    'vram_reserve': ef['strata_vram_reserve'].value(),
+                    'deterministic': ef['strata_deterministic'].isChecked(),
+                }
+                backend_manager.strata_launch_settings(profile)
+                if profile['gpu'] and not profile['gpu'].isdigit():
+                    raise ValueError(T('STRATA: выбери числовой индекс GPU, не UUID'))
+                if not backend_manager.strata_native_file(profile['path']):
+                    raise ValueError(T('STRATA: нужен основной файл .strata, не PLE/MTP/Vision'))
+            else:
+                profile.pop('strata_launch',None)
         elif not profile['path'] and not profile['match']:
             raise ValueError(T('Укажи путь к GGUF или шаблон для поиска'))
-        if profile['ubatch']>profile['batch']:
+        if selected_backend.get('kind') == 'llama' and profile['ubatch']>profile['batch']:
             raise ValueError(T('Micro batch не может быть больше batch'))
         return profile
 
@@ -4140,19 +4234,19 @@ class Window(QMainWindow):
         try:
             plan = model_catalog.plan_import(self.cfg)
         except Exception as exc:
-            QMessageBox.warning(self, T('Поиск GGUF'), str(exc))
+            QMessageBox.warning(self, T('Поиск GGUF / STRATA'), str(exc))
             return
         if not plan['found']:
             QMessageBox.information(
-                self, T('Поиск GGUF'),
-                T('GGUF не обнаружены. Проверь, что диски смонтированы и каталоги доступны.') +
+                self, T('Поиск GGUF / STRATA'),
+                T('GGUF / STRATA не обнаружены. Проверь, что диски смонтированы и каталоги доступны.') +
                 ('\n' + '\n'.join(plan['missing_roots']) if plan['missing_roots'] else ''))
             return
         new = plan['added']
         if not new:
             QMessageBox.information(
-                self, T('Поиск GGUF'),
-                T(f"Найдено {plan['found']} GGUF. Новых профилей нет, ничего не изменено."))
+                self, T('Поиск GGUF / STRATA'),
+                T(f"Найдено {plan['found']} моделей. Новых профилей нет, ничего не изменено."))
             return
         preview = '\n'.join('• ' + p['name'] + f" (порт {p['port']})" for p in new[:14])
         if len(new) > 14:
@@ -4162,11 +4256,11 @@ class Window(QMainWindow):
         if plan['missing_roots']:
             preview += '\n\n' + T('Каталоги не доступны:') + '\n' + '\n'.join(plan['missing_roots'])
         answer = QMessageBox.question(
-            self, T('Импорт локальных GGUF'),
-            T(f"Обнаружено GGUF: {plan['found']}\nУже учтено: {len(plan['existing'])}\n"
+            self, T('Импорт локальных GGUF / STRATA'),
+            T(f"Обнаружено моделей: {plan['found']}\nУже учтено: {len(plan['existing'])}\n"
               f"Новых профилей: {len(new)}\n\n")
             + preview + '\n\n' +
-            T('Существующие профили сохраняются. GGUF не изменяются.\n'
+            T('Существующие профили сохраняются. Файлы моделей не изменяются.\n'
               'Новые модели не запускаются автоматически.\n\nДобавить профили?'),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
@@ -4179,9 +4273,9 @@ class Window(QMainWindow):
             self.editor_current_alias = None
             self.populate_settings_tree()
             self.populate_model_tree()
-            self.set_message(T(f'Добавлено {len(new)} профилей GGUF; резервная копия: {backup or "не нужна"}'))
+            self.set_message(T(f'Добавлено {len(new)} профилей; резервная копия: {backup or "не нужна"}'))
             QMessageBox.information(
-                self, T('Импорт GGUF'),
+                self, T('Импорт GGUF / STRATA'),
                 T(f'Добавлено {len(new)} профилей. Для запуска проверь контекст, GPU и mmproj.'))
         except Exception as exc:
             QMessageBox.warning(self, T('Ошибка сохранения моделей'), str(exc))
@@ -4359,6 +4453,7 @@ class Window(QMainWindow):
         self.status_label.setText(T('Работают: ')+(', '.join(running) if running else T('нет')))
         self.update_model_status_cells()
         self.update_instances_table()
+        self.update_strata_metrics()
         self.refresh_model_action_button()
         self.refresh_test_instances()
         self.refresh_benchmark_v2_profiles()

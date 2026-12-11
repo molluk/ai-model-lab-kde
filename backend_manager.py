@@ -747,3 +747,58 @@ def strata_verify_launch_config(profile, backend, profile_id):
         raise RuntimeError("STRATA: runtime не ограничен localhost")
     log = cfg.get("log")
     return str(Path(log).expanduser().resolve()) if isinstance(log, str) and log else ""
+
+
+def ultra_profile(path=None):
+    path = path or Path(STRATA_ULTRA["data_dir"]) / "models/qwen4-35b-a3b/Qwen4-35B-A3B-Ultra.strata"
+    return {
+        "id": "qwen4-35b-a3b-ultra", "name": "Qwen4-35B-A3B Ultra Quality",
+        "purpose": "STRATA: High / FP16 / PLE Q8 / MTP OFF / Vision OFF; 32K, reserve 2048 MiB.",
+        "path": str(path), "match": "", "context": 32768, "port": 8098,
+        "gpu": "", "parallel": 1, "backend": STRATA_CLI_BACKEND_ID,
+        "preferred_client": "opencode", "strata_profile": "",
+        "strata_launch": dict(STRATA_ULTRA),
+    }
+
+
+def install_ultra_profile():
+    """Add only the known installed profile; do not overwrite user configuration."""
+    import model_catalog
+    config = core.config()
+    if not core.MODELS.is_file() or not isinstance(config, dict) or not isinstance(config.get("models"), list):
+        return "STRATA: models.json отсутствует или некорректен, миграция пропущена"
+    target = ultra_profile()
+    if not Path(target["path"]).is_file():
+        return "STRATA: локальный Ultra не найден, профиль не добавлен"
+    models = config["models"]
+    existing = next((p for p in models if p.get("id") == target["id"]), None)
+    if existing is not None:
+        if existing.get("strata_launch") is not None:
+            return "STRATA: Ultra уже настроена, изменения не нужны"
+        # Migrate only the untouched saved-runtime example. A custom port,
+        # explicit runtime ID or path is a user's choice, not ours.
+        if any(existing.get(k, "") != target[k] for k in
+               ("backend", "path", "context", "port", "gpu", "parallel", "strata_profile")):
+            return "STRATA: существующий Ultra изменён пользователем; выбери режим launch в редакторе"
+        if existing.get("purpose") != (
+                "STRATA CLI runtime profile; 32K context. Reuses the existing saved STRATA run config; "
+                "KV, MTP, Vision, PLE and VRAM settings remain managed by STRATA."):
+            return "STRATA: существующий Ultra сохранён; режим launch доступен в редакторе"
+        if core.port_open(target["port"]):
+            return "STRATA: Ultra работает или порт занят; миграция пропущена"
+        existing.update(name=target["name"], purpose=target["purpose"],
+                        strata_launch=target["strata_launch"])
+    else:
+        if any(str(p.get("port")) == str(target["port"]) for p in models) or core.port_open(target["port"]):
+            return "STRATA: порт 8098 занят; добавь Ultra через импорт и выбери свободный порт"
+        models.append(target)
+    backup = model_catalog.save_config(core.MODELS, config)
+    return f"STRATA: профиль Ultra Quality добавлен/обновлён; backup={backup}"
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] == ["--install-ultra-profile"]:
+        print(install_ultra_profile())
+    else:
+        raise SystemExit("Usage: backend_manager.py --install-ultra-profile")
