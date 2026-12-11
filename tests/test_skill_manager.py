@@ -1,0 +1,86 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import skill_manager as sm
+
+
+class SkillManagerTests(unittest.TestCase):
+    def snapshot(self):
+        return {"entries": [{"name": "developer", "model": "ultra", "skills": ["keep", "audit"]},
+                            {"name": "Custom Role", "description": "Custom", "skills": ["keep"]}],
+                "catalog": [{"key": "developer", "builtin": True, "skills": ["keep", "audit"]},
+                            {"key": "custom role", "builtin": False, "skills": ["keep"]},
+                            {"key": "architect", "builtin": True, "skills": []}]}
+
+    def test_roles_preserve_other_fields_and_skills(self):
+        before = self.snapshot()
+        result = sm.role_update(before, "audit", ["custom role", "architect"])
+        self.assertEqual(result, [
+            {"name": "developer", "model": "ultra", "skills": ["keep"]},
+            {"name": "Custom Role", "description": "Custom", "skills": ["keep", "audit"]},
+            {"name": "architect", "skills": ["audit"]},
+        ])
+        self.assertEqual(before, self.snapshot())
+        with mock.patch.object(sm, "roles", return_value=before), mock.patch.object(sm, "request") as req:
+            sm.assign_roles(before, "audit", ["architect"])
+            self.assertEqual(req.call_args.args[:2], ("PUT", "/api/settings"))
+            self.assertEqual(set(req.call_args.args[2]["settings"]), {"roles"})
+
+    def test_stale_roles_refused(self):
+        with mock.patch.object(sm, "roles", return_value={}), mock.patch.object(sm, "request") as req:
+            with self.assertRaises(RuntimeError):
+                sm.assign_roles(self.snapshot(), "audit", [])
+            req.assert_not_called()
+
+    def test_import_conflict_requires_explicit_replace(self):
+        with mock.patch.object(sm, "request", side_effect=sm.HubError(409, {"exists": ["audit"]})) as req:
+            self.assertEqual(sm.import_skill({"path": "/tmp/a"}), {"exists": ["audit"]})
+            self.assertNotIn("replace", req.call_args.args[2])
+        with mock.patch.object(sm, "request", return_value={"imported": []}) as req:
+            sm.import_skill({"path": "/tmp/a"}, pick=["audit"], replace=True)
+            self.assertEqual(req.call_args.args[2]["pick"], ["audit"])
+            self.assertIs(req.call_args.args[2]["replace"], True)
+
+    def test_names_and_git_urls(self):
+        for name in ("../x", "a/b", "A", "x--y"):
+            with self.assertRaises(ValueError):
+                sm.skill_name(name)
+        with self.assertRaises(ValueError):
+            sm.import_body("git", "https://github.com.evil.org/x")
+        self.assertEqual(sm.import_body("git", "https://github.com/org/repo"), {"git": "https://github.com/org/repo"})
+
+    def test_markdown_export_no_overwrite_or_scripts(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            root = home / "library"
+            source = root / "audit"
+            source.mkdir(parents=True)
+            (source / "SKILL.md").write_text("instruction")
+            (source / ".dreamteam.json").write_text("{}")
+            with mock.patch.object(sm.core, "HOME", home):
+                target = Path(sm.export_markdown(root, "audit", "pi"))
+                self.assertEqual((target / "SKILL.md").read_text(), "instruction")
+                self.assertFalse((target / ".dreamteam.json").exists())
+                with self.assertRaises(FileExistsError):
+                    sm.export_markdown(root, "audit", "pi")
+                (source / "run.py").write_text("print(1)")
+                with self.assertRaises(ValueError):
+                    sm.export_markdown(root, "audit", "opencode")
+                (source / "run.py").unlink()
+                (source / "link.md").symlink_to(target / "SKILL.md")
+                with self.assertRaises(ValueError):
+                    sm.source_dir(root, "audit")
+
+    def test_show_remove_use_local_api(self):
+        with mock.patch.object(sm, "request", return_value={}) as req:
+            sm.show("audit")
+            req.assert_called_with("GET", "/api/skills/audit?from=library")
+            sm.remove("audit")
+            req.assert_called_with("DELETE", "/api/skills/audit?confirm=audit")
+
+
+if __name__ == "__main__":
+    unittest.main()

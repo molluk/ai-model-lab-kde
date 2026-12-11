@@ -192,5 +192,47 @@ class QtStartupSmokeTest(unittest.TestCase):
             app.processEvents()
 
 
+    def test_skill_manager_load_and_preview(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        import time
+        from PySide6.QtWidgets import QApplication
+        import gui
+        import skill_manager
+
+        app = QApplication.instance() or QApplication(["ai-model-lab-test"])
+        def drain(dialog):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if dialog.job is None:
+                    return
+                time.sleep(0.01)
+            self.fail("Skill manager worker did not finish")
+
+        library = {"library_dir": "/tmp/skills", "library": [
+            {"name": "audit", "description": "Audit classes", "origin": "zip", "files": 1},
+            {"name": "docs", "description": "Documentation", "origin": "folder", "files": 2}],
+            "install": {"enabled": False}}
+        with mock.patch.object(skill_manager, "library", return_value=library), \
+             mock.patch.object(skill_manager, "show", return_value={"skill_md": "# Audit"}) as show:
+            dialog = gui.SkillManagerDialog(None)
+            try:
+                dialog.show()
+                app.processEvents()
+                drain(dialog)
+                self.assertEqual(dialog.table.rowCount(), 2)
+                dialog.search.setText("audit")
+                self.assertEqual(dialog.table.rowCount(), 1)
+                dialog.table.selectRow(0)
+                dialog.show_skill()
+                drain(dialog)
+                show.assert_called_once_with("audit")
+                self.assertEqual(dialog.preview.toPlainText(), "# Audit")
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+            app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()

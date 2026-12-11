@@ -48,6 +48,7 @@ import offline_client
 import client_launcher
 import custom_services
 import agent_tools
+import skill_manager
 import shutdown_manager
 import service_browser
 import version_info
@@ -321,6 +322,251 @@ class ModelFolderTree(QTreeWidget):
             self.favoriteDropped.emit(alias)
         else:
             self.modelDropped.emit(alias, folder)
+
+
+class SkillManagerDialog(QDialog):
+    """Native front end for the local DreamTeam hub; slow operations use Worker."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(T('Менеджер Skills · DreamTeam'))
+        self.resize(1100, 740)
+        self.entries = []
+        self.root = ''
+        self.local_library = False
+        self.job = None
+        self.after = None
+        layout = QVBoxLayout(self)
+        self.note = QLabel(T('Библиотека DreamTeam. Импорт не запускает инструкции; проверяй содержимое перед назначением.'))
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(T('Поиск Skills'))
+        layout.addWidget(self.search)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels([T('Название'), T('Описание'), T('Источник'), T('Файлов')])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.table, 2)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setPlaceholderText('SKILL.md')
+        layout.addWidget(self.preview, 3)
+        self.actions = QWidget()
+        actions = QVBoxLayout(self.actions)
+        for specs in [
+            [(T('Обновить'), self.refresh), (T('Импорт папки'), lambda: self.start_import('folder')),
+             (T('Импорт ZIP'), lambda: self.start_import('zip')), (T('Импорт GitHub'), lambda: self.start_import('git'))],
+            [(T('Показать SKILL.md'), self.show_skill), (T('Проверить SkillSpector'), self.scan),
+             (T('Назначить ролям'), self.assign), (T('Удалить из библиотеки'), self.delete_skill)],
+            [(T('Экспорт в OpenCode'), lambda: self.export_client('opencode')),
+             (T('Экспорт в Pi'), lambda: self.export_client('pi')),
+             (T('Открыть DreamTeam'), lambda: parent.open_url(skill_manager.BASE)), (T('Закрыть'), self.reject)],
+        ]:
+            row = QHBoxLayout()
+            for title, action in specs:
+                row.addWidget(slim_btn(title, action))
+            actions.addLayout(row)
+        layout.addWidget(self.actions)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.search.textChanged.connect(self.render)
+        self.table.currentItemChanged.connect(lambda *_: self.preview.clear())
+        self.table.itemDoubleClicked.connect(lambda *_: self.show_skill())
+        QTimer.singleShot(0, self.refresh)
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+    def run_job(self, fn, after):
+        if self.job is not None:
+            return
+        self.actions.setEnabled(False)
+        self.table.setEnabled(False)
+        self.search.setEnabled(False)
+        self.status.setText(T('Выполняется операция…'))
+        self.result = None
+        self.error = None
+        self.after = after
+        self.job = Worker(lambda: json.dumps(fn(), ensure_ascii=False), self)
+        self.job.done.connect(self.capture_result)
+        self.job.failed.connect(self.capture_error)
+        self.job.finished.connect(self.finish_job)
+        self.job.start()
+
+    def capture_result(self, value):
+        self.result = json.loads(value)
+
+    def capture_error(self, value):
+        self.error = value
+
+    def finish_job(self):
+        job, self.job = self.job, None
+        job.deleteLater()
+        self.actions.setEnabled(True)
+        self.table.setEnabled(True)
+        self.search.setEnabled(True)
+        if self.error:
+            self.status.setText(self.error)
+            QMessageBox.warning(self, 'Skills', self.error)
+            return
+        self.status.setText(T('Готово'))
+        try:
+            self.after(self.result)
+        except Exception as exc:
+            self.status.setText(str(exc))
+            QMessageBox.warning(self, 'Skills', str(exc))
+
+    def refresh(self):
+        self.run_job(skill_manager.library, self.loaded)
+
+    def loaded(self, result):
+        self.entries = result['library']
+        self.root = result['library_dir']
+        self.local_library = not (result.get('container') or result.get('sandbox'))
+        install = result.get('install', {})
+        self.note.setText(f"{self.root} · {len(self.entries)} Skills · install={install.get('enabled', '?')}")
+        self.render()
+
+    def selected(self):
+        row = self.table.currentRow()
+        item = self.table.item(row, 0) if row >= 0 else None
+        return item.text() if item is not None else ''
+
+    def render(self, *_):
+        selected = self.selected()
+        query = self.search.text().casefold()
+        self.table.setRowCount(0)
+        for entry in self.entries:
+            values = [str(entry.get(k, '')) for k in ('name', 'description', 'origin', 'files')]
+            if entry.get('error'):
+                values[1] = str(entry['error'])
+            if query and query not in ' '.join(values).casefold():
+                continue
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.table.setItem(row, column, item)
+            if values[0] == selected:
+                self.table.selectRow(row)
+        if self.table.currentRow() < 0 and self.table.rowCount():
+            self.table.selectRow(0)
+
+    def show_skill(self):
+        name = self.selected()
+        if name:
+            self.run_job(lambda: skill_manager.show(name),
+                         lambda r: self.preview.setPlainText(r.get('skill_md') or str(r.get('error', ''))))
+
+    def confirmed(self, message):
+        return QMessageBox.question(self, 'Skills', message) == QMessageBox.StandardButton.Yes
+
+    def start_import(self, kind):
+        if kind == 'folder':
+            value = QFileDialog.getExistingDirectory(self, 'Skills', str(Path.home()))
+        elif kind == 'zip':
+            value, _ = QFileDialog.getOpenFileName(self, 'Skills', str(Path.home()), 'ZIP (*.zip)')
+        else:
+            value, ok = QInputDialog.getText(self, 'Skills', 'HTTPS GitHub URL')
+            if not ok:
+                return
+            if value and not self.confirmed(T('DreamTeam загрузит Git-репозиторий из интернета. Продолжить?')):
+                return
+        if not value:
+            return
+        self.run_job(lambda: skill_manager.import_body(kind, value),
+                     lambda body: self.import_round(body))
+
+    def import_round(self, body, pick=None, replace=False):
+        def done(result):
+            if result.get('need_pick'):
+                names = [r['name'] for r in result.get('candidates', []) if not r.get('error')]
+                chosen = self.choose(T('Выбери Skills для импорта'), [(n, n, True) for n in names])
+                if chosen:
+                    self.import_round(body, chosen, replace)
+            elif result.get('exists'):
+                if not replace and self.confirmed(T('Заменить существующие Skills?') + '\n' + ', '.join(result['exists'])):
+                    self.import_round(body, pick, True)
+            else:
+                self.preview.setPlainText(json.dumps(result.get('imported', []), ensure_ascii=False, indent=2))
+                self.refresh()
+        self.run_job(lambda: skill_manager.import_skill(body, pick=pick, replace=replace), done)
+
+    def choose(self, title, rows):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(620, 480)
+        layout = QVBoxLayout(dialog)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        panel = QWidget()
+        inner = QVBoxLayout(panel)
+        checks = {}
+        for key, label, checked in rows:
+            box = QCheckBox(label)
+            box.setChecked(checked)
+            checks[key] = box
+            inner.addWidget(box)
+        inner.addStretch()
+        scroll.setWidget(panel)
+        layout.addWidget(scroll)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return [key for key, box in checks.items() if box.isChecked()]
+
+    def assign(self):
+        name = self.selected()
+        if not name:
+            return
+        def loaded(snapshot):
+            rows = [(r['key'], r['name'].get(get_language(), r['key']), name in r.get('skills', []))
+                    for r in snapshot['catalog'] if not r.get('hidden')]
+            chosen = self.choose(T('Роли для Skill: ') + name, rows)
+            if chosen is not None:
+                self.run_job(lambda: skill_manager.assign_roles(snapshot, name, chosen),
+                             lambda msg: self.status.setText(msg))
+        self.run_job(skill_manager.roles, loaded)
+
+    def delete_skill(self):
+        name = self.selected()
+        if name and self.confirmed(T('Удалить Skill из библиотеки? Копии активных сессий и ссылки ролей не удаляются.') + '\n' + name):
+            self.run_job(lambda: skill_manager.remove(name), lambda _: self.refresh())
+
+    def scan(self):
+        if not self.local_library:
+            QMessageBox.warning(self, 'Skills', T('Локальная библиотека недоступна. Используй DreamTeam WebUI.'))
+            return
+        name = self.selected()
+        if name and self.confirmed(T('Статическая проверка без LLM. Возможны сетевые запросы к OSV.dev. Продолжить?')):
+            root = self.root
+            self.run_job(lambda: agent_tools.scan(str(skill_manager.source_dir(root, name))),
+                         lambda msg: self.preview.setPlainText(msg))
+
+    def export_client(self, client):
+        if not self.local_library:
+            QMessageBox.warning(self, 'Skills', T('Локальная библиотека недоступна. Используй DreamTeam WebUI.'))
+            return
+        name = self.selected()
+        if name and self.confirmed(T('Скопировать Markdown Skill в глобальный каталог клиента? Существующие файлы не заменяются.') + '\n' + client + ': ' + name):
+            root = self.root
+            self.run_job(lambda: skill_manager.export_markdown(root, name, client),
+                         lambda msg: self.preview.setPlainText(msg))
 
 
 class SettingsWheelGuard(QObject):
@@ -2056,8 +2302,12 @@ class Window(QMainWindow):
         row.addWidget(btn(T('OCR: проверить LLM'), lambda: self.run_ocr(False)))
         row.addWidget(btn(T('OCR: ревью Git diff'), lambda: self.run_ocr(True)))
         layout.addLayout(row)
+        layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         self.refresh_agent_tools()
         return group
+
+    def open_skill_manager(self):
+        SkillManagerDialog(self).exec()
 
     def refresh_agent_tools(self):
         for sid, label in getattr(self, 'agent_tool_status', {}).items():
