@@ -95,6 +95,8 @@ def owned(meta, status=None):
             stage = status.get("state")
             if stage not in ("ready", "starting", "failed"):
                 return False
+            if not re.fullmatch(r"[0-9a-f]{32}", expected_owner):
+                return False
             if status.get("owner_id") != expected_owner:
                 return False
             expected_instance = meta.get("instance_id")
@@ -325,6 +327,7 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
         if stage not in ("ready", "starting"):
             error = payload.get("error") or payload.get("message") or "неизвестное состояние"
             raise RuntimeError(f"STRATA не запустила модель: {error}")
+        backend_manager.strata_runtime_identity(payload, profile_id, require_instance=(stage == "ready"))
         meta.update({
             "owner_id": payload.get("owner_id"),
             "instance_id": payload.get("instance_id"),
@@ -407,7 +410,7 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
             raise RuntimeError(f"Порт {port} занят после preflight")
         with log.open("a", encoding="utf-8") as stream:
             stream.write("STRATA launch: " + json.dumps(args, ensure_ascii=False) + "\n")
-        payload, output, code = backend_manager.strata_cli_call(backend, args, timeout=1830)
+        payload, output, code = backend_manager.strata_cli_call(backend, args, timeout=1830, log_path=log)
         with log.open("a", encoding="utf-8") as stream:
             stream.write(output)
         if (code or not payload.get("ok") or payload.get("profile") != profile_id
@@ -620,7 +623,8 @@ def strata_telemetry(state):
     Missing/unsupported NVIDIA fields remain None instead of misleading zeroes.
     """
     result = {"ram_mib": None, "vram_mib": None, "gpu": ""}
-    if not state.get("managed") or not state.get("alive") or not owned(state):
+    # The caller passes the state returned by inspect(), which already checked the lease.
+    if not state.get("managed") or not state.get("alive"):
         return result
     try:
         root = int(state["pid"])

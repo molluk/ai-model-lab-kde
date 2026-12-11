@@ -182,6 +182,9 @@ def analyze_profiles(config: dict, inventory: dict) -> dict:
             "id_valid": bool(re.fullmatch(r"[a-zA-Z0-9._-]{1,80}", alias)),
         })
     orphan_files = sorted(physical_paths - set(referenced))
+    orphan_strata = sorted(path for path, info in inventory_files.items()
+                           if info["extension"] == ".strata" and info["kind"] == "model"
+                           and path not in referenced)
     duplicates = {path: ids for path, ids in referenced.items() if len(ids) > 1}
     invalid_gguf = sorted(x["path"] for x in inventory["weights"]
                           if x["extension"] == ".gguf" and not x["magic_ok"])
@@ -191,6 +194,7 @@ def analyze_profiles(config: dict, inventory: dict) -> dict:
             ports[str(row["port"])].append(row["id"])
     return {
         "profiles": profile_rows, "unassigned_gguf": orphan_files,
+        "unassigned_strata": orphan_strata,
         "shared_profile_files": duplicates,
         "shared_ports": {port: ids for port, ids in ports.items() if len(ids) > 1},
         "invalid_gguf_magic": invalid_gguf,
@@ -237,7 +241,9 @@ def render_report(report: dict) -> str:
         " · Uncensored: " + str(grouped["Uncensored"]),
         "safetensors-файлов: " + str(sum(
             row["extension"] == ".safetensors" for row in weights)),
-        "Проекторов/доп. GGUF: " + str(sum(
+        "Основных .strata-файлов: " + str(sum(
+            row["extension"] == ".strata" and row["kind"] == "model" for row in weights)),
+        "Проекторов/доп. весов: " + str(sum(
             row["kind"] == "projector" for row in weights)),
         "",
         "--- ФАЙЛЫ (размер и квантование — по имени и stat) ---",
@@ -271,6 +277,10 @@ def render_report(report: dict) -> str:
         lines.append("\n--- ФАЙЛЫ GGUF БЕЗ ПРОФИЛЯ ---")
         lines.extend(" + " + x for x in compared["unassigned_gguf"])
         if not compared["unassigned_gguf"]:
+            lines.append("(нет)")
+        lines.append("\n--- ФАЙЛЫ STRATA БЕЗ ПРОФИЛЯ ---")
+        lines.extend(" + " + x for x in compared.get("unassigned_strata", []))
+        if not compared.get("unassigned_strata"):
             lines.append("(нет)")
         lines.append("\n--- НЕОДНОЗНАЧНОСТИ / РИСКИ ---")
         if compared["shared_profile_files"]:

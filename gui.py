@@ -1859,11 +1859,16 @@ class Window(QMainWindow):
             text, style = T('⏳ Выполняется операция…'), 'background:#675225;border:1px solid #d0a13c;'
         elif status == 'running':
             text, style = T('🟢 Запущена — остановить эту модель'), 'background:#255b47;border:1px solid #56b790;'
+        elif status == 'starting' and state.get('launch_pending'):
+            text, style = T('🟡 STRATA загружается — ожидается подтверждение runtime'), 'background:#5a4a20;border:1px solid #d6b15b;'
+            self.model_action_btn.setEnabled(False)
         elif status == 'starting':
             text, style = T('🟡 Модель загружается — остановить'), 'background:#5a4a20;border:1px solid #d6b15b;'
         elif status in ('external','port_conflict'):
             owner = state.get('other_alias') or T('другим сервером')
             text, style = T(f'🟠 Порт занят ({owner}) — настроить'), 'background:#5a3f20;border:1px solid #d18d4b;'
+        elif status == 'error' and state.get('managed') and state.get('alive'):
+            text, style = T('🔴 Ошибка проверки — остановить свой runtime'), 'background:#63333b;border:1px solid #ae5364;'
         elif status == 'error':
             text, style = T('🔴 Ошибка — попробовать запустить снова'), 'background:#63333b;border:1px solid #ae5364;'
         else:
@@ -1876,7 +1881,7 @@ class Window(QMainWindow):
         selected = self.selected_alias()
         if not selected or self.model_action_busy: return
         state = multi.inspect(selected)
-        if state.get('state') in ('running', 'starting') and state.get('managed'):
+        if state.get('state') in ('running', 'starting', 'error') and state.get('managed') and state.get('alive'):
             self.confirm_action(T(f'Остановить только {selected}?'), lambda: multi.stop(selected), after=self.finish_model_action)
         elif state.get('state') in ('external','port_conflict'):
             QMessageBox.information(self, T('Порт занят'), T(f"На порту {state.get('port')} работает другая модель или сервер. Откроется редактор — укажи свободный порт."))

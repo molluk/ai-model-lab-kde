@@ -99,7 +99,7 @@ def _agent_tools_environment(info, workspace, network_mode='online'):
     return {
         'AI_MODEL_LAB_ROOT': str(core.ROOT.resolve()),
         'AI_MODEL_LAB_PYTHON': sys.executable,
-        'AI_MODEL_LAB_MODEL_ALIAS': str(info['alias']),
+        'AI_MODEL_LAB_MODEL_ALIAS': str(info.get('profile_alias', info['alias'])),
         'AI_MODEL_LAB_API_URL': str(info['url']),
         'AI_MODEL_LAB_WORKSPACE': str(workspace),
         'AI_MODEL_LAB_NETWORK_MODE': network_mode,

@@ -286,6 +286,9 @@ def probe(backend_id: str, *, timeout: float = 12.0) -> dict:
         launch_help = (launch_result.stdout or "") + (launch_result.stderr or "")
         runtime_help = (runtime_result.stdout or "") + (runtime_result.stderr or "")
         launch_flags = ("--model-path", "--context", "--kv", "--vision", "--mtp", "--port", "--no-tui", "--output")
+        native_flags = ("--family", "--model", "--parallel", "--effort", "--ple", "--loop",
+                        "--set", "--gpu", "--save-preset", "--plan", "--access", "--data-dir",
+                        "--deterministic", "--no-api-key")
         runtime_flags = ("--profile", "--die-with-pid", "--wait", "--output")
         if version_result.returncode or launch_result.returncode or runtime_result.returncode:
             raise RuntimeError("STRATA CLI: не удалось проверить launch/runtime. Обнови STRATA и повтори проверку.")
@@ -297,7 +300,7 @@ def probe(backend_id: str, *, timeout: float = 12.0) -> dict:
             "id": item["id"], "name": item["name"], "server_bin": item["server_bin"],
             "version": version_text.splitlines()[0] if version_text else "STRATA CLI",
             "version_output": version_text,
-            "capabilities": {flag: flag in launch_help for flag in launch_flags} |
+            "capabilities": {flag: flag in launch_help for flag in (*launch_flags, *native_flags)} |
                             {flag: flag in runtime_help for flag in runtime_flags},
             "devices": [], "cuda_detected": False,
             "version_exit_code": version_result.returncode,
@@ -370,18 +373,24 @@ def strata_model_path(profile: dict) -> Path:
         raise FileNotFoundError(f"STRATA model path недоступен: {path} ({exc})") from None
 
 
-def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0):
+def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0, log_path=None):
     """Run a STRATA CLI command and return (JSON payload, combined output, exit code)."""
     item = _normalise_backend(str(backend.get("id") or ""), backend)
     if item["kind"] != "strata-cli":
         raise ValueError("Выбран не STRATA CLI backend")
     executable = Path(item["server_bin"])
     env = build_environment(item)
-    result = subprocess.run(
-        [str(executable), *[str(arg) for arg in args]],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        errors="replace", timeout=timeout, check=False, env=env,
-    )
+    cmd = [str(executable), *[str(arg) for arg in args]]
+    if log_path is None:
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, errors="replace", timeout=timeout,
+                                check=False, env=env)
+    else:
+        # Keep stderr live during a long load, stdout machine-readable.
+        with Path(log_path).open("ab", buffering=0) as stream:
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=stream, text=True, errors="replace",
+                                    timeout=timeout, check=False, env=env)
     output = (result.stdout or "") + (result.stderr or "")
     payload = None
     for line in reversed((result.stdout or "").splitlines()):
@@ -665,7 +674,7 @@ def strata_launch_args(profile, preset):
     for key in ("vision", "mtp", "kv", "effort", "ple", "loop"):
         args += ["--" + key, value[key]]
     args += ["--set", f"vram-reserve={value['vram_reserve']}", "--tune", "skip",
-             "--access", "local", "--port", str(port), "--data-dir", str(data_dir),
+             "--access", "local", "--no-api-key", "--port", str(port), "--data-dir", str(data_dir),
              "--save-preset", preset, "--yes", "--no-tui", "--output", "json"]
     gpu = str(profile.get("gpu") or "")
     if gpu:
@@ -707,7 +716,7 @@ def strata_api_identity(profile, port):
     if health.get("status") != "ok" or health.get("loaded") is not True:
         raise RuntimeError("STRATA: /health не подтверждает загрузку модели")
     context = health.get("max_context")
-    if context is not None and context != int(profile["context"]):
+    if context != int(profile["context"]):
         raise RuntimeError(f"STRATA: API context {context} не соответствует профилю {profile['context']}")
     listing = core.json_api(f"http://127.0.0.1:{port}/v1/models", timeout=1.5) or {}
     ids = list(dict.fromkeys(x["id"] for x in listing.get("data", [])
@@ -746,7 +755,12 @@ def strata_verify_launch_config(profile, backend, profile_id):
     if overrides.get("host", "127.0.0.1") not in ("127.0.0.1", "localhost"):
         raise RuntimeError("STRATA: runtime не ограничен localhost")
     log = cfg.get("log")
-    return str(Path(log).expanduser().resolve()) if isinstance(log, str) and log else ""
+    if not isinstance(log, str) or not log:
+        return ""
+    target = Path(log).expanduser()
+    if not target.is_absolute():
+        target = Path(saved["source_config"]).expanduser().parent / target
+    return str(target.resolve())
 
 
 def ultra_profile(path=None):

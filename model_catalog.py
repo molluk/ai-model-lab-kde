@@ -53,7 +53,12 @@ def _is_projector(filename: str) -> bool:
 
 
 def _is_strata_sidecar(filename: str) -> bool:
-    return bool(re.search(r"(?:^|[-_. ])(?:ple|mtp|vision|mmproj|draft|drafter|dflash2|loop|adapter|projector)(?:[-_. ]|$)", filename.lower()))
+    name = filename.lower()
+    # MTP in a llama.cpp GGUF model name can describe its main architecture;
+    # don't accidentally exclude Bonsai/other existing GGUF profiles.
+    if not (name.endswith(".strata") or name.startswith("qwen4-35b-a3b-")):
+        return False
+    return bool(re.search(r"(?:^|[-_. ])(?:ple|mtp|vision|mmproj|draft|drafter|dflash2|loop|adapter|projector)(?:[-_. ]|$)", name))
 
 
 def _native_qwen_variant(filename):
@@ -69,7 +74,7 @@ def _model_files(root: Path):
                             if f not in IGNORED_DIRS
                             and not (Path(current) / f).is_symlink())
         for filename in sorted(files):
-            native = _native_qwen_variant(filename)
+            native = filename.lower().endswith(".strata")
             if not native and (not filename.lower().endswith(".gguf") or _is_projector(filename)):
                 continue
             if _is_strata_sidecar(filename):
@@ -194,20 +199,17 @@ def plan_import(config: dict, roots=None) -> dict:
             continue
         rel = model.relative_to(root)
         variant = _native_qwen_variant(model.name)
-        if variant:
+        if model.suffix.lower() == ".strata":
             # Only the validated Qwen4 official layout can be launched directly.
             import backend_manager
             data_dir = model.parent.parent.parent if model.parent.name.lower() == "qwen4-35b-a3b" and model.parent.parent.name == "models" else None
-            if data_dir is None:
-                warnings.append(f"{model}: неизвестная структура data-dir STRATA; добавь вручную")
-                continue
-            if variant == "ultra":
+            if variant == "ultra" and data_dir is not None:
                 profile = backend_manager.ultra_profile(model)
             else:
                 # No unverified tuning values for Balanced/Compact. Import an
                 # existing runtime profile; let the user opt into native mode.
-                profile = {"id": f"qwen4-35b-a3b-{variant}",
-                           "name": f"Qwen4-35B-A3B {variant.title()}", "path": str(model),
+                profile = {"id": f"qwen4-35b-a3b-{variant}" if variant else model.stem,
+                           "name": model.stem, "path": str(model),
                            "match": "", "context": 32768, "backend": "strata-cli",
                            "strata_profile": "", "gpu": "", "parallel": 1,
                            "preferred_client": "opencode",
@@ -220,7 +222,7 @@ def plan_import(config: dict, roots=None) -> dict:
             if port is None:
                 raise RuntimeError("Нет доступных портов 8081–8999")
             profile["port"] = port
-            if variant == "ultra":
+            if profile.get("strata_launch"):
                 profile["strata_launch"]["data_dir"] = str(data_dir)
             used_ports.add(port)
             profiles.append(profile)
