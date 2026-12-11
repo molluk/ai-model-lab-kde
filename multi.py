@@ -15,6 +15,7 @@ import signal
 import socket
 import subprocess
 import time
+import uuid
 
 import core
 import backend_manager
@@ -89,16 +90,18 @@ def owned(meta, status=None):
             if status is None:
                 backend = backend_manager.resolve(backend_id=meta["backend_id"])
                 status = backend_manager.strata_cli_runtime_status(backend, profile_id)
-            if status.get("profile") not in (None, profile_id):
+            if status.get("profile") != profile_id:
                 return False
             stage = status.get("state")
-            if stage not in ("ready", "starting", "failed", "stale"):
+            if stage not in ("ready", "starting", "failed"):
                 return False
-            if stage != "stale" and status.get("owner_id") != expected_owner:
+            if status.get("owner_id") != expected_owner:
                 return False
             expected_instance = meta.get("instance_id")
             actual_instance = status.get("instance_id")
-            if expected_instance and actual_instance and actual_instance != expected_instance:
+            if expected_instance and actual_instance != expected_instance:
+                return False
+            if meta.get("strata_preset") and not expected_instance:
                 return False
             return True
         except (KeyError, TypeError, ValueError, RuntimeError, OSError):
@@ -152,8 +155,13 @@ def inspect(alias):
         selected_backend or {}
     ).get("kind", m.get("backend_kind", "llama"))
     if backend_kind == "strata-cli" and m.get("launch_pending"):
-        return {**backend_info, **m, 'state': 'starting', 'managed': True,
-                'port': port_of(p), 'alive': False}
+        launcher_owner = m.get("launch_owner_pid")
+        if launcher_owner and core.start_ticks(launcher_owner) != m.get("launch_owner_ticks"):
+            m = record(alias, state="error", launch_pending=False,
+                       error="Запуск прерван; runtime не принят без подтверждения владельца")
+        else:
+            return {**backend_info, **m, 'state': 'starting', 'managed': True,
+                    'port': int(m.get('port', port_of(p))), 'alive': False}
 
     runtime_status = None
     if backend_kind == "strata-cli" and m.get("strata_profile") and metadata_active:
@@ -184,8 +192,12 @@ def inspect(alias):
             stage = "running" if runtime_state == "ready" else (
                 "starting" if runtime_state == "starting" else "error"
             )
+            if m.get("validation_pending"):
+                stage = "error" if m.get("state") == "error" else "starting"
             return {
                 **backend_info, **m, 'state': stage, 'runtime_state': runtime_state,
+                'pid': (runtime_status or {}).get("child_pid"),
+                'host_pid': (runtime_status or {}).get("host_pid"),
                 'runtime_error': (runtime_status or {}).get("error", ""),
                 'managed': True, 'port': port, 'alive': True,
             }
@@ -250,6 +262,8 @@ def active_instances():
 
 def _launch_strata_cli(alias, profile, backend, port, gpu):
     """Start an existing STRATA profile under an owner tied to this AI Model Lab process."""
+    if profile.get("strata_launch") is not None:
+        return _launch_strata_native(alias, profile, backend, port, gpu)
     if gpu:
         raise ValueError(
             "STRATA CLI использует GPU из сохранённого STRATA runtime-профиля. "
@@ -292,7 +306,9 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
             "gpu": "", "backend_id": backend["id"], "backend_name": backend["name"],
             "backend_bin": backend["server_bin"], "backend_kind": "strata-cli",
             "strata_profile": profile_id, "log": str(log), "state": "starting",
-            "launch_pending": True, "started_at": dt.datetime.now().isoformat(),
+            "launch_pending": True, "launch_owner_pid": os.getpid(),
+            "launch_owner_ticks": core.start_ticks(os.getpid()),
+            "started_at": dt.datetime.now().isoformat(),
         }
         core.atomic_json(meta_path(alias), meta)
 
@@ -334,7 +350,10 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
         except Exception:
             status = {}
         stage = status.get("state")
-        if stage in ("ready", "starting") and status.get("owner_id"):
+        # A timeout is not evidence that this invocation created the lease.
+        # Never adopt a runtime that might have been started by somebody else.
+        if (stage in ("ready", "starting") and meta.get("owner_id")
+                and status.get("owner_id") == meta["owner_id"]):
             meta.update({
                 "owner_id": status.get("owner_id"), "instance_id": status.get("instance_id"),
                 "host_pid": status.get("host_pid"), "launch_pending": False,
@@ -349,6 +368,69 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
         record(alias, state="error", launch_pending=False, error=str(exc))
         raise
 
+
+
+def _launch_strata_native(alias, profile, backend, port, gpu):
+    """Create a unique launch preset; only adopt a newly created Control lease."""
+    preset = "lab-" + uuid.uuid4().hex
+    profile_id = "launch-" + preset
+    args = backend_manager.strata_launch_args(profile, preset)
+    if gpu:
+        verify_gpu_selection(gpu)
+    core.prepare()
+    with locked():
+        prior = metadata(alias)
+        if owned(prior) or prior.get("launch_pending"):
+            raise RuntimeError("Экземпляр уже запущен или загружается")
+        if core.port_open(port):
+            raise RuntimeError(f"Порт {port} занят; чужой процесс не останавливаю")
+        for rec in INSTANCES.glob("*.json"):
+            other = core.load_json(rec, {}) or {}
+            if rec.stem != alias and int(other.get("port", 0)) == port and (
+                    other.get("launch_pending") or owned(other)):
+                raise RuntimeError(f"Порт {port} занят профилем {rec.stem}")
+        log = core.LOGS / f"strata_{alias}_{preset}.log"
+        meta = {"alias": alias, "port": port, "context": int(profile["context"]),
+                "gpu": gpu, "backend_id": backend["id"], "backend_name": backend["name"],
+                "backend_bin": backend["server_bin"], "backend_kind": "strata-cli",
+                "strata_profile": profile_id, "strata_preset": preset,
+                "log": str(log), "state": "starting", "launch_pending": True,
+                "launch_owner_pid": os.getpid(), "launch_owner_ticks": core.start_ticks(os.getpid()),
+                "started_at": dt.datetime.now().isoformat()}
+        core.atomic_json(meta_path(alias), meta)
+    try:
+        backend_manager.strata_launch_preflight(backend, args, profile_id)
+        current = backend_manager.strata_cli_runtime_status(backend, profile_id)
+        if current.get("profile") != profile_id or current.get("state") != "stopped":
+            raise RuntimeError("STRATA: выбранный runtime уже существует")
+        if core.port_open(port):
+            raise RuntimeError(f"Порт {port} занят после preflight")
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write("STRATA launch: " + json.dumps(args, ensure_ascii=False) + "\n")
+        payload, output, code = backend_manager.strata_cli_call(backend, args, timeout=1830)
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(output)
+        if (code or not payload.get("ok") or payload.get("profile") != profile_id
+                or payload.get("name") != preset or payload.get("reused") is not False
+                or payload.get("serving") is False):
+            raise RuntimeError("STRATA: новый runtime не подтверждён: " + output[-1200:])
+        status = backend_manager.strata_cli_runtime_status(backend, profile_id)
+        owner, instance = backend_manager.strata_runtime_identity(status, profile_id)
+        if status.get("state") != "ready":
+            raise RuntimeError("STRATA: runtime не готов")
+        # Persist identity before HTTP/config validation: even if validation fails,
+        # the operator can stop only this exact instance using the Control lease.
+        record(alias, owner_id=owner, instance_id=instance,
+               pid=status.get("child_pid"), host_pid=status.get("host_pid"),
+               state="starting", launch_pending=False, validation_pending=True)
+        engine_log = backend_manager.strata_verify_launch_config(profile, backend, profile_id)
+        model_id, _ = backend_manager.strata_api_identity(profile, port)
+        record(alias, state="running", validation_pending=False, api_model=model_id,
+               engine_log=engine_log, error="")
+        return f"✅ {alias}: STRATA runtime={profile_id}, порт={port}, лог={engine_log or log}"
+    except Exception as exc:
+        record(alias, state="error", launch_pending=False, error=str(exc))
+        raise RuntimeError(f"{exc}; лог={log}; пресет={preset}") from exc
 
 
 def launch(alias):
@@ -373,7 +455,7 @@ def launch(alias):
         # Check every instance record to avoid starting a second owner for the same port.
         for rec in INSTANCES.glob('*.json'):
             other = core.load_json(rec, {}) or {}
-            if rec.stem != alias and owned(other) and int(other.get('port', 0)) == port:
+            if rec.stem != alias and (owned(other) or other.get("launch_pending")) and int(other.get('port', 0)) == port:
                 raise RuntimeError(f'Порт {port} назначен работающему экземпляру {rec.stem}')
         log = core.LOGS / f'llama_{alias}_{dt.datetime.now():%Y%m%d_%H%M%S}.log'
         env = backend_manager.build_environment(backend, gpu=gpu)
@@ -479,7 +561,8 @@ def log_path(alias):
     if inspect(alias).get("state") == "invalid_profile":
         return None
     m = inspect(alias)
-    path = m.get('log')
+    engine_log = m.get('engine_log')
+    path = engine_log if engine_log and Path(engine_log).is_file() else m.get('log')
     if not path:
         matches = sorted(core.LOGS.glob(f'llama_{alias}_*.log'), key=lambda x: x.stat().st_mtime)
         return matches[-1] if matches else None

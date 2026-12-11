@@ -55,9 +55,16 @@ def effective_instance(alias):
         raise RuntimeError(f'{alias}: профиль отсутствует в models.json')
     port = int(state.get('port', profile.get('port', 8080)))
     props = core.json_api(f'http://127.0.0.1:{port}/props', timeout=1.5) or {}
-    is_strata = state.get('backend_kind') == 'strata'
+    is_strata = state.get('backend_kind') in ('strata', 'strata-cli')
+    native_strata = state.get('backend_kind') == 'strata-cli'
     health = {}
-    if is_strata:
+    api_model = alias
+    if native_strata:
+        api_model, health = backend_manager.strata_api_identity(
+            {**profile, 'context': state.get('context') or profile['context']}, port)
+        if state.get('api_model') and state['api_model'] != api_model:
+            raise RuntimeError('STRATA: ID API модели изменился')
+    elif is_strata:
         health = core.json_api(f'http://127.0.0.1:{port}/health', timeout=1.5) or {}
         if not backend_manager.ready_for_profile({**profile, 'port': port, 'context': state.get('context') or profile['context']},
                                                 {'kind': 'strata'}, health):
@@ -69,7 +76,7 @@ def effective_instance(alias):
     ctx = int(ctx)
     if ctx < 4096:
         raise RuntimeError('Сервер сообщил слишком маленький контекст')
-    return {'alias': alias, 'name': profile.get('name', alias), 'port': port,
+    return {'alias': api_model, 'profile_alias': alias, 'name': profile.get('name', alias), 'port': port,
             'context': ctx, 'mmproj': bool(health.get('images')) if is_strata else bool(profile.get('mmproj')),
             'url': f'http://127.0.0.1:{port}/v1'}
 
@@ -220,7 +227,7 @@ def build_command(info, client, executable, version=None, workspace=None, networ
             name = 'Pi — существующий local-lab'
         else:
             provider = 'ai-model-lab'
-            agent_dir = core.DATA / 'clients' / 'pi' / info['alias'] / str(info['port'])
+            agent_dir = core.DATA / 'clients' / 'pi' / multi.validate_alias(info.get('profile_alias', info['alias'])) / str(info['port'])
             safe_write_json(agent_dir / 'models.json', isolated_pi_config(info))
             env['PI_CODING_AGENT_DIR'] = str(agent_dir.resolve())
             name = 'Pi — отдельная локальная конфигурация (без глобальных расширений)'

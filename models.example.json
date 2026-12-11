@@ -90,8 +90,8 @@
     },
     {
       "id": "qwen4-35b-a3b-ultra",
-      "name": "Qwen4-35B-A3B Ultra",
-      "purpose": "STRATA CLI runtime profile; 32K context. Reuses the existing saved STRATA run config; KV, MTP, Vision, PLE and VRAM settings remain managed by STRATA.",
+      "name": "Qwen4-35B-A3B Ultra Quality",
+      "purpose": "STRATA: High / FP16 / PLE Q8 / MTP OFF / Vision OFF; 32K, 2048 MiB reserve.",
       "path": "/mnt/Games/AI/Censored/Qwen4-35B-A3B/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ultra.strata",
       "match": "",
       "context": 32768,
@@ -100,7 +100,20 @@
       "parallel": 1,
       "backend": "strata-cli",
       "strata_profile": "",
-      "preferred_client": "opencode"
+      "preferred_client": "opencode",
+      "strata_launch": {
+        "family": "qwen4-35b-a3b",
+        "model": "ultra",
+        "effort": "high",
+        "kv": "fp16",
+        "ple": "q8",
+        "mtp": "off",
+        "vision": "off",
+        "loop": "off",
+        "vram_reserve": 2048,
+        "deterministic": false,
+        "data_dir": "/mnt/Games/AI/Censored/Qwen4-35B-A3B"
+      }
     }
   ]
 }

@@ -518,9 +518,12 @@ def strata_cli_runtime_start(backend: dict, profile_id: str, *, owner_pid: int,
 def strata_cli_runtime_stop(backend: dict, profile_id: str, *, owner_id: str | None,
                             instance_id: str | None, wait: int = 330):
     args = ["runtime", "stop", "--profile", profile_id, "--wait", str(int(wait))]
-    if owner_id:
-        args += ["--if-owner-id", owner_id]
+    if not isinstance(owner_id, str) or not re.fullmatch(r"[0-9a-f]{32}", owner_id):
+        raise ValueError("STRATA stop: отсутствует проверенный owner_id")
+    args += ["--if-owner-id", owner_id]
     if instance_id:
+        if not isinstance(instance_id, str) or not re.fullmatch(r"[0-9a-f]{32}", instance_id):
+            raise ValueError("STRATA stop: недопустимый instance_id")
         args += ["--if-instance-id", instance_id]
     args += ["--output", "json"]
     return strata_cli_call(backend, args, timeout=float(wait) + 15.0)
@@ -591,3 +594,156 @@ def ready_for_profile(profile, backend, health, props=None):
         if props.get("model_alias") != profile["id"]:
             raise RuntimeError("Несовпадение alias загруженной модели")
     return True
+
+
+# Managed native launch (STRATA v0.2.29). The legacy saved-runtime mode remains
+# available for existing profiles without a strata_launch object.
+STRATA_LAUNCH_CHOICES = {
+    "model": ("ultra", "balanced", "compact"),
+    "effort": ("off", "low", "high", "xhigh"),
+    "kv": ("int8", "q4_0", "k8v4", "fp16"),
+    "ple": ("q4", "q8"),
+    "mtp": ("off", "on", "auto"),
+    "vision": ("off", "on", "gpu", "cpu"),
+    "loop": ("off", "on"),
+}
+STRATA_ULTRA = {
+    "family": "qwen4-35b-a3b", "model": "ultra", "effort": "high",
+    "kv": "fp16", "ple": "q8", "mtp": "off", "vision": "off",
+    "loop": "off", "vram_reserve": 2048, "deterministic": False,
+    "data_dir": "/mnt/Games/AI/Censored/Qwen4-35B-A3B",
+}
+
+
+def strata_native_file(path):
+    """Exclude companion weights regardless of their extension/case."""
+    name = Path(path).name.lower()
+    return name.endswith(".strata") and not re.search(
+        r"(?:^|[-_. ])(?:ple|mtp|vision|mmproj|draft|drafter|dflash2|loop|adapter|projector)(?:[-_. ]|$)", name
+    )
+
+
+def strata_launch_settings(profile):
+    raw = profile.get("strata_launch")
+    if not isinstance(raw, dict):
+        raise ValueError("STRATA: настройки launch должны быть объектом")
+    value = {**STRATA_ULTRA, **raw}
+    if value["family"] != "qwen4-35b-a3b":
+        raise ValueError("Управляемый launch пока поддерживает Qwen4-35B-A3B")
+    for key, choices in STRATA_LAUNCH_CHOICES.items():
+        if value[key] not in choices:
+            raise ValueError(f"STRATA: недопустимый {key}: {value[key]}")
+    reserve = value["vram_reserve"]
+    if type(reserve) is not int or not 0 <= reserve <= 65536:
+        raise ValueError("STRATA: VRAM reserve должен быть 0–65536 MiB")
+    if type(value["deterministic"]) is not bool:
+        raise ValueError("STRATA: deterministic должен быть boolean")
+    if not isinstance(value["data_dir"], str) or not value["data_dir"].strip():
+        raise ValueError("STRATA: укажи каталог данных")
+    return value
+
+
+def strata_launch_args(profile, preset):
+    """Build argv for the official installed family, never shell or llama flags."""
+    value = strata_launch_settings(profile)
+    if not re.fullmatch(r"lab-[a-f0-9]{32}", preset):
+        raise ValueError("STRATA: недопустимое имя управляемого пресета")
+    model_path = strata_model_path(profile)
+    data_dir = Path(value["data_dir"]).expanduser().resolve(strict=True)
+    if not data_dir.is_dir() or not model_path.is_file() or not strata_native_file(model_path):
+        raise ValueError("STRATA: нужен локальный основной .strata и каталог данных")
+    if not model_path.is_relative_to(data_dir):
+        raise ValueError("STRATA: модель должна находиться внутри data-dir")
+    if model_path.name.lower() != f"qwen4-35b-a3b-{value['model']}.strata":
+        raise ValueError("STRATA: имя файла не соответствует выбранной квантизации")
+    context, parallel, port = (int(profile.get(k, d)) for k, d in
+                               (("context", 32768), ("parallel", 1), ("port", 8098)))
+    if not 4096 <= context <= 524288 or not 1 <= parallel <= 64 or not 1024 <= port <= 65535:
+        raise ValueError("STRATA: недопустимый context, parallel или порт")
+    args = ["launch", "--family", value["family"], "--model", value["model"],
+            "--context", str(context), "--parallel", str(parallel)]
+    for key in ("vision", "mtp", "kv", "effort", "ple", "loop"):
+        args += ["--" + key, value[key]]
+    args += ["--set", f"vram-reserve={value['vram_reserve']}", "--tune", "skip",
+             "--access", "local", "--port", str(port), "--data-dir", str(data_dir),
+             "--save-preset", preset, "--yes", "--no-tui", "--output", "json"]
+    gpu = str(profile.get("gpu") or "")
+    if gpu:
+        if not re.fullmatch(r"\d{1,3}", gpu):
+            raise ValueError("STRATA: укажи числовой индекс GPU, не UUID")
+        args += ["--gpu", gpu]
+    if value["deterministic"]:
+        args += ["--deterministic"]
+    return args
+
+
+def strata_launch_preflight(backend, args, profile_id):
+    """The published launch plan is read-only. Refuse any missing downloads."""
+    payload, output, code = strata_cli_call(backend, [*args, "--plan"], timeout=120)
+    plan = payload.get("plan") or {}
+    download = plan.get("download") or {}
+    if code or not payload.get("ok") or plan.get("profile") != profile_id:
+        raise RuntimeError("STRATA: план запуска не подтверждён: " + output[-1200:])
+    if download.get("gb") != 0 or download.get("engine_usable") is not True or download.get("parts") != []:
+        raise RuntimeError("STRATA: запуск отменён, план требует загрузки или не подтверждает локальные веса/движок: " +
+                           str(download.get("text") or download))
+    return plan
+
+
+def strata_runtime_identity(status, profile_id, *, require_instance=True):
+    """Return the exact Control lease, not the short-lived launcher PID."""
+    if status.get("profile") != profile_id:
+        raise RuntimeError("STRATA: несовпадение ID runtime")
+    owner, instance = status.get("owner_id"), status.get("instance_id")
+    if not isinstance(owner, str) or not re.fullmatch(r"[0-9a-f]{32}", owner):
+        raise RuntimeError("STRATA: отсутствует подтверждённый owner_id")
+    if require_instance and (not isinstance(instance, str) or not re.fullmatch(r"[0-9a-f]{32}", instance)):
+        raise RuntimeError("STRATA: отсутствует подтверждённый instance_id")
+    return owner, instance
+
+
+def strata_api_identity(profile, port):
+    health = core.json_api(f"http://127.0.0.1:{port}/health", timeout=1.5) or {}
+    if health.get("status") != "ok" or health.get("loaded") is not True:
+        raise RuntimeError("STRATA: /health не подтверждает загрузку модели")
+    context = health.get("max_context")
+    if context is not None and context != int(profile["context"]):
+        raise RuntimeError(f"STRATA: API context {context} не соответствует профилю {profile['context']}")
+    listing = core.json_api(f"http://127.0.0.1:{port}/v1/models", timeout=1.5) or {}
+    ids = list(dict.fromkeys(x["id"] for x in listing.get("data", [])
+                             if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"]))
+    requested = profile.get("strata_api_model") or profile["id"]
+    if requested in ids:
+        model_id = requested
+    elif not profile.get("strata_api_model") and len(ids) == 1:
+        model_id = ids[0]
+    else:
+        raise RuntimeError("STRATA: неоднозначный ID /v1/models; укажи strata_api_model")
+    return model_id, health
+
+
+def strata_runtime_config(backend, profile_id):
+    payload, _, code = strata_cli_call(backend, ["profile", "show", profile_id, "--output", "json"])
+    if code or not payload.get("ok"):
+        raise RuntimeError("STRATA: не удалось прочитать runtime profile")
+    saved = payload.get("profile") or {}
+    if saved.get("id") != profile_id:
+        raise RuntimeError("STRATA: неверный runtime profile")
+    path = Path(saved["source_config"]).expanduser().resolve(strict=True)
+    cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+    return saved, cfg
+
+
+def strata_verify_launch_config(profile, backend, profile_id):
+    saved, cfg = strata_runtime_config(backend, profile_id)
+    if not _strata_config_model_matches(cfg, strata_model_path(profile)):
+        raise RuntimeError("STRATA: runtime использует другой файл модели")
+    if _strata_config_context(cfg) != int(profile["context"]):
+        raise RuntimeError("STRATA: runtime использует другой context")
+    overrides = saved.get("overrides") or {}
+    if int(overrides.get("port", 8080)) != int(profile["port"]):
+        raise RuntimeError("STRATA: runtime использует другой порт")
+    if overrides.get("host", "127.0.0.1") not in ("127.0.0.1", "localhost"):
+        raise RuntimeError("STRATA: runtime не ограничен localhost")
+    log = cfg.get("log")
+    return str(Path(log).expanduser().resolve()) if isinstance(log, str) and log else ""
