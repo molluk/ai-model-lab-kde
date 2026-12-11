@@ -96,5 +96,101 @@ class QtStartupSmokeTest(unittest.TestCase):
             app.processEvents()
 
 
+    def test_editor_scroll_and_backend_specific_fields(self):
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QApplication, QScrollArea
+        import core
+        import custom_services
+        import gui
+        import multi
+        import backend_manager
+
+        app = QApplication.instance() or QApplication(["ai-model-lab-test"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            ultra = backend_manager.ultra_profile(root / "Qwen4-35B-A3B-Ultra.strata")
+            ultra["sampling"] = {"temp": 0.42, "custom": 99}
+            llama = {"id": "llama", "name": "llama", "path": "/missing.gguf",
+                     "context": 32768, "port": 8081, "gpu": "GPU-12345678-abcd"}
+            config = root / "models.json"
+            config.write_text(json.dumps({"models": [ultra, llama]}))
+            settings = root / "settings.json"
+            settings.write_text(json.dumps({"language": "ru", "logs_retention_days": 0,
+                                           "reports_retention_days": 0}))
+            inventory = [{"index": 0, "name": "RTX test", "uuid": llama["gpu"], "memory": "22 GiB"}]
+            with mock.patch.object(core, "MODELS", config), \
+                 mock.patch.object(core, "SETTINGS", settings), \
+                 mock.patch.object(core, "DATA", data), \
+                 mock.patch.object(core, "LOGS", data / "logs"), \
+                 mock.patch.object(core, "REPORTS", data / "reports"), \
+                 mock.patch.object(core, "port_open", return_value=False), \
+                 mock.patch.object(multi, "INSTANCES", data / "instances"), \
+                 mock.patch.object(multi, "gpu_inventory", return_value=inventory), \
+                 mock.patch.object(custom_services, "STATE_DIR", data / "custom_services"):
+                window = gui.Window()
+                try:
+                    window.show()
+                    window.tabs.setCurrentWidget(window.tab_settings)
+                    window.select_tree_alias(window.settings_tree, ultra["id"])
+                    app.processEvents()
+                    ef = window.edit_fields
+                    tabs = window.editor_tabs
+                    self.assertEqual([tabs.isTabVisible(i) for i in range(5)],
+                                     [True, True, False, False, False])
+                    self.assertFalse(tabs.findChildren(QScrollArea))
+                    form = window.editor_basic_form
+                    self.assertTrue(form.isRowVisible(ef["parallel"]))
+                    self.assertFalse(form.isRowVisible(ef["match"]))
+                    self.assertFalse(form.isRowVisible(ef["strata_profile"]))
+                    self.assertEqual(ef["gpu"].itemData(1), "0")
+                    self.assertEqual(window.collect_editor_model()["sampling"], ultra["sampling"])
+                    self.assertNotIn("ngl", window.collect_editor_model())
+                    self.assertFalse(window.editor_dirty)
+                    bar = window.settings_scroll.verticalScrollBar()
+                    bar.setValue(0)
+                    self.assertGreater(bar.maximum(), 0)
+                    for field in (ef["context"], ef["backend"], ef["gpu"].lineEdit()):
+                        before = (ef["context"].value(), ef["backend"].currentData(),
+                                  window.editor_gpu_value())
+                        event = QWheelEvent(QPointF(3, 3), QPointF(3, 3), QPoint(),
+                                            QPoint(0, -120), Qt.MouseButton.NoButton,
+                                            Qt.KeyboardModifier.NoModifier,
+                                            Qt.ScrollPhase.NoScrollPhase, False)
+                        field.setFocus()
+                        app.processEvents()
+                        bar.setValue(0)
+                        QApplication.sendEvent(field, event)
+                        self.assertGreater(bar.value(), 0)
+                        self.assertEqual(before, (ef["context"].value(), ef["backend"].currentData(),
+                                                  window.editor_gpu_value()))
+                    self.assertGreater(bar.value(), 0)
+                    self.assertFalse(window.editor_dirty)
+
+                    window.select_tree_alias(window.settings_tree, llama["id"])
+                    app.processEvents()
+                    self.assertEqual([tabs.isTabVisible(i) for i in range(5)],
+                                     [True, False, True, True, True])
+                    self.assertTrue(form.isRowVisible(ef["match"]))
+                    self.assertEqual(window.editor_gpu_value(), llama["gpu"])
+                    self.assertFalse(window.editor_dirty)
+
+                    # Switching the runtime mode must not reveal llama.cpp knobs.
+                    window.select_tree_alias(window.settings_tree, ultra["id"])
+                    ef["strata_mode"].setCurrentIndex(ef["strata_mode"].findData("saved"))
+                    self.assertTrue(form.isRowVisible(ef["strata_profile"]))
+                    self.assertFalse(form.isRowVisible(ef["gpu"]))
+                    self.assertFalse(form.isRowVisible(ef["parallel"]))
+                    self.assertFalse(window.editor_strata_form.isRowVisible(ef["strata_kv"]))
+                    window.editor_dirty = False
+                finally:
+                    window.exit_requested = True
+                    window.close()
+                    window.deleteLater()
+            app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()

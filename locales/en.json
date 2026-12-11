@@ -571,6 +571,16 @@
     "Сначала запусти локальную модель.": "Start a local model first.",
     "Скачать и установить инструмент в домашний каталог? Требуется интернет.": "Download and install the tool in your home directory? Internet required.",
     "Статическая проверка без LLM. Возможны сетевые запросы к OSV.dev. Продолжить?": "Static scan without LLM. OSV.dev network requests are possible. Continue?",
-    "Передать Git diff выбранной локальной модели? CLI не является песочницей ОС.": "Send Git diff to the selected local model? CLI is not an OS sandbox."
+    "Передать Git diff выбранной локальной модели? CLI не является песочницей ОС.": "Send Git diff to the selected local model? CLI is not an OS sandbox.",
+    "Параллельные слоты": "Parallel slots",
+    "GPU (индекс)": "GPU (index)",
+    "Авто (STRATA выберет GPU)": "Auto (STRATA selects GPU)",
+    "STRATA использует числовой индекс GPU (0, 1…) или автоматический выбор.": "STRATA uses a numeric GPU index (0, 1…) or automatic selection.",
+    "Выбор движка для этого профиля. Показываются только применимые настройки.": "Select the engine for this profile. Only applicable settings are shown.",
+    "Context, Parallel, порт и индекс GPU задаются в общих полях. MEMLOCK: штатное поведение STRATA.": "Context, parallel, port and GPU index are set in the general fields. MEMLOCK: STRATA defaults.",
+    "Параметры готового runtime задаются в STRATA; здесь укажи файл модели, context, порт и при необходимости ID runtime.": "Saved runtime parameters are configured in STRATA; specify the model file, context, port and runtime ID if needed.",
+    "Из конфигурации STRATA": "From STRATA configuration",
+    "Нативный launch": "Native launch",
+    "профиль": "profile"
   }
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 from collections import deque
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QPoint
+    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QPoint, QObject, QEvent
     from PySide6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
@@ -22,7 +22,7 @@ try:
     from PySide6.QtCore import QUrl
 except ImportError:
     try:
-        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QUrl, QPoint
+        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QUrl, QPoint, QObject, QEvent
         from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
         from PyQt6.QtWidgets import (
             QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
@@ -321,6 +321,32 @@ class ModelFolderTree(QTreeWidget):
             self.favoriteDropped.emit(alias)
         else:
             self.modelDropped.emit(alias, folder)
+
+
+class SettingsWheelGuard(QObject):
+    """Wheel events over value editors scroll the settings page, never change values."""
+    def __init__(self, scroll):
+        super().__init__(scroll)
+        self.scroll = scroll
+
+    def watch(self, widget):
+        widget.installEventFilter(self)
+        if isinstance(widget, QComboBox) and widget.lineEdit() is not None:
+            widget.lineEdit().installEventFilter(self)
+        elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            for child in widget.findChildren(QLineEdit):
+                child.installEventFilter(self)
+        elif isinstance(widget, QPlainTextEdit):
+            widget.viewport().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Wheel:
+            # The popup's list is not watched: scrolling an explicitly opened
+            # menu still works, as do typing, arrow keys and spinbox buttons.
+            QApplication.sendEvent(self.scroll.viewport(), event)
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
 
 
 class ColumnFilterPopup(QDialog):
@@ -1733,6 +1759,7 @@ class Window(QMainWindow):
         except Exception as exc: path = str(exc); presence = T('⚠ Проверить GGUF')
         state = multi.inspect(p['id'])
         selected_backend = None
+        kv_display = str(p.get('cache_type_k','q8_0')) + ' / ' + str(p.get('cache_type_v','q8_0'))
         try:
             selected_backend = backend_manager.resolve(profile=p)
             if selected_backend.get('kind') == 'strata':
@@ -1752,10 +1779,15 @@ class Window(QMainWindow):
             backend_id = state.get('backend_id') or selected_backend['id']
             backend_line = f"Backend: {backend_label} ({backend_id})\n"
             backend_line += f"Server: {state.get('backend_bin') or selected_backend['server_bin']}\n"
+            if selected_backend.get('kind') in ('strata', 'strata-cli'):
+                kv_display = T('Из конфигурации STRATA')
             if selected_backend.get('kind') == 'strata-cli':
-                backend_line += f"STRATA runtime profile: {state.get('strata_profile') or p.get('strata_profile') or 'auto-discovery'}\n"
+                runtime_label = state.get('strata_profile') or p.get('strata_profile') or (
+                    T('Нативный launch') if p.get('strata_launch') else 'auto-discovery')
+                backend_line += f"STRATA runtime profile: {runtime_label}\n"
                 if p.get('strata_launch'):
                     s=backend_manager.strata_launch_settings(p)
+                    kv_display = s['kv'].upper() + ' (' + T('профиль') + ')'
                     backend_line += f"STRATA: {s['family']} / {s['model']} · effort={s['effort']} · KV={s['kv']} · PLE={s['ple']}\n"
                     backend_line += f"MTP={s['mtp']} · Vision={s['vision']} · Loop={s['loop']} · Reserve={s['vram_reserve']} MiB\n"
         except Exception as exc:
@@ -1766,7 +1798,7 @@ class Window(QMainWindow):
             f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\n{backend_line}Контекст: {int(p['context']):,} токенов\n"
             f"GPU: {p.get('gpu') or 'автоматически'} · порт API: {p.get('port', 8080)}\n"
             f"Статус: {state.get('state')}\n"
-            f"KV: {'STRATA runtime profile' if selected_backend and selected_backend.get('kind') == 'strata-cli' else (str(p.get('cache_type_k','q8_0')) + ' / ' + str(p.get('cache_type_v','q8_0')))}\n\n"
+            f"KV: {kv_display}\n\n"
             f"{presence}\n{path}"))
         self.reset_log_view()
         self.refresh_model_action_button()
@@ -3389,9 +3421,10 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(840)
         l = QVBoxLayout(content)
         w.setWidget(content)
+        self.settings_scroll = w
+        self.settings_wheel_guard = SettingsWheelGuard(w)
 
         common = QGroupBox(T('Общие настройки программы и хранение данных'))
         grid = QGridLayout(common)
@@ -3471,6 +3504,7 @@ class Window(QMainWindow):
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
         split.setMinimumHeight(500)
+        self.editor_split = split
         l.addWidget(split, 1)
 
         left = QWidget(); lv = QVBoxLayout(left)
@@ -3503,6 +3537,10 @@ class Window(QMainWindow):
         split.addWidget(right); split.setSizes([360, 840])
         note = QLabel(T('Сохранение не переписывает ~/.pi/agent/models.json. Для Android Pi проверь отдельно contextWindow, maxTokens и API-адрес. Очистка логов не удаляет журналы активных процессов.'))
         note.setWordWrap(True); l.addWidget(note)
+        for widget in (*content.findChildren(QSpinBox), *content.findChildren(QDoubleSpinBox),
+                       *content.findChildren(QComboBox)):
+            self.settings_wheel_guard.watch(widget)
+        self.settings_wheel_guard.watch(self.edit_fields['purpose'])
         self.populate_settings_tree()
         if self.settings_tree.topLevelItemCount():
             self.settings_tree.setCurrentItem(self.settings_tree.topLevelItem(0))
@@ -3543,6 +3581,8 @@ class Window(QMainWindow):
             picker.setCurrentIndex(index if index >= 0 else 0)
         finally:
             picker.blockSignals(blocked)
+        if hasattr(self, 'editor_strata_note') and not self.editor_loading:
+            self.update_editor_backend_ui()
 
     def manage_backends(self):
         dialog = QDialog(self)
@@ -3782,8 +3822,50 @@ class Window(QMainWindow):
         dialog.exec()
 
     def editor_scroll_tab(self, name, widget):
-        scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(widget)
-        self.editor_tabs.addTab(scroll,name)
+        # One outer QScrollArea in Settings owns vertical scrolling.
+        # Plain pages let their layouts contribute the real minimum height.
+        widget.layout().setFormAlignment(Qt.AlignmentFlag.AlignTop)
+        self.editor_tabs.addTab(widget, name)
+
+    def editor_backend_kind(self):
+        try:
+            return backend_manager.resolve(backend_id=self.edit_fields['backend'].currentData())['kind']
+        except Exception:
+            return 'unknown'
+
+    def update_editor_backend_ui(self, *_):
+        ef = self.edit_fields
+        kind = self.editor_backend_kind()
+        llama = kind == 'llama'
+        cli = kind == 'strata-cli'
+        native = cli and ef['strata_mode'].currentData() == 'native'
+        saved = cli and not native
+        for index, visible in enumerate((True, cli, llama, llama, llama)):
+            self.editor_tabs.setTabVisible(index, visible)
+        for key, visible in {
+            'path': llama or cli, 'match': llama, 'extra_args': llama,
+            'strata_config': kind == 'strata', 'strata_profile': saved,
+            'parallel': llama or native, 'gpu': llama or native or kind == 'strata',
+        }.items():
+            self.editor_basic_form.setRowVisible(ef[key], visible)
+        for key in ('family', 'data_dir', *backend_manager.STRATA_LAUNCH_CHOICES,
+                    'vram_reserve', 'deterministic'):
+            self.editor_strata_form.setRowVisible(ef['strata_'+key], native)
+        self.editor_strata_form.setRowVisible(self.strata_ultra_btn, native)
+        self.editor_strata_note.setText(T(
+            'Context, Parallel, порт и индекс GPU задаются в общих полях. MEMLOCK: штатное поведение STRATA.'
+            if native else 'Параметры готового runtime задаются в STRATA; здесь укажи файл модели, context, порт и при необходимости ID runtime.'))
+        self.editor_gpu_label.setText(T('GPU (UUID или индекс)' if llama else 'GPU (индекс)'))
+        ef['gpu'].setToolTip(T('Для двух одинаковых GPU рекомендуется полный NVIDIA UUID. Также допустим индекс 0, 1…'
+                               if llama else 'STRATA использует числовой индекс GPU (0, 1…) или автоматический выбор.'))
+        if getattr(self, '_editor_gpu_kind', None) != kind:
+            self.populate_gpu_choices(self.editor_gpu_value())
+        self.editor_tabs.updateGeometry()
+        self.editor_split.updateGeometry()
+
+    def on_editor_backend_changed(self, *_):
+        if not self.editor_loading:
+            self.update_editor_backend_ui()
 
     def build_model_editor_form(self):
         ef=self.edit_fields
@@ -3796,29 +3878,31 @@ class Window(QMainWindow):
         def combo(key,items): ef[key]=QComboBox(); ef[key].addItems(items); return ef[key]
 
         basic=QWidget(); f=QFormLayout(basic)
+        self.editor_basic_form = f
         f.addRow('ID / alias',text('id')); f.addRow(T('Название'),text('name'))
         ef['preferred_client'] = QComboBox()
         ef['preferred_client'].addItem(T('Pi — легковесный агент'), 'pi')
         ef['preferred_client'].addItem(T('OpenCode — агент разработки'), 'opencode')
         f.addRow(T('Клиент по умолчанию'), ef['preferred_client'])
-        ef['purpose']=QPlainTextEdit(); ef['purpose'].setMaximumHeight(90); f.addRow(T('Назначение'),ef['purpose'])
+        ef['purpose']=QPlainTextEdit(); ef['purpose'].setFixedHeight(64); f.addRow(T('Назначение'),ef['purpose'])
         f.addRow(T('Контекст (токены)'),spin('context',4096,524288,32768))
         f.addRow(T('Порт API'),spin('port',1024,65535,8080))
+        f.addRow(T('Параллельные слоты'),spin('parallel',1,64,1))
         ef['backend'] = QComboBox()
         self.populate_backend_choices()
-        ef['backend'].setToolTip('llama.cpp / STRATA: select the runtime for this profile. STRATA uses its own JSON configuration.')
+        ef['backend'].setToolTip(T('Выбор движка для этого профиля. Показываются только применимые настройки.'))
         f.addRow(T('Вычислительный backend'), ef['backend'])
         ef['gpu'] = QComboBox()
         ef['gpu'].setEditable(True)
         ef['gpu'].setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         ef['gpu'].setToolTip(T('Для двух одинаковых GPU рекомендуется полный NVIDIA UUID. Также допустим индекс 0, 1…'))
         self.populate_gpu_choices()
-        f.addRow(T('GPU (UUID или индекс)'), ef['gpu'])
-        self.gpu_info=QPlainTextEdit()
-        self.gpu_info.setReadOnly(True)
-        self.gpu_info.setMinimumHeight(105)
-        self.gpu_info.setMaximumHeight(145)
-        self.gpu_info.setPlainText('\n'.join(multi.available_gpu_ids()) or T('GPU не обнаружены через nvidia-smi'))
+        self.editor_gpu_label = QLabel(T('GPU (UUID или индекс)'))
+        f.addRow(self.editor_gpu_label, ef['gpu'])
+        self.gpu_info=QLabel()
+        self.gpu_info.setWordWrap(True)
+        self.gpu_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.gpu_info.setText('\n'.join(multi.available_gpu_ids()) or T('GPU не обнаружены через nvidia-smi'))
         self.gpu_info.setToolTip(T('Фактические индексы, имена, UUID и VRAM из nvidia-smi'))
         f.addRow(T('Найденные GPU'),self.gpu_info)
         f.addRow('', btn(T('↻ Обновить список GPU'), self.refresh_gpu_inventory))
@@ -3832,6 +3916,7 @@ class Window(QMainWindow):
         self.editor_scroll_tab(T('Основные'),basic)
 
         native=QWidget(); sf=QFormLayout(native)
+        self.editor_strata_form = sf
         ef['strata_mode'] = QComboBox()
         ef['strata_mode'].addItem(T('Готовый runtime (совместимость)'), 'saved')
         ef['strata_mode'].addItem(T('Нативный launch из профиля'), 'native')
@@ -3843,9 +3928,10 @@ class Window(QMainWindow):
             sf.addRow(key.upper(), combo('strata_' + key, list(choices)))
         sf.addRow('VRAM reserve (MiB)', spin('strata_vram_reserve',0,65536,2048))
         sf.addRow('', check('strata_deterministic','Deterministic'))
-        note=QLabel(T('Только для backend STRATA CLI. Context, Parallel, порт и числовой индекс GPU берутся из общих полей. MEMLOCK: штатное поведение STRATA; дополнительных флагов нет. Настройки llama.cpp не передаются.'))
-        note.setWordWrap(True); sf.addRow(note)
-        sf.addRow('', btn(T('Ultra Quality — применить параметры'), self.apply_strata_ultra_editor))
+        self.editor_strata_note=QLabel()
+        self.editor_strata_note.setWordWrap(True); sf.addRow(self.editor_strata_note)
+        self.strata_ultra_btn = btn(T('Ultra Quality — применить параметры'), self.apply_strata_ultra_editor)
+        sf.addRow('', self.strata_ultra_btn)
         self.editor_scroll_tab('STRATA',native)
 
         sampling=QWidget(); f=QFormLayout(sampling)
@@ -3858,7 +3944,6 @@ class Window(QMainWindow):
         memory=QWidget(); f=QFormLayout(memory)
         f.addRow('GPU layers (-ngl)',spin('ngl',0,999,99))
         f.addRow('CPU MoE layers',spin('n_cpu_moe',0,128,0))
-        f.addRow('Parallel slots (-np)',spin('parallel',1,64,1))
         f.addRow('Batch (-b)',spin('batch',1,65536,1024))
         f.addRow('Micro batch (-ub)',spin('ubatch',1,65536,256))
         f.addRow('',check('flash_attn','Flash Attention (-fa on)'))
@@ -3887,6 +3972,9 @@ class Window(QMainWindow):
                     widget.editTextChanged.connect(self.mark_editor_dirty)
             elif isinstance(widget,QCheckBox):
                 widget.stateChanged.connect(self.mark_editor_dirty)
+        ef['backend'].currentIndexChanged.connect(self.on_editor_backend_changed)
+        ef['strata_mode'].currentIndexChanged.connect(self.on_editor_backend_changed)
+        self.update_editor_backend_ui()
 
     def apply_strata_ultra_editor(self):
         ef=self.edit_fields
@@ -3898,12 +3986,13 @@ class Window(QMainWindow):
         ef['path'].setText(profile['path'])
         ef['context'].setValue(profile['context'])
         ef['parallel'].setValue(1)
-        ef['gpu'].setCurrentIndex(0)
+        self.set_editor_gpu('')
         ef['preferred_client'].setCurrentIndex(ef['preferred_client'].findData('opencode'))
         ef['strata_profile'].clear()
         ef['strata_api_model'].clear()
         # Preserve alias and assigned port to avoid collisions when applying to a clone.
         self.set_strata_editor_values(profile['strata_launch'])
+        self.update_editor_backend_ui()
         self.mark_editor_dirty()
 
     def set_strata_editor_values(self, values):
@@ -3918,25 +4007,40 @@ class Window(QMainWindow):
         ef['strata_vram_reserve'].setValue(int(cfg['vram_reserve']))
         ef['strata_deterministic'].setChecked(bool(cfg['deterministic']))
 
-    def populate_gpu_choices(self):
+    def populate_gpu_choices(self, selected=''):
         picker = self.edit_fields['gpu']
-        picker.clear()
-        picker.addItem(T('Авто (llama.cpp выберет GPU)'), '')
-        for entry in multi.gpu_inventory():
-            idx, name, uuid, memory = entry['index'], entry['name'], entry['uuid'], entry['memory']
-            picker.addItem(f"GPU {idx}: {name} ({memory}) · {uuid}", uuid)
-            picker.setItemData(picker.count() - 1, T('Назначить только этот GPU по UUID'), Qt.ItemDataRole.ToolTipRole)
-            picker.addItem(T(f"GPU {idx}: индекс {idx} (менее стабильно)"), str(idx))
+        kind = self.editor_backend_kind()
+        self._editor_gpu_kind = kind
+        llama = kind == 'llama'
+        blocked = picker.blockSignals(True)
+        try:
+            picker.clear()
+            picker.addItem(T('Авто (llama.cpp выберет GPU)' if llama else 'Авто (STRATA выберет GPU)'), '')
+            for entry in multi.gpu_inventory():
+                idx, name, uuid, memory = entry['index'], entry['name'], entry['uuid'], entry['memory']
+                if llama:
+                    picker.addItem(f"GPU {idx}: {name} ({memory}) · {uuid}", uuid)
+                    picker.setItemData(picker.count() - 1, T('Назначить только этот GPU по UUID'), Qt.ItemDataRole.ToolTipRole)
+                picker.addItem(f"GPU {idx}: {name} ({memory})", str(idx))
+            self.set_editor_gpu(selected)
+        finally:
+            picker.blockSignals(blocked)
+
+    def set_editor_gpu(self, selected):
+        picker = self.edit_fields['gpu']
+        index = picker.findData(selected)
+        if index >= 0:
+            picker.setCurrentIndex(index)
+            if picker.isEditable():
+                picker.setEditText(picker.itemText(index))
+        else:
+            # Preserve unrecognized values for inspection/validation, never
+            # silently redirect an existing profile to a different GPU.
+            picker.setEditText(selected)
 
     def refresh_gpu_inventory(self):
-        selected = self.editor_gpu_value()
-        self.populate_gpu_choices()
-        index = self.edit_fields['gpu'].findData(selected)
-        if index >= 0:
-            self.edit_fields['gpu'].setCurrentIndex(index)
-        else:
-            self.edit_fields['gpu'].setEditText(selected)
-        self.gpu_info.setPlainText('\n'.join(multi.available_gpu_ids()) or T('GPU не обнаружены через nvidia-smi'))
+        self.populate_gpu_choices(self.editor_gpu_value())
+        self.gpu_info.setText('\n'.join(multi.available_gpu_ids()) or T('GPU не обнаружены через nvidia-smi'))
 
     def editor_gpu_value(self):
         picker = self.edit_fields['gpu']
@@ -3973,11 +4077,6 @@ class Window(QMainWindow):
             for k in ('id','name','path','match','mmproj','strata_config','strata_profile'):
                 set_line(k,profile.get(k,''))
             current_gpu = str(profile.get('gpu') or '')
-            choice = ef['gpu'].findData(current_gpu)
-            if choice >= 0:
-                ef['gpu'].setCurrentIndex(choice)
-            else:
-                ef['gpu'].setEditText(current_gpu)
             ef['purpose'].setPlainText(profile.get('purpose',''))
             self.populate_backend_choices(str(profile.get('backend') or backend_manager.DEFAULT_BACKEND_ID))
             preferred = client_launcher.preferred_client(profile)
@@ -3997,6 +4096,8 @@ class Window(QMainWindow):
             native=profile.get('strata_launch')
             ef['strata_mode'].setCurrentIndex(ef['strata_mode'].findData('native' if isinstance(native,dict) else 'saved'))
             self.set_strata_editor_values(native if isinstance(native,dict) else None)
+            self.update_editor_backend_ui()
+            self.set_editor_gpu(current_gpu)
             set_line('strata_api_model',profile.get('strata_api_model',''))
             extra=profile.get('extra_args',[])
             set_line('extra_args', extra if isinstance(extra,str) else ' '.join(extra))
@@ -4037,33 +4138,52 @@ class Window(QMainWindow):
         alias=multi.validate_alias(ef['id'].text().strip())
         original=self.profile_lookup(self.editor_current_alias) or {}
         profile=dict(original)
-        for k in ('name','path','match','mmproj','purpose','extra_args','strata_config','strata_profile'):
-            value=ef[k].toPlainText().strip() if k=='purpose' else ef[k].text().strip()
-            profile[k]=value
-        profile['gpu'] = self.editor_gpu_value()
         backend_id = str(ef['backend'].currentData() or backend_manager.DEFAULT_BACKEND_ID)
         selected_backend = backend_manager.resolve(backend_id=backend_id)
+        kind = selected_backend['kind']
+        native = kind == 'strata-cli' and ef['strata_mode'].currentData() == 'native'
+        fields = ['name', 'purpose']
+        if kind == 'llama':
+            fields += ['path', 'match', 'mmproj', 'extra_args']
+        elif kind == 'strata':
+            fields += ['strata_config']
+        elif kind == 'strata-cli':
+            fields += ['path']
+            if not native:
+                fields += ['strata_profile']
+        for k in fields:
+            value=ef[k].toPlainText().strip() if k=='purpose' else ef[k].text().strip()
+            profile[k]=value
+        profile['gpu'] = '' if kind == 'strata-cli' and not native else self.editor_gpu_value()
         profile['backend'] = backend_id
         profile['id']=alias
         profile['preferred_client'] = str(ef['preferred_client'].currentData())
         if profile['preferred_client'] not in client_launcher.CLIENTS:
             raise ValueError(T('Неподдерживаемый агентный клиент'))
-        for k in ('context','port','ngl','n_cpu_moe','parallel','batch','ubatch','image_min_tokens'):
+        for k in ('context','port'):
             profile[k]=int(ef[k].value())
-        for k in ('flash_attn','no_kv_offload','thinking_off','jinja','reasoning_off'):
-            profile[k]=ef[k].isChecked()
-        for k in ('cache_type_k','cache_type_v'): profile[k]=ef[k].currentText()
-        profile['sampling']={k:ef[k].value() for k in ('temp','top_p','top_k','min_p','repeat_penalty')}
+        if kind == 'llama' or native:
+            profile['parallel']=int(ef['parallel'].value())
+        if kind == 'llama':
+            for k in ('ngl','n_cpu_moe','batch','ubatch','image_min_tokens'):
+                profile[k]=int(ef[k].value())
+            for k in ('flash_attn','no_kv_offload','thinking_off','jinja','reasoning_off'):
+                profile[k]=ef[k].isChecked()
+            for k in ('cache_type_k','cache_type_v'): profile[k]=ef[k].currentText()
+            profile['sampling']={k:ef[k].value() for k in ('temp','top_p','top_k','min_p','repeat_penalty')}
         # Validate, but don't require file existence during editing/import.
         multi.port_of(profile); multi.gpu_of(profile)
         if selected_backend.get('kind') == 'strata':
             if not profile['strata_config']:
                 raise ValueError('Legacy STRATA config (JSON) is required')
+            if profile['gpu'] and not profile['gpu'].isdigit():
+                raise ValueError(T('STRATA: выбери числовой индекс GPU, не UUID'))
         elif selected_backend.get('kind') == 'strata-cli':
             if not profile['path']:
                 raise ValueError(T('Для STRATA CLI укажи путь к уже установленной модели .strata'))
             profile['strata_api_model']=ef['strata_api_model'].text().strip()
-            if ef['strata_mode'].currentData() == 'native':
+            if native:
+                profile['strata_profile'] = ''
                 profile['strata_launch']={
                     'family': ef['strata_family'].text().strip(),
                     'data_dir': ef['strata_data_dir'].text().strip(),
@@ -4376,6 +4496,7 @@ class Window(QMainWindow):
         self.tabs.setCurrentIndex(4)
         self.select_tree_alias(self.settings_tree,alias)
         self.editor_tabs.setCurrentIndex(0)
+        QTimer.singleShot(0, lambda: self.settings_scroll.verticalScrollBar().setValue(self.editor_split.y()))
 
     def browse_client_workspace(self):
         current = self.set_inputs['client_workspace'].text().strip() or str(Path.home())
