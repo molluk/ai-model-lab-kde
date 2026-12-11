@@ -46,13 +46,18 @@ def stop_all_managed():
 
     # Each independent llama.cpp server belongs to a single alias/port/PID.
     try:
-        aliases = list(multi.active_instances())
+        instances = multi.active_instances()
+        aliases = list(instances)
     except Exception as exc:
         aliases = []
-        failed.append(f'llama.cpp: не удалось прочитать список процессов: {exc}')
+        instances = {}
+        failed.append(f'Модели: не удалось прочитать список процессов: {exc}')
     for alias in aliases:
-        attempt(f'llama.cpp / {alias}', lambda a=alias: multi.stop(a),
-                lambda a=alias: bool(multi.inspect(a).get('managed') and multi.inspect(a).get('alive')))
+        backend = 'STRATA' if instances[alias].get('backend_kind') in ('strata-cli', 'strata') else 'llama.cpp'
+        def still_owned(a=alias):
+            state = multi.inspect(a)
+            return bool(state.get('managed') and state.get('alive'))
+        attempt(f'{backend} / {alias}', lambda a=alias: multi.stop(a), still_owned)
 
     legacy = core.verified('llama')
     if legacy and legacy.get('alias') not in aliases:
@@ -97,8 +102,11 @@ def stop_all_managed():
     # External/unowned services are never killed by this command.
     try:
         for alias, state in multi.all_states().items():
-            if state.get('state') in ('external', 'port_conflict'):
-                external.append(f'llama.cpp / {alias} (чужой процесс на порту {state.get("port")})')
+            if multi.launch_reserved(state):
+                failed.append(f'STRATA / {alias}: запуск не подтверждён; проверь runtime и журнал, '
+                              'автоматическая остановка без владения запрещена')
+            elif state.get('state') in ('external', 'port_conflict'):
+                external.append(f'Модель / {alias} (чужой процесс на порту {state.get("port")})')
         if core.port_open(8188) and not core.verified('comfy'):
             external.append('ComfyUI / :8188 (неуправляемый процесс)')
     except Exception:

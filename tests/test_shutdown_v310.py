@@ -55,6 +55,18 @@ class TestFullShutdown(unittest.TestCase):
         stop_webui.assert_not_called()
         stop_llama.assert_not_called()
 
+    def test_unconfirmed_strata_launch_blocks_full_exit_without_killing(self):
+        patches = self.baseline()
+        with patches[0], patches[2], patches[3], patches[4], patches[5], patches[6], \
+             mock.patch.object(multi, 'all_states', return_value={
+                 'ultra': {'state': 'error', 'backend_kind': 'strata-cli',
+                           'launch_unconfirmed': True, 'port': 8098}}), \
+             mock.patch.object(multi, 'stop') as stop:
+            result = shutdown_manager.stop_all_managed()
+        self.assertFalse(result['success'])
+        self.assertIn('STRATA / ultra', result['failed'][0])
+        stop.assert_not_called()
+
     def test_gui_fourth_action_and_nonblocking_worker(self):
         source = (ROOT / 'gui.py').read_text(encoding='utf-8')
         tree = ast.parse(source)

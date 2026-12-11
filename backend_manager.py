@@ -392,21 +392,47 @@ def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0, lo
                                     stderr=stream, text=True, errors="replace",
                                     timeout=timeout, check=False, env=env)
     output = (result.stdout or "") + (result.stderr or "")
-    payload = None
-    for line in reversed((result.stdout or "").splitlines()):
-        try:
-            candidate = json.loads(line.strip())
-        except (TypeError, ValueError):
-            continue
-        if isinstance(candidate, dict):
-            payload = candidate
-            break
+    payload = _strata_json_payload(result.stdout or "")
     if payload is None:
         raise RuntimeError(
             "STRATA CLI не вернул JSON для команды " + " ".join(args) +
             (": " + output.strip()[-1200:] if output.strip() else "")
         )
     return payload, output, result.returncode
+
+
+def _strata_json_payload(stdout: str):
+    """Accept compact or pretty-printed JSON, optionally surrounded by CLI notices."""
+    try:
+        whole = json.loads(stdout)
+        if isinstance(whole, dict):
+            return whole
+    except ValueError:
+        pass
+    # Only consider top-level objects beginning on a new line. In particular,
+    # do not mistake a nested object in pretty-printed JSON for the response.
+    decoder = json.JSONDecoder()
+    result = None
+    cursor = 0
+    while cursor < len(stdout):
+        match = re.search(r"(?m)^\{", stdout[cursor:])
+        if not match:
+            break
+        start = cursor + match.end() - 1
+        try:
+            candidate, end = decoder.raw_decode(stdout, start)
+        except ValueError:
+            cursor = start + 1
+            continue
+        if isinstance(candidate, dict):
+            result = candidate
+        cursor = end
+        # Skip the remainder of this line; the next object must start a new line.
+        newline = stdout.find("\n", cursor)
+        if newline < 0:
+            break
+        cursor = newline + 1
+    return result
 
 
 def _strata_config_model_matches(config: dict, model_path: Path) -> bool:

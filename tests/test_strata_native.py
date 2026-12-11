@@ -38,6 +38,15 @@ class NativeStrataTests(unittest.TestCase):
         self.owner = "b" * 32
         self.instance = "c" * 32
 
+    def test_cli_json_handles_pretty_payload_and_notices(self):
+        payload = {"ok": True, "plan": {"download": {"gb": 0}}}
+        pretty = json.dumps(payload, indent=2)
+        for stdout in (pretty, "STRATA notice\n" + pretty + "\nFinished",
+                       '{"ok":false}\n' + pretty, json.dumps(payload)):
+            self.assertEqual(bm._strata_json_payload(stdout), payload)
+        self.assertIsNone(bm._strata_json_payload("not a JSON response"))
+        self.assertIsNone(bm._strata_json_payload('{\n  {"ok":true}\n'))
+
     def test_exact_native_argv_and_no_llama_flags(self):
         self.profile["gpu"] = "0"
         args = bm.strata_launch_args(self.profile, self.preset)
@@ -106,7 +115,7 @@ class NativeStrataTests(unittest.TestCase):
                 bm.strata_cli_runtime_stop(self.backend, self.runtime, owner_id=None, instance_id=None)
             command.assert_not_called()
 
-    def lifecycle(self, *, reused=False, busy=False, bad_plan=False):
+    def lifecycle(self, *, reused=False, busy=False, bad_plan=False, stop_during_validation=False):
         data = self.root / "app"
         logs = data / "logs"
         logs.mkdir(parents=True, exist_ok=True)
@@ -143,7 +152,11 @@ class NativeStrataTests(unittest.TestCase):
             patch(bm, "strata_cli_call", side_effect=command)
             patch(bm, "strata_cli_runtime_status", side_effect=status)
             patch(bm, "strata_cli_runtime_stop", side_effect=stop)
-            patch(bm, "strata_verify_launch_config", return_value="")
+            def verify(*args):
+                if stop_during_validation:
+                    multi.stop(self.alias)
+                return ""
+            patch(bm, "strata_verify_launch_config", side_effect=verify)
             patch(bm, "strata_api_identity", return_value=("Qwen4 Ultra", {}))
             patch(multi.uuid, "uuid4", return_value=mock.Mock(hex="a"*32))
             if reused or busy or bad_plan:
@@ -152,6 +165,13 @@ class NativeStrataTests(unittest.TestCase):
                 self.assertFalse(multi.metadata(self.alias).get("owner_id"))
                 self.assertEqual(len(calls), 0 if busy else 1 if bad_plan else 2)
                 self.assertEqual(stop_args, [])
+                return
+            if stop_during_validation:
+                with self.assertRaisesRegex(RuntimeError, "остановлен или заменён"):
+                    multi.launch(self.alias)
+                self.assertEqual(multi.metadata(self.alias)["state"], "stopped")
+                self.assertFalse(multi.metadata(self.alias)["owner_id"])
+                self.assertEqual(len(stop_args), 1)
                 return
             multi.launch(self.alias)
             state = multi.inspect(self.alias)
@@ -169,6 +189,9 @@ class NativeStrataTests(unittest.TestCase):
     def test_launch_detached_server_and_scoped_stop(self):
         self.lifecycle()
 
+    def test_stop_during_api_validation_does_not_resurrect_runtime(self):
+        self.lifecycle(stop_during_validation=True)
+
     def test_reused_runtime_refused(self):
         self.lifecycle(reused=True)
 
@@ -177,6 +200,86 @@ class NativeStrataTests(unittest.TestCase):
 
     def test_missing_weights_refused_before_launch(self):
         self.lifecycle(bad_plan=True)
+
+    def test_ambiguous_launch_reserves_port_until_exact_stopped_status(self):
+        data = self.root / "ambiguous-app"
+        logs = data / "logs"
+        logs.mkdir(parents=True)
+        active = {"ok": True, "profile": self.runtime, "state": "stopped"}
+
+        def status(*args):
+            return dict(active)
+
+        def timeout(*args, **kwargs):
+            active.update(state="starting", owner_id=self.owner, instance_id=self.instance)
+            raise subprocess.TimeoutExpired("strata", 1830)
+
+        with ExitStack() as stack:
+            def patch(obj, name, **kw):
+                return stack.enter_context(mock.patch.object(obj, name, **kw))
+            patch(multi, "INSTANCES", new=data / "instances")
+            patch(core, "DATA", new=data)
+            patch(core, "LOGS", new=logs)
+            patch(core, "prepare", return_value=None)
+            patch(multi, "profile_by_id", return_value=self.profile)
+            patch(core, "verified", return_value=None)
+            patch(core, "port_open", return_value=False)
+            patch(bm, "resolve", return_value=self.backend)
+            patch(bm, "strata_launch_preflight", return_value={})
+            patch(bm, "strata_cli_runtime_status", side_effect=status)
+            command = patch(bm, "strata_cli_call", side_effect=timeout)
+            stop = patch(bm, "strata_cli_runtime_stop")
+            patch(multi.uuid, "uuid4", return_value=mock.Mock(hex="a"*32))
+
+            with self.assertRaises(RuntimeError):
+                multi.launch(self.alias)
+            meta = multi.metadata(self.alias)
+            self.assertTrue(meta["launch_unconfirmed"])
+            self.assertFalse(meta.get("owner_id"))
+            self.assertFalse(multi.inspect(self.alias)["managed"])
+            with self.assertRaises(RuntimeError):
+                multi.launch(self.alias)
+            with self.assertRaises(RuntimeError):
+                multi.launch("another-profile")
+            command.assert_called_once()
+            multi.stop(self.alias)
+            stop.assert_not_called()
+
+            # Neither an error nor a stopped result for another runtime clears it.
+            active.update(state="stopped", profile="foreign")
+            multi.inspect(self.alias)
+            self.assertTrue(multi.metadata(self.alias)["launch_unconfirmed"])
+            active.update(profile=self.runtime, ok=False)
+            multi.inspect(self.alias)
+            self.assertTrue(multi.metadata(self.alias)["launch_unconfirmed"])
+            active.update(ok=True)
+            state = multi.inspect(self.alias)
+            self.assertEqual(state["state"], "stopped")
+            self.assertFalse(multi.metadata(self.alias)["launch_unconfirmed"])
+
+    def test_delayed_stop_cannot_overwrite_a_new_runtime(self):
+        data = self.root / "lease-app"
+        old = {"alias": self.alias, "started_at": "old", "strata_profile": self.runtime,
+               "strata_preset": self.preset, "owner_id": self.owner, "instance_id": self.instance,
+               "backend_id": self.backend["id"], "backend_kind": "strata-cli",
+               "managed": True, "alive": True, "state": "running"}
+        new = {**old, "started_at": "new", "strata_profile": "launch-lab-" + "d"*32,
+               "strata_preset": "lab-" + "d"*32, "owner_id": "e"*32}
+        with mock.patch.object(multi, "INSTANCES", data / "instances"), \
+             mock.patch.object(core, "prepare"), \
+             mock.patch.object(multi, "inspect", return_value=old), \
+             mock.patch.object(bm, "resolve", return_value=self.backend), \
+             mock.patch.object(bm, "strata_cli_runtime_stop") as stop:
+            multi.record(self.alias, **{k: v for k, v in old.items() if k != "alias"})
+
+            def delayed(*args, **kwargs):
+                multi.record(self.alias, **{k: v for k, v in new.items() if k != "alias"})
+                return {"ok": True, "state": "stopped", "profile": self.runtime}, "", 0
+
+            stop.side_effect = delayed
+            multi.stop(self.alias)
+            self.assertEqual(multi.metadata(self.alias), new)
+            self.assertEqual(stop.call_args.kwargs["instance_id"], self.instance)
 
     def test_client_uses_api_id_but_mcp_uses_profile_id(self):
         state = {"managed": True, "state": "running", "backend_kind": "strata-cli",
