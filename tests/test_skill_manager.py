@@ -467,8 +467,15 @@ class SkillManagerTests(unittest.TestCase):
             self.assertEqual(len(report["cards"]), 1)
             self.assertEqual(report["skipped"], ["skip.json"])
             result = sm.import_career_audits([r["audit"] for r in report["cards"]])
-            self.assertEqual(len(result["imported"]), 1)
+            self.assertEqual(len(result["queued"]), 1)
             sm.import_career_audits([audit])
+            self.assertEqual(sm.memory_cards(sm.HR_KEY), [])
+            inbox = sm.career_inbox()
+            self.assertEqual(len(inbox), 1)
+            with self.assertRaises(ValueError):
+                sm.decide_career_audit(inbox[0]["id"], "accepted")
+            sm.decide_career_audit(inbox[0]["id"], "accepted", user_confirmed=True)
+            sm.decide_career_audit(inbox[0]["id"], "accepted", user_confirmed=True)
             rows = sm.memory_cards(sm.HR_KEY)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["status"], "candidate")
@@ -495,7 +502,13 @@ class SkillManagerTests(unittest.TestCase):
             sm.remove_career_source(identifier)
             (folder / "b.json").write_text(json.dumps(dict(audit, milestone="M2")))
             self.assertEqual(sm.collect_career_sources()["new"], 0)
-            self.assertEqual(len(sm.memory_cards(sm.HR_KEY)), 1)
+            self.assertEqual(sm.memory_cards(sm.HR_KEY), [])
+            self.assertEqual(len(sm.career_inbox()), 1)
+            identifier = sm.career_inbox()[0]["id"]
+            sm.decide_career_audit(identifier, "rejected", user_confirmed=True)
+            self.assertEqual(sm.memory_cards(sm.HR_KEY), [])
+            with self.assertRaises(ValueError):
+                sm.decide_career_audit(identifier, "accepted", user_confirmed=True)
             self.assertTrue((folder / "a.json").exists())
 
     def test_studio_assignments_cover_all_roles_and_are_first_party(self):
@@ -557,6 +570,12 @@ class SkillManagerTests(unittest.TestCase):
                 save.assert_not_called()
             (folder / "script.py").write_text("print(1)")
             self.assertFalse(sm.external_skill_review(snapshot, "developer", lib)["rows"])
+
+    def test_hr_gate_requires_human_acceptance_in_team_goal_and_skill(self):
+        self.assertIn("reviewer=user", sm.CAREER_AUDIT_GOAL)
+        self.assertIn("reviewer=user", sm.studio_skill_text(sm.HR_AUDIT_SKILL))
+        self.assertIn("явной технической приемки", sm.HR_MODE_RULE)
+        self.assertNotEqual(sm.HR_MODE_RULE_V1, sm.HR_MODE_RULE)
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

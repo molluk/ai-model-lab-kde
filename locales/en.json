@@ -768,6 +768,15 @@
     "Рекомендуемые Skills роли": "Recommended role Skills",
     "Нет доступных рекомендаций для подключения. Проверь отчёт и библиотеку.": "No available recommendations to attach. Check the report and library.",
     "Проверка содержимого Skills": "Review Skill contents",
-    "Проверь все файлы. Сторонние инструкции могут быть вредоносными даже без скриптов. Подтверждение подключает только выбранные Skills.": "Review all files. Third-party instructions may be malicious even without scripts. Confirmation attaches selected Skills only."
+    "Проверь все файлы. Сторонние инструкции могут быть вредоносными даже без скриптов. Подтверждение подключает только выбранные Skills.": "Review all files. Third-party instructions may be malicious even without scripts. Confirmation attaches selected Skills only.",
+    "Приёмка карьерных карточек": "Career card acceptance",
+    "Очередь карьерной приёмки пуста": "Career acceptance inbox is empty",
+    "Подтверди только реально завершённый и проверенный результат. Это допускает карточку в память HR как кандидат, но не разрешает публикацию в резюме.": "Confirm only a genuinely completed and verified result. This admits a candidate into HR memory but does not authorize resume disclosure.",
+    "Результат принят пользователем": "Result accepted by user",
+    "Отклонить карьерную карточку": "Reject career card",
+    "Карточки попадут в отдельную очередь приёмки, не в память HR.": "Cards enter a separate acceptance inbox, not HR memory.",
+    "Только разрешенные папки .scratch/ai-model-lab-career. Сбор раз в минуту в очередь приёмки; память HR не меняется.": "Only approved handoff folders. Poll every minute into acceptance inbox; HR memory is unchanged.",
+    "Разрешить постоянный локальный сбор JSON в очередь приёмки? Не помещай туда секреты и код. Никаких сетевых запросов.": "Allow ongoing local JSON collection into the acceptance inbox? Do not place secrets or code there. No network requests.",
+    "Ожидают карьерной приёмки: ": "Awaiting career acceptance: "
   }
 }

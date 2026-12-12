@@ -424,6 +424,17 @@ HR_MODE_RULE = (
     "Держи резюме актуальным на основе подтвержденного опыта. Никаких отправок, публикаций или облачных сервисов без разрешения. "
     "[End AI Model Lab career audit]"
 )
+HR_MODE_RULE_V1 = HR_MODE_RULE
+HR_MODE_RULE = HR_MODE_RULE_V1.replace(
+    "[AI Model Lab career audit v1]", "[AI Model Lab career audit v2]").replace(
+    "Запланируй отдельный аудит после проверки результата, до завершения цели;",
+    "Запланируй отдельный аудит строго после реализации, независимого ревью, тестов "
+    "и явной технической приемки пользователем конкретного результата. "
+    "В board создай отдельную задачу приемки с reviewer=user, зависящую от проверок, "
+    "и зависимость HR от нее. Не принимай статус done, авторевью или молчание за согласие. "
+    "Если подтверждения нет, жди или заверши без карьерной карточки. "
+    "Не используй общий протокол памяти как обход приемки. "
+    "Перед завершением цели после приемки проведи аудит;")
 HR_AUDIT_SKILL = "studio-career-audit"
 STUDIO_SKILLS[HR_AUDIT_SKILL] = (
     "Audit verified development work for career achievements and produce sanitized handoff cards.",
@@ -454,6 +465,22 @@ asks targeted questions, updates confirmed/disclosure-approved career records an
 """,
 )
 
+# Known previous built-in content is the ONLY permitted automatic skill migration.
+HR_AUDIT_SKILL_V1 = STUDIO_SKILLS[HR_AUDIT_SKILL]
+STUDIO_SKILLS[HR_AUDIT_SKILL] = (
+    HR_AUDIT_SKILL_V1[0],
+    HR_AUDIT_SKILL_V1[1].replace(
+        "implementation, review and test tasks. Audit meaningful finished milestones and the final result\nbefore goal completion.",
+        "implementation, independent review, tests and a separate human acceptance task. In board mode\n"
+        "the acceptance task must have reviewer=user, with the audit depending on its completion.\n"
+        "Require explicit human approval of this exact verified milestone, not just status done,\n"
+        "agent approval, automatic approval, silence, or a request to start work. If unavailable,\n"
+        "do not audit or produce a career card. Never bypass the gate using generic memory cards.\n"
+        "Audit meaningful human-accepted milestones before goal completion. Record the sanitized\n"
+        "acceptance reference in evidence alongside test/review evidence.").replace(
+        "User transfers cards in AI Model Lab.", "Cards enter the separate AI Model Lab acceptance inbox, not career memory. "
+        "Only explicit user acceptance in that inbox admits a candidate into career memory."),
+)
 # Compact, first-party Markdown Skills; no dependencies or executable scripts.
 STUDIO_SKILLS.update({
     "studio-planning": (
@@ -1806,10 +1833,15 @@ DEVELOPMENT_ROLE_KEYS = frozenset({
 })
 CAREER_AUDIT_FORMAT = "ai-model-lab/career-audit-v1"
 CAREER_AUDIT_GOAL = (
-    "At planning assign HR / Career Agent a separate career-audit task depending on "
-    "implementation, review and testing; before goal completion audit verified milestones "
-    "and user contributions, prepare sanitized career-audit-v1 cards if meaningful. "
-    "Do not access private career memory in the project. If no relevant achievement, report why."
+    "At planning assign separate implementation, independent review and test tasks. "
+    "Create a technical acceptance task with reviewer=user, depending on verified implementation, "
+    "review and tests. Assign HR / Career Agent a career-audit task depending on that acceptance. "
+    "Do not perform the audit until the human explicitly approves the exact verified result; "
+    "do not treat automatic approval, agent review, status done or silence as human approval. "
+    "If human approval is missing or the result is returned, wait or finish without an audit card. "
+    "After approval, audit meaningful milestones and user contributions, prepare sanitized "
+    "career-audit-v1 cards with acceptance evidence. Do not access private career memory in the "
+    "project. If no relevant achievement, report why. Do not use auto-approve or bypass user review."
 )
 
 
@@ -1839,7 +1871,15 @@ def _ensure_studio_skills(names):
     # A conflict from an already installed identical skill is harmless; verify
     # actual content, rather than treating every 409 as an irrecoverable error.
     for name in names:
-        if show(name).get("skill_md", "").strip() != studio_skill_text(name).strip():
+        actual = show(name).get("skill_md", "").strip()
+        expected = studio_skill_text(name).strip()
+        if name == HR_AUDIT_SKILL and actual != expected:
+            desc, body = HR_AUDIT_SKILL_V1
+            old = f"---\nname: {name}\ndescription: {desc}\n---\n\n{body}".strip()
+            if actual == old:
+                import_skill(studio_bundle(), pick=[name], replace=True)
+                actual = show(name).get("skill_md", "").strip()
+        if actual != expected:
             raise RuntimeError("Review conflicting studio Skill before enabling audit: " + name)
 
 
@@ -1863,6 +1903,7 @@ def upgrade_career_audit_role():
     instructions = instructions.replace(HR_OLD_INTRO, "").strip()
     old_policy = "Use only the private career workspace. Do not send career data to external services, submit applications, contact employers, publish or access other projects without explicit authorization."
     instructions = instructions.replace(old_policy, ROLE_POLICIES["career"])
+    instructions = instructions.replace(HR_MODE_RULE_V1, HR_MODE_RULE)
     if HR_MODE_RULE not in instructions:
         if "[AI Model Lab career audit" in instructions:
             raise RuntimeError("Review custom career audit instructions before upgrade")
@@ -1975,9 +2016,18 @@ def read_career_audit_folder(folder):
 
 
 def import_career_audits(audits):
-    # Validate ALL selected records before writing; HR memory only.
-    cards = [career_audit_to_memory(card) for card in audits]
-    return import_memory_selection(HR_KEY, cards)
+    # Validate all records first. Incoming work is quarantined from HR memory.
+    cards = [validate_career_audit(card) for card in audits]
+    for card in cards:
+        career_audit_to_memory(card)
+    result = {"queued": [], "existing": [], "errors": []}
+    for card in cards:
+        try:
+            identifier, created = queue_career_audit(card)
+            result["queued" if created else "existing"].append(identifier)
+        except (ValueError, OSError, RuntimeError) as exc:
+            result["errors"].append(str(exc))
+    return result
 
 
 # User-approved exact handoff folders. Each registration is private and
@@ -2048,7 +2098,6 @@ def collect_career_sources():
     sources = career_sources()
     if not sources:
         return result
-    memory = _card_dir(HR_KEY)
     for source in sources:
         result["sources"] += 1
         try:
@@ -2062,14 +2111,8 @@ def collect_career_sources():
                 # for another project, even if it contains a similar folder.
                 if not (_watch_root() / (source["id"] + ".json")).is_file():
                     break
-                target = memory / (row["id"] + ".json")
-                if target.exists() or target.is_symlink():
-                    if _read_private_json(target) != row["card"]:
-                        raise RuntimeError("Existing memory record differs")
-                    result["existing"] += 1
-                    continue
-                import_memory_card(HR_KEY, row["card"])
-                result["new"] += 1
+                _, created = queue_career_audit(row["audit"])
+                result["new" if created else "existing"] += 1
         except (ValueError, OSError, RuntimeError) as exc:
             result["errors"].append({"source": source["id"], "error": str(exc)})
     return result
@@ -2256,3 +2299,63 @@ def attach_reviewed_external(snapshot, key, selection):
     role = next(r for r in current["catalog"] if r["key"] == key)
     names = list(dict.fromkeys([*(role.get("skills") or []), *selection]))
     return set_agent_skills(current, key, names)
+
+
+# Incoming audit candidates live OUTSIDE the private HR workspace. An agent
+# writing a handoff cannot grant itself acceptance via a JSON field.
+def _career_inbox_dir():
+    return _private_dir("career-acceptance-inbox")
+
+
+def queue_career_audit(audit):
+    card = validate_career_audit(audit)
+    memory = career_audit_to_memory(card)
+    identifier = _digest(_json_text(memory))[:32]
+    path = _career_inbox_dir() / (identifier + ".json")
+    try:
+        _write_private_json(path, card)
+        return identifier, True
+    except FileExistsError:
+        if _read_private_json(path) != card:
+            raise RuntimeError("Career inbox card conflicts with existing content")
+        return identifier, False
+
+
+def career_inbox():
+    root = _career_inbox_dir()
+    rows = []
+    for path in root.glob("*.json"):
+        if path.name.endswith(".decision.json"):
+            continue
+        identifier = _record_id(path.stem)
+        card = validate_career_audit(_read_private_json(path))
+        memory = career_audit_to_memory(card)
+        if _digest(_json_text(memory))[:32] != identifier:
+            raise ValueError("Career inbox content changed")
+        decision_path = root / (identifier + ".decision.json")
+        decision = _read_private_json(decision_path) if decision_path.exists() or decision_path.is_symlink() else {}
+        status = decision.get("status", "pending")
+        if status not in ("pending", "accepted", "rejected"):
+            raise ValueError("Invalid career acceptance decision")
+        rows.append({"id": identifier, "audit": card, "status": status})
+    return sorted(rows, key=lambda r: (r["audit"]["date"], r["id"]), reverse=True)
+
+
+def decide_career_audit(identifier, decision, *, user_confirmed=False):
+    """Called only after explicit UI confirmation; never from automatic collection."""
+    _record_id(identifier)
+    if user_confirmed is not True or decision not in ("accepted", "rejected"):
+        raise ValueError("Explicit user acceptance or rejection required")
+    row = next((r for r in career_inbox() if r["id"] == identifier), None)
+    if row is None:
+        raise ValueError("Unknown career inbox card")
+    if row["status"] not in ("pending", decision):
+        raise ValueError("Career card already decided")
+    if row["status"] == "pending":
+        _write_private_json(_career_inbox_dir() / (identifier + ".decision.json"),
+                            {"status": decision, "time": _utc_now()})
+    # Record the decision before admission. A failed import can be retried
+    # using the same acceptance; an explicit rejection never writes memory.
+    if decision == "accepted":
+        import_memory_card(HR_KEY, career_audit_to_memory(row["audit"]))
+    return {"id": identifier, "status": decision}

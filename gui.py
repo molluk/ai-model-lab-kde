@@ -713,7 +713,8 @@ class AgentCatalogDialog(QDialog):
              (T('Профиль в Pi'), lambda: self.export_client('pi')),
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
             [(T('Включить карьерный аудит'), self.enable_career_audit),
-             (T('Собрать карьерный аудит'), self.collect_career_audit)],
+             (T('Собрать карьерный аудит'), self.collect_career_audit),
+             (T('Приёмка карьерных карточек'), self.career_acceptance)],
             [(T('Развернуть профили студии'), self.apply_profiles), (T('Матрица агентов и Skills'), self.profile_matrix),
              (T('Рекомендуемые Skills роли'), self.review_external)],
         ]:
@@ -894,6 +895,46 @@ class AgentCatalogDialog(QDialog):
         if self.confirmed(T('Настроить HR как карьерного аудитора и добавить его в существующие команды разработки? Модели и другие роли сохранятся.')):
             self.run_job(skill_manager.enable_career_audit, self.refresh)
 
+    def career_acceptance(self):
+        def loaded(rows):
+            if not rows:
+                self.preview.setPlainText(T('Очередь карьерной приёмки пуста'))
+                return
+            labels = [r["status"] + " · " + r["audit"]["project"] + " · " +
+                      r["audit"]["milestone"] + " · " + r["id"][:8] for r in rows]
+            label, ok = QInputDialog.getItem(self, T('Приёмка карьерных карточек'),
+                                             T('Выбери карточку'), labels, 0, False)
+            if not ok:
+                return
+            row = rows[labels.index(label)]
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Приёмка карьерных карточек'))
+            dialog.resize(800, 650)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Подтверди только реально завершённый и проверенный результат. Это допускает карточку в память HR как кандидат, но не разрешает публикацию в резюме.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            text = QPlainTextEdit(json.dumps(row, ensure_ascii=False, indent=2))
+            text.setReadOnly(True)
+            layout.addWidget(text)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+            approve = buttons.addButton(T('Результат принят пользователем'), QDialogButtonBox.ButtonRole.AcceptRole)
+            reject = buttons.addButton(T('Отклонить карьерную карточку'), QDialogButtonBox.ButtonRole.DestructiveRole)
+            approve.setEnabled(row["status"] in ("pending", "accepted"))
+            reject.setEnabled(row["status"] == "pending")
+            buttons.rejected.connect(dialog.reject)
+            choice = []
+            def select(decision):
+                choice.append(decision)
+                dialog.accept()
+            approve.clicked.connect(lambda: select("accepted"))
+            reject.clicked.connect(lambda: select("rejected"))
+            layout.addWidget(buttons)
+            if dialog.exec() == QDialog.DialogCode.Accepted and choice:
+                self.run_job(lambda: skill_manager.decide_career_audit(row["id"], choice[0], user_confirmed=True),
+                             lambda r: self.preview.setPlainText(json.dumps(r, ensure_ascii=False, indent=2)))
+        self.run_job(skill_manager.career_inbox, loaded)
+
     def collect_career_audit(self):
         path = QFileDialog.getExistingDirectory(self, T('Собрать карьерный аудит'), str(Path.home()))
         if not path:
@@ -912,7 +953,7 @@ class AgentCatalogDialog(QDialog):
             dialog.setWindowTitle(T('Карьерный аудит'))
             dialog.resize(780, 600)
             layout = QVBoxLayout(dialog)
-            note = QLabel(T('Проверь карточки. Они попадут только в приватную память HR как кандидаты, без публикации.'))
+            note = QLabel(T('Карточки попадут в отдельную очередь приёмки, не в память HR.'))
             note.setWordWrap(True)
             layout.addWidget(note)
             preview = QPlainTextEdit(json.dumps(cards, ensure_ascii=False, indent=2))
@@ -3286,7 +3327,7 @@ class Window(QMainWindow):
             dialog.setWindowTitle(T('Автосбор карьерного опыта'))
             dialog.resize(780, 580)
             layout = QVBoxLayout(dialog)
-            note = QLabel(T('Только разрешенные папки .scratch/ai-model-lab-career. Сбор раз в минуту при работающем AI Model Lab. Все записи остаются кандидатами.'))
+            note = QLabel(T('Только разрешенные папки .scratch/ai-model-lab-career. Сбор раз в минуту в очередь приёмки; память HR не меняется.'))
             note.setWordWrap(True)
             layout.addWidget(note)
             table = QListWidget()
@@ -3305,7 +3346,7 @@ class Window(QMainWindow):
                 path = QFileDialog.getExistingDirectory(dialog, T('Добавить папку карьерного аудита'), str(Path.home()))
                 if not path:
                     return
-                if QMessageBox.question(dialog, 'HR', T('Разрешить постоянный локальный импорт JSON из этой папки в приватную память HR? Не помещай туда секреты и код. Никаких сетевых запросов.') + "\n\n" + path) != QMessageBox.StandardButton.Yes:
+                if QMessageBox.question(dialog, 'HR', T('Разрешить постоянный локальный сбор JSON в очередь приёмки? Не помещай туда секреты и код. Никаких сетевых запросов.') + "\n\n" + path) != QMessageBox.StandardButton.Yes:
                     return
                 try:
                     skill_manager.add_career_source(path)
@@ -3352,7 +3393,7 @@ class Window(QMainWindow):
         def done(text):
             self.career_report = json.loads(text)
             if self.career_report["new"]:
-                self.set_message(T('Новые карьерные карточки: ') + str(self.career_report["new"]))
+                self.set_message(T('Ожидают карьерной приёмки: ') + str(self.career_report["new"]))
         def failed(message):
             self.career_report = {"errors": [message]}
         def finished():
