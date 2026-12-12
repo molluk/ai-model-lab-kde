@@ -476,6 +476,28 @@ class SkillManagerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sm.import_career_audits([dict(audit, relevance="skip")])
 
+    def test_career_sources_explicit_opt_in_and_removal(self):
+        audit = {"format": sm.CAREER_AUDIT_FORMAT, "project": "Test", "date": "2026-12-12",
+                 "category": "personal", "milestone": "M1", "problem": "Bug", "action": "Review",
+                 "result": "Verified fix", "technologies": "Kotlin", "contribution": "User tested",
+                 "evidence": "test report", "resume_candidate": "Improved reliability", "relevance": "candidate"}
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / ".scratch" / "ai-model-lab-career"
+            folder.mkdir(parents=True)
+            (folder / "a.json").write_text(json.dumps(audit))
+            self.assertEqual(sm.collect_career_sources()["new"], 0)
+            with self.assertRaises(ValueError):
+                sm.add_career_source(Path(td))
+            identifier = sm.add_career_source(folder)
+            self.assertEqual(sm.add_career_source(folder), identifier)
+            self.assertEqual(sm.collect_career_sources()["new"], 1)
+            self.assertEqual(sm.collect_career_sources()["existing"], 1)
+            sm.remove_career_source(identifier)
+            (folder / "b.json").write_text(json.dumps(dict(audit, milestone="M2")))
+            self.assertEqual(sm.collect_career_sources()["new"], 0)
+            self.assertEqual(len(sm.memory_cards(sm.HR_KEY)), 1)
+            self.assertTrue((folder / "a.json").exists())
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

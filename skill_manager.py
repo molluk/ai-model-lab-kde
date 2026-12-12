@@ -750,7 +750,7 @@ def upgrade_hr():
     """Non-destructive update for existing HR roles; do not reset custom instructions."""
     name = "studio-career-contribution"
     result = import_skill(studio_bundle(), pick=[name])
-    if result.get("exists") or show(name).get("skill_md", "").strip() != studio_skill_text(name).strip():
+    if show(name).get("skill_md", "").strip() != studio_skill_text(name).strip():
         raise RuntimeError("HR contribution Skill differs; review before replacement")
     snapshot = roles()
     key = "hr / career agent"
@@ -1817,3 +1817,98 @@ def import_career_audits(audits):
     # Validate ALL selected records before writing; HR memory only.
     cards = [career_audit_to_memory(card) for card in audits]
     return import_memory_selection(HR_KEY, cards)
+
+
+# User-approved exact handoff folders. Each registration is private and
+# independent, so disabling one never rewrites other registrations or memory.
+def _watch_root():
+    return _private_dir("career-audit-sources")
+
+
+def _source_id(path):
+    return _digest(str(path))[:32]
+
+
+def _canonical_career_source(folder):
+    path = Path(folder).expanduser()
+    if not path.is_absolute() or not path.is_dir() or path.is_symlink():
+        raise ValueError("Select an existing regular audit handoff directory")
+    resolved = path.resolve(strict=True)
+    if resolved != path:
+        raise ValueError("Select the canonical directory, not a symlink or alias")
+    if resolved.name != "ai-model-lab-career" or resolved.parent.name != ".scratch":
+        raise ValueError("Select the project's .scratch/ai-model-lab-career directory")
+    return resolved
+
+
+def career_sources():
+    root = _watch_root()
+    result = []
+    for file in sorted(root.glob("*.json")):
+        identifier = _record_id(file.stem)
+        record = _read_private_json(file)
+        path = record.get("path")
+        if not isinstance(path, str) or identifier != _source_id(path):
+            raise ValueError("Invalid career source registration")
+        result.append({"id": identifier, "path": path})
+    return result
+
+
+def add_career_source(folder):
+    path = _canonical_career_source(folder)
+    record = {"path": str(path)}
+    identifier = _source_id(path)
+    root = _watch_root()
+    if len(career_sources()) >= 30 and not (root / (identifier + ".json")).exists():
+        raise ValueError("At most 30 approved career handoff folders")
+    target = root / (identifier + ".json")
+    try:
+        _write_private_json(target, record)
+    except FileExistsError:
+        if _read_private_json(target) != record:
+            raise RuntimeError("Career source registration conflict")
+    return identifier
+
+
+def remove_career_source(identifier):
+    _record_id(identifier)
+    root = _watch_root()
+    target = root / (identifier + ".json")
+    if not target.exists() or target.is_symlink():
+        raise ValueError("Unknown career source")
+    _read_private_json(target)
+    target.unlink()
+    return identifier
+
+
+def collect_career_sources():
+    """Local candidate-only polling. Never starts a model, sends data or deletes files."""
+    result = {"sources": 0, "new": 0, "existing": 0, "skipped": 0, "errors": []}
+    sources = career_sources()
+    if not sources:
+        return result
+    memory = _card_dir(HR_KEY)
+    for source in sources:
+        result["sources"] += 1
+        try:
+            folder = _canonical_career_source(source["path"])
+            report = read_career_audit_folder(folder)
+            result["skipped"] += len(report["skipped"])
+            result["errors"].extend({"source": source["id"], "file": e["file"], "error": e["error"]}
+                                    for e in report["errors"])
+            for row in report["cards"]:
+                # Recheck registration before each import; no implicit authorization
+                # for another project, even if it contains a similar folder.
+                if not (_watch_root() / (source["id"] + ".json")).is_file():
+                    break
+                target = memory / (row["id"] + ".json")
+                if target.exists() or target.is_symlink():
+                    if _read_private_json(target) != row["card"]:
+                        raise RuntimeError("Existing memory record differs")
+                    result["existing"] += 1
+                    continue
+                import_memory_card(HR_KEY, row["card"])
+                result["new"] += 1
+        except (ValueError, OSError, RuntimeError) as exc:
+            result["errors"].append({"source": source["id"], "error": str(exc)})
+    return result

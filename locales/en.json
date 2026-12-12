@@ -752,6 +752,15 @@
     "Карьерный аудит": "Career audit",
     "Проверь карточки. Они попадут только в приватную память HR как кандидаты, без публикации.": "Review cards. They will enter private HR memory as candidates only, without publication.",
     "Добавить HR во все распознанные команды разработки и в выбранную команду?": "Add HR to all recognized development teams and the selected team?",
-    "В команды разработки HR добавляется автоматически при сохранении.": "HR is added automatically when saving development teams."
+    "В команды разработки HR добавляется автоматически при сохранении.": "HR is added automatically when saving development teams.",
+    "Автосбор карьерного опыта": "Automatic career capture",
+    "Дождись завершения текущего сбора карточек.": "Wait for current card collection to finish.",
+    "Только разрешенные папки .scratch/ai-model-lab-career. Сбор раз в минуту при работающем AI Model Lab. Все записи остаются кандидатами.": "Only approved .scratch/ai-model-lab-career folders. Polls once a minute while AI Model Lab is running. All records remain candidates.",
+    "Добавить папку карьерного аудита": "Add career audit folder",
+    "Разрешить постоянный локальный импорт JSON из этой папки в приватную память HR? Не помещай туда секреты и код. Никаких сетевых запросов.": "Allow ongoing local JSON import from this folder into private HR memory? Do not place secrets or code there. No network requests.",
+    "Отключить источник? Уже собранный опыт сохранится.": "Disable source? Previously captured experience is preserved.",
+    "Отключить источник": "Disable source",
+    "Собрать сейчас": "Collect now",
+    "Новые карьерные карточки: ": "New career cards: "
   }
 }

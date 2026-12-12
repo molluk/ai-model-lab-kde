@@ -1590,6 +1590,8 @@ class Window(QMainWindow):
         self.last_log_path = None
         self.last_log_text = ''
         self.cache_job = None
+        self.career_job = None
+        self.career_report = None
 
         self.setWindowTitle(T('AI Model Lab — KDE · локальная лаборатория'))
         self.resize(1320, 900)
@@ -1693,6 +1695,10 @@ class Window(QMainWindow):
         self.cache_timer.timeout.connect(self.check_auto_cache_cleanup)
         self.cache_timer.start()
         QTimer.singleShot(100, self.check_auto_cache_cleanup)
+        self.career_timer = QTimer(self)
+        self.career_timer.setInterval(60_000)
+        self.career_timer.timeout.connect(self.poll_career_sources)
+        self.career_timer.start()
 
 
     def switch_language(self, _index):
@@ -3205,6 +3211,7 @@ class Window(QMainWindow):
         layout.addLayout(row)
         layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
+        layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
         layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         self.refresh_agent_tools()
         return group
@@ -3214,6 +3221,95 @@ class Window(QMainWindow):
 
     def open_agent_catalog(self):
         AgentCatalogDialog(self).exec()
+
+    def configure_career_sources(self):
+        if self.career_job is not None:
+            QMessageBox.information(self, 'HR', T('Дождись завершения текущего сбора карточек.'))
+            return
+        self.career_timer.stop()
+        try:
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Автосбор карьерного опыта'))
+            dialog.resize(780, 580)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Только разрешенные папки .scratch/ai-model-lab-career. Сбор раз в минуту при работающем AI Model Lab. Все записи остаются кандидатами.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            table = QListWidget()
+            layout.addWidget(table)
+            preview = QPlainTextEdit()
+            preview.setReadOnly(True)
+            layout.addWidget(preview)
+            def refresh():
+                table.clear()
+                for row in skill_manager.career_sources():
+                    item = QListWidgetItem(row["path"])
+                    item.setData(Qt.ItemDataRole.UserRole, row["id"])
+                    table.addItem(item)
+                preview.setPlainText(json.dumps(self.career_report or {}, ensure_ascii=False, indent=2))
+            def add():
+                path = QFileDialog.getExistingDirectory(dialog, T('Добавить папку карьерного аудита'), str(Path.home()))
+                if not path:
+                    return
+                if QMessageBox.question(dialog, 'HR', T('Разрешить постоянный локальный импорт JSON из этой папки в приватную память HR? Не помещай туда секреты и код. Никаких сетевых запросов.') + "\n\n" + path) != QMessageBox.StandardButton.Yes:
+                    return
+                try:
+                    skill_manager.add_career_source(path)
+                    refresh()
+                except Exception as exc:
+                    QMessageBox.warning(dialog, 'HR', str(exc))
+            def remove():
+                item = table.currentItem()
+                if item and QMessageBox.question(dialog, 'HR', T('Отключить источник? Уже собранный опыт сохранится.')) == QMessageBox.StandardButton.Yes:
+                    try:
+                        skill_manager.remove_career_source(item.data(Qt.ItemDataRole.UserRole))
+                        refresh()
+                    except Exception as exc:
+                        QMessageBox.warning(dialog, 'HR', str(exc))
+            row = QHBoxLayout()
+            row.addWidget(slim_btn(T('Добавить папку карьерного аудита'), add))
+            row.addWidget(slim_btn(T('Отключить источник'), remove))
+            row.addWidget(slim_btn(T('Собрать сейчас'), dialog.accept))
+            row.addWidget(slim_btn(T('Закрыть'), dialog.reject))
+            layout.addLayout(row)
+            refresh()
+            collect_now = dialog.exec() == QDialog.DialogCode.Accepted
+        except Exception as exc:
+            QMessageBox.warning(self, 'HR', str(exc))
+            collect_now = False
+        finally:
+            self.career_timer.start()
+        if collect_now:
+            self.poll_career_sources()
+
+    def poll_career_sources(self):
+        if self.career_job is not None or self.exit_requested or (
+                self.shutdown_job is not None and self.shutdown_job.isRunning()):
+            return
+        try:
+            if not skill_manager.career_sources():
+                return
+        except Exception as exc:
+            self.career_report = {"errors": [str(exc)]}
+            return
+        job = Worker(lambda: json.dumps(skill_manager.collect_career_sources(), ensure_ascii=False), self)
+        self.career_job = job
+        self.jobs.append(job)
+        def done(text):
+            self.career_report = json.loads(text)
+            if self.career_report["new"]:
+                self.set_message(T('Новые карьерные карточки: ') + str(self.career_report["new"]))
+        def failed(message):
+            self.career_report = {"errors": [message]}
+        def finished():
+            if job in self.jobs:
+                self.jobs.remove(job)
+            self.career_job = None
+            job.deleteLater()
+        job.done.connect(done)
+        job.failed.connect(failed)
+        job.finished.connect(finished)
+        job.start()
 
     def open_skill_manager(self):
         SkillManagerDialog(self).exec()
