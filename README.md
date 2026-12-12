@@ -13,6 +13,8 @@ AI Model Lab is an experimental desktop application built with **Python and Qt6*
 - **Local monitoring:** GPU load, VRAM, RAM, process status, live logs and benchmark history.
 - **AI clients and agent tools:** open a running model with **Pi** or **OpenCode**. AI Model Lab attaches a local MCP server with NVIDIA SkillSpector and Open Code Review tools, bound to the selected model and workspace ([guide](docs/AGENT_TOOLS.md)). Optional [Pi Office Bridge](docs/PI_OFFICE_BRIDGE.md) displays actual Pi sessions in Agent Office.
 - **Services:** manage compatible Open WebUI, Agent Office and ComfyUI setups, or add custom local services. Open each built-in web UI in a browser tab, regular window, or standalone Chromium-style app window without browser controls.
+- **Image tools:** experimental local [Unlimited-SVG image-to-SVG](docs/IMAGE_TO_SVG_RU.md).
+- **Agent and Skill benchmark:** controlled local comparison of baseline, role instructions and selected Skill text ([guide](docs/BENCHMARKS_RU.md)).
 - **Benchmarks v2:** run one, several or all model profiles sequentially; compare generation speed, QA, 4K/16K context recall, Kotlin + DI, tool calling and optional vision. Live overall/model/stage progress, elapsed time and ETA are built in.
 - **Model passports:** a dedicated visual tab with per-profile configuration, generation/prompt speed, VRAM/RAM peaks, power, temperature, verified context, MTP acceptance, telemetry charts, run history and two-run comparison. Missing measurements remain explicitly unavailable.
 - **Localization:** Russian and English UI; translation catalogs are extendable.
@@ -72,5 +74,3 @@ Copyright © 2026 **molluk and AI Model Lab contributors**.
 Distributed under **[PolyForm Noncommercial License 1.0.0](LICENSE)**; see [NOTICE](NOTICE) and [licensing history](docs/LICENSING_HISTORY.md). **Commercial use requires separate permission from the rightsholder(s).** This is **source-available, not OSI-defined Open Source**.
 
 The public Git history is reconstructed from release archives and disclosed as such in [HISTORY_PROVENANCE.md](docs/HISTORY_PROVENANCE.md). Separately supplied older copies may retain the rights originally granted to their recipients.
-
-- Local experimental [Unlimited-SVG image tools](docs/IMAGE_TO_SVG_RU.md) and [agent prompt benchmark](docs/BENCHMARKS_RU.md).

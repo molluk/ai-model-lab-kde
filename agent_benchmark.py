@@ -125,8 +125,15 @@ def _chat(port, alias, messages, timeout, max_tokens):
 
 
 def score(answer, expected):
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
     try:
-        actual = json.loads(answer)
+        actual = json.loads(answer, object_pairs_hook=unique_pairs)
     except (ValueError, TypeError):
         actual = None
     checks = {key: isinstance(actual, dict) and type(actual.get(key)) is type(wanted)

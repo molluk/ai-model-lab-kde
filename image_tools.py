@@ -148,6 +148,18 @@ def build_command(config: dict, image_path) -> list[str]:
     return args
 
 
+def _validate_css(value):
+    # Conservative CSS subset: block escaped/obfuscated resource syntax and
+    # at-rules, allow only fragment-local url(#id) references.
+    if "@" in value or "\\" in value:
+        raise ValueError("SVG содержит неподдерживаемый CSS")
+    for target in re.findall(r"url\s*\(([^)]*)\)", value, flags=re.IGNORECASE):
+        if not re.fullmatch(r"\s*(['\"]?)#[\w.-]+\1\s*", target):
+            raise ValueError("SVG содержит внешнюю CSS-ссылку")
+    if len(re.findall(r"url\s*\(", value, flags=re.IGNORECASE)) != len(re.findall(r"url\s*\([^)]*\)", value, flags=re.IGNORECASE)):
+        raise ValueError("SVG содержит незавершенный CSS url")
+
+
 def extract_svg(stdout: str | bytes) -> str:
     """Extract and XML-validate the first complete SVG document in CLI stdout."""
     if isinstance(stdout, bytes):
@@ -159,6 +171,8 @@ def extract_svg(stdout: str | bytes) -> str:
     if not match:
         raise ValueError("Ответ модели не содержит завершённый элемент <svg>…</svg>")
     svg = match.group(0).strip()
+    if "<?" in svg or "<!DOCTYPE" in svg.upper():
+        raise ValueError("SVG содержит XML-инструкцию")
     try:
         root = ET.fromstring(svg)
     except ET.ParseError as exc:
@@ -167,26 +181,23 @@ def extract_svg(stdout: str | bytes) -> str:
         raise ValueError("Корневой XML-элемент результата не является SVG")
     for element in root.iter():
         tag = element.tag.rsplit("}", 1)[-1].lower()
+        if element.tag.startswith("{") and not element.tag.startswith("{http://www.w3.org/2000/svg}"):
+            raise ValueError("SVG содержит стороннее пространство имен")
         if tag in {"script", "foreignobject", "animate", "animatetransform", "animatemotion", "set"}:
             raise ValueError("SVG содержит активный script или foreignObject")
         for attribute, value in element.attrib.items():
             name = attribute.rsplit("}", 1)[-1].lower()
             text_value = str(value).strip()
-            if name.startswith("on"):
-                raise ValueError("SVG содержит обработчик событий")
+            if name.startswith("on") or name == "base":
+                raise ValueError("SVG содержит обработчик событий или внешний base")
             if re.search(r"javascript\s*:", text_value, flags=re.IGNORECASE):
                 raise ValueError("SVG содержит javascript-ссылку")
             if name in {"href", "src"} and text_value and not text_value.startswith("#"):
                 raise ValueError("SVG содержит внешнюю ссылку")
-            if re.search(r"@import|url\s*\(\s*['\"]?(?!#)", text_value, flags=re.IGNORECASE):
-                # SVG commonly uses url(#gradient); allow only exact local fragment references.
-                if re.search(r"@import", text_value, flags=re.IGNORECASE) or any(
-                    not re.fullmatch(r"\s*(['\"]?)#[\w.-]+\1\s*", v)
-                    for v in re.findall(r"url\s*\(([^)]*)\)", text_value, flags=re.IGNORECASE)
-                ):
-                    raise ValueError("SVG содержит внешнюю CSS-ссылку")
-        if tag == "style" and re.search(r"@import|url\s*\(", element.text or "", flags=re.IGNORECASE):
-            raise ValueError("SVG содержит CSS-ресурс")
+            if name == "style" or re.search(r"url\s*\(", text_value, flags=re.IGNORECASE):
+                _validate_css(text_value)
+        if tag == "style":
+            _validate_css(element.text or "")
     return svg + "\n"
 
 
@@ -198,9 +209,12 @@ def save_svg(output_path, stdout: str | bytes) -> Path:
     if not path.parent.is_dir():
         raise FileNotFoundError(f"Каталог результата не существует: {path.parent}")
     svg = extract_svg(stdout)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    import tempfile
+    fd, filename = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=path.parent)
+    temp = Path(filename)
     try:
-        temp.write_text(svg, encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(svg)
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)

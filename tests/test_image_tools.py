@@ -81,10 +81,17 @@ class TestImageTools(unittest.TestCase):
             '<svg><image href="https://example.invalid/image.png"/></svg>',
             '<svg><a href="javascript:alert(1)">x</a></svg>',
             '<svg><foreignObject><div>HTML</div></foreignObject></svg>',
+            '<svg><style>@import "remote.css";</style></svg>',
+            '<svg><rect style="fill:url(remote.svg)"/></svg>',
+            '<svg xml:base="https://example.invalid/"><use href="#a"/></svg>',
         )
         for source in unsafe:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 image_tools.extract_svg(source)
+
+    def test_local_fragment_gradient_is_allowed(self):
+        text = '<svg><style>.a{fill:url(#paint)}</style><rect fill="url(#paint)"/></svg>'
+        self.assertEqual(image_tools.extract_svg(text), text + "\n")
 
     def test_save_svg_writes_validated_file(self):
         path = image_tools.save_svg(

@@ -18,12 +18,15 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 | Model passports / Паспорта моделей | [Model passports](MODEL_PASSPORTS_RU.md) | [MODEL_PASSPORTS_RU.md](MODEL_PASSPORTS_RU.md) |
 | Localization / Переводы | [LOCALIZATION.md](LOCALIZATION.md) | [LOCALIZATION.md](LOCALIZATION.md) |
 | Agent tools / Инструменты агентов | [AGENT_TOOLS.md](AGENT_TOOLS.md) | [AGENT_TOOLS_RU.md](AGENT_TOOLS_RU.md) |
+| Agent studio / Студия агентов | — | [SKILLS_RU.md](SKILLS_RU.md) |
+| Image to SVG / Векторизация изображений | — | [IMAGE_TO_SVG_RU.md](IMAGE_TO_SVG_RU.md) |
 | Pi Office Bridge | [PI_OFFICE_BRIDGE.md](PI_OFFICE_BRIDGE.md) | [PI_OFFICE_BRIDGE_RU.md](PI_OFFICE_BRIDGE_RU.md) |
 | Licensing / Лицензия | [LICENSING_GUIDE.md](LICENSING_GUIDE.md) | [LICENSING_GUIDE_RU.md](LICENSING_GUIDE_RU.md) |
 | Publishing / Публикация | [PUBLISH_TO_GITHUB.md](PUBLISH_TO_GITHUB.md) | [PUBLISH_TO_GITHUB_RU.md](PUBLISH_TO_GITHUB_RU.md) |
 
 **Project maintenance / Поддержка проекта**
 
+- [BRANCH_AUDIT_RU.md](BRANCH_AUDIT_RU.md) — интеграция feature-веток и статус Windows
 - [CHANGELOG.md](CHANGELOG.md) — version history / история версий
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contributions / участие в разработке
 - [SECURITY.md](SECURITY.md) — security / безопасность
@@ -32,5 +35,3 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 - [GITHUB_PUBLISHING_CHECKLIST.md](GITHUB_PUBLISHING_CHECKLIST.md) — publication checklist / проверка перед публикацией
 
 The authoritative license text and attribution remain at [`LICENSE`](../LICENSE) and [`NOTICE`](../NOTICE) in the repository root.
-
-| Image to SVG / Векторизация изображений | — | [IMAGE_TO_SVG_RU.md](IMAGE_TO_SVG_RU.md) |

@@ -69,9 +69,11 @@ class TestInstallerModules(unittest.TestCase):
             self.assertTrue((dest / "model_dashboard.py").is_file())
             self.assertTrue((dest / "agent_tools_mcp.py").is_file())
             self.assertTrue((dest / "skill_manager.py").is_file())
+            self.assertTrue((dest / "image_tools.py").is_file())
+            self.assertTrue((dest / "agent_benchmark.py").is_file())
             self.assertTrue((dest / "gui.py").is_file())
             subprocess.run(
-                [sys.executable, "-c", "import backend_manager; import model_catalog; import model_maintenance; import model_dashboard; import agent_tools_mcp"],
+                [sys.executable, "-c", "import backend_manager; import model_catalog; import model_maintenance; import model_dashboard; import agent_tools_mcp; import image_tools; import agent_benchmark"],
                 cwd=dest, env={**env, "PYTHONPATH": str(dest)},
                 capture_output=True, text=True, check=True, timeout=15)
             original = dest / "models.json"

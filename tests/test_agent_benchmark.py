@@ -21,6 +21,7 @@ class AgentBenchmarkTests(unittest.TestCase):
         self.assertFalse(ab.score('{"x":true}', {"x": 1})["exact"])
         self.assertFalse(ab.score('{"x":1,"y":2}', {"x": 1})["exact"])
         self.assertFalse(ab.score("bad", {"x": 1})["exact"])
+        self.assertFalse(ab.score('{"x":0,"x":1}', {"x": 1})["exact"])
 
     def test_report_errors_and_cancel(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(ab.core, "REPORTS", Path(td)), \
