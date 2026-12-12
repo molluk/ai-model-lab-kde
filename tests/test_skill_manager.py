@@ -8,6 +8,13 @@ import skill_manager as sm
 
 
 class SkillManagerTests(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        patcher = mock.patch.object(sm.core, "HOME", Path(home.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def snapshot(self):
         return {"entries": [{"name": "developer", "model": "ultra", "skills": ["keep", "audit"]},
                             {"name": "Custom Role", "description": "Custom", "skills": ["keep"]}],
@@ -316,6 +323,61 @@ class SkillManagerTests(unittest.TestCase):
         import shlex
         self.assertEqual(shlex.split(sm.team_launch_command("Studio O'Brien")),
                          ["dreamteam", "--team", "Studio O'Brien", "Описание задачи"])
+
+    def test_history_backup_and_restore_preserves_other_roles(self):
+        snap = self.snapshot()
+        with mock.patch.object(sm, "roles", return_value=snap), mock.patch.object(sm, "request") as req:
+            sm.set_agent_skills(snap, "developer", ["new"])
+            record = sm.role_history("developer")[0]
+            self.assertEqual(record["entry"], snap["entries"][0])
+            changed = dict(snap, entries=req.call_args.args[2]["settings"]["roles"])
+            req.reset_mock()
+        with mock.patch.object(sm, "roles", return_value=changed), \
+             mock.patch.object(sm, "library", return_value={"library": [{"name": "keep"}, {"name": "audit"}]}), \
+             mock.patch.object(sm, "request") as req:
+            sm.restore_role(changed, "developer", record["id"])
+            self.assertEqual(req.call_args.args[2]["settings"]["roles"], snap["entries"])
+            self.assertEqual(len(sm.role_history("developer")), 2)
+
+    def test_policy_preserves_model_and_other_skills(self):
+        snap = self.snapshot()
+        with mock.patch.object(sm, "roles", return_value=snap), mock.patch.object(sm, "request") as req:
+            sm.set_role_policy(snap, "developer", "read-only")
+            e = req.call_args.args[2]["settings"]["roles"][0]
+            self.assertEqual(e["skills"], ["keep", "audit"])
+            self.assertEqual(e["model"], "ultra")
+            self.assertIn(sm.ROLE_POLICIES["read-only"], e["instructions"])
+
+    def test_safety_preserves_complete_sections(self):
+        settings = {"skills": {"install": True, "install_proposals": True, "install_scripts": False, "max_mb": 10},
+                    "mcp": {"require_approval": False, "external": {"test": {"env": {"TOKEN": "masked"}}}}}
+        before = sm._safety_values(settings)
+        after = dict(before, **{"skills.install": False, "mcp.require_approval": True})
+        with mock.patch.object(sm, "request", return_value={"settings": settings}) as req:
+            sm.save_safety_settings(before, after)
+            put = req.call_args_list[1].args[2]["settings"]
+            self.assertEqual(put["skills"]["max_mb"], 10)
+            self.assertEqual(put["mcp"]["external"], settings["mcp"]["external"])
+            self.assertFalse(put["skills"]["install"])
+            self.assertTrue(put["mcp"]["require_approval"])
+
+    def test_memory_cards_deduplicate_review_and_keep_career_file(self):
+        card = {"format": sm.MEMORY_CARD_FORMAT, "project": "Test", "date": "2026-12-12",
+                "summary": "Verified task", "contribution": "Reviewed", "evidence": "local report"}
+        key = "HR / Career Agent"
+        root = Path(sm.career_workspace())
+        original = (root / "career-memory.md").read_text()
+        identifier = sm.import_memory_card(key, card)
+        self.assertEqual(sm.import_memory_card(key, card), identifier)
+        self.assertEqual(len(sm.memory_cards(key)), 1)
+        self.assertEqual(sm.memory_cards(key)[0]["status"], "candidate")
+        self.assertEqual(sm.review_memory_card(key, identifier, "accepted")["status"], "accepted")
+        self.assertEqual(sm.memory_cards(key)[0]["status"], "accepted")
+        self.assertEqual((root / "career-memory.md").read_text(), original)
+        with self.assertRaises(ValueError):
+            sm.review_memory_card(key, identifier, "rejected")
+        with self.assertRaises(ValueError):
+            sm.import_memory_card(key, dict(card, date="bad"))
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

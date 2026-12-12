@@ -691,6 +691,10 @@ class AgentCatalogDialog(QDialog):
              (T('Редактировать агента'), lambda: self.edit(True)), (T('Настроить Skills агента'), self.edit_skills)],
             [(T('Экспорт агентов'), self.export_agents), (T('Импорт агентов'), self.import_agents),
              (T('Память агента'), self.memory), (T('Конструктор команд'), self.open_teams)],
+            [(T('История агента'), self.history), (T('Сохранить версию агента'), self.checkpoint),
+             (T('Политика роли'), self.policy), (T('Безопасность DreamTeam'), self.safety)],
+            [(T('Карточки памяти'), self.cards), (T('Импорт карточки памяти'), self.import_card),
+             (T('Копировать протокол памяти'), self.copy_memory_protocol)],
             [(T('Агент в OpenCode'), lambda: self.export_client('opencode')),
              (T('Профиль в Pi'), lambda: self.export_client('pi')),
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
@@ -824,6 +828,107 @@ class AgentCatalogDialog(QDialog):
             self.preview.setPlainText(str(Path(data["directory"]) / data["file"]))
             QDesktopServices.openUrl(QUrl.fromLocalFile(data["directory"]))
         self.run_job(lambda: skill_manager.agent_memory_workspace(p["key"]), done)
+
+    def checkpoint(self):
+        p = self.selected()
+        if p:
+            snapshot = self.snapshot
+            self.run_job(lambda: skill_manager.checkpoint_role(snapshot, p["key"]),
+                         lambda r: self.preview.setPlainText(json.dumps(r, ensure_ascii=False, indent=2)))
+
+    def history(self):
+        p = self.selected()
+        if not p:
+            return
+        def loaded(rows):
+            if not rows:
+                self.preview.setPlainText(T('Версий пока нет'))
+                return
+            labels = [r["time"] + " · " + r["reason"] + " · " + r["id"][:8] for r in rows]
+            label, ok = QInputDialog.getItem(self, T('История агента'), T('Выбери версию'), labels, 0, False)
+            if not ok:
+                return
+            record = rows[labels.index(label)]
+            text = json.dumps(record, ensure_ascii=False, indent=2)
+            self.preview.setPlainText(text)
+            if self.confirmed(T('Восстановить выбранную версию? Текущая конфигурация будет сохранена в истории.') + "\n\n" + text):
+                snapshot = self.snapshot
+                self.run_job(lambda: skill_manager.restore_role(snapshot, p["key"], record["id"]), self.refresh)
+        self.run_job(lambda: skill_manager.role_history(p["key"]), loaded)
+
+    def policy(self):
+        p = self.selected()
+        if not p:
+            return
+        labels = ["read-only", "developer", "research", "career", "none"]
+        value, ok = QInputDialog.getItem(self, T('Политика роли'),
+                                         T('Инструкция модели, не принудительное ограничение ОС'), labels, 0, False)
+        if not ok:
+            return
+        if self.confirmed(T('Сохранить инструкцию роли? Это не песочница.') + "\n\n" +
+                          skill_manager.ROLE_POLICIES.get(value, value)):
+            snapshot = self.snapshot
+            self.run_job(lambda: skill_manager.set_role_policy(snapshot, p["key"], value), self.refresh)
+
+    def safety(self):
+        def loaded(flags):
+            rows = [(k, k, v) for k, v in flags.items()]
+            chosen = self.choose(T('Глобальные ограничения DreamTeam'), rows)
+            if chosen is None:
+                return
+            desired = {k: k in chosen for k in flags}
+            if self.confirmed(T('Изменить глобальные настройки для всех ролей DreamTeam? Это не блокирует произвольные shell-команды или сеть.')):
+                self.run_job(lambda: skill_manager.save_safety_settings(flags, desired),
+                             lambda r: self.preview.setPlainText(json.dumps(r, indent=2)))
+        self.run_job(skill_manager.safety_settings, loaded)
+
+    def copy_memory_protocol(self):
+        p = self.selected()
+        if p:
+            text = skill_manager.memory_protocol(p["key"])
+            QApplication.clipboard().setText(text)
+            self.preview.setPlainText(text)
+
+    def import_card(self):
+        p = self.selected()
+        if not p:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, T('Импорт карточки памяти'), str(Path.home()), 'JSON (*.json)')
+        if not path:
+            return
+        def loaded(card):
+            text = json.dumps(card, ensure_ascii=False, indent=2)
+            self.preview.setPlainText(text)
+            if self.confirmed(T('Добавить карточку в приватную память как кандидат? Проверь отсутствие секретов.') + "\n\n" + text):
+                self.run_job(lambda: skill_manager.import_memory_card(p["key"], card),
+                             lambda identifier: self.status.setText(identifier))
+        self.run_job(lambda: skill_manager.read_memory_card(path), loaded)
+
+    def cards(self):
+        p = self.selected()
+        if not p:
+            return
+        def loaded(rows):
+            if not rows:
+                self.preview.setPlainText(T('Карточек пока нет'))
+                return
+            labels = [r["card"]["date"] + " · " + r["status"] + " · " + r["card"]["project"] +
+                      " · " + r["id"][:8] for r in rows]
+            label, ok = QInputDialog.getItem(self, T('Карточки памяти'), T('Выбери карточку'), labels, 0, False)
+            if not ok:
+                return
+            record = rows[labels.index(label)]
+            text = json.dumps(record, ensure_ascii=False, indent=2)
+            self.preview.setPlainText(text)
+            if record["status"] != "candidate":
+                return
+            decision, ok = QInputDialog.getItem(self, T('Проверка карточки'),
+                                               T('Принятие карточки не подтверждает карьерный факт') + "\n" + text,
+                                               ["accepted", "rejected"], 0, False)
+            if ok and self.confirmed(T('Сохранить решение по карточке?') + "\n" + decision):
+                self.run_job(lambda: skill_manager.review_memory_card(p["key"], record["id"], decision),
+                             lambda r: self.preview.setPlainText(json.dumps(r, ensure_ascii=False, indent=2)))
+        self.run_job(lambda: skill_manager.memory_cards(p["key"]), loaded)
 
     def open_teams(self):
         TeamBuilderDialog(self).exec()

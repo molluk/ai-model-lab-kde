@@ -656,6 +656,26 @@
     "Имя команды скопировано": "Team name copied",
     "Импортировать команду и ее профили? Существующие данные не заменяются. Проверь пакет перед наймом.": "Import team and profiles? Existing data is not overwritten. Review the bundle before hiring.",
     "Копировать команду запуска": "Copy launch command",
-    "Команда запуска скопирована": "Launch command copied"
+    "Команда запуска скопирована": "Launch command copied",
+    "История агента": "Agent history",
+    "Сохранить версию агента": "Save agent revision",
+    "Политика роли": "Role policy",
+    "Безопасность DreamTeam": "DreamTeam safety",
+    "Карточки памяти": "Memory cards",
+    "Импорт карточки памяти": "Import memory card",
+    "Копировать протокол памяти": "Copy memory protocol",
+    "Версий пока нет": "No revisions yet",
+    "Выбери версию": "Select revision",
+    "Восстановить выбранную версию? Текущая конфигурация будет сохранена в истории.": "Restore the selected revision? The current configuration will be saved in history.",
+    "Инструкция модели, не принудительное ограничение ОС": "Model instructions, not OS-enforced restrictions",
+    "Сохранить инструкцию роли? Это не песочница.": "Save the role instruction? This is not a sandbox.",
+    "Глобальные ограничения DreamTeam": "Global DreamTeam restrictions",
+    "Изменить глобальные настройки для всех ролей DreamTeam? Это не блокирует произвольные shell-команды или сеть.": "Change global settings for all DreamTeam roles? This does not block arbitrary shell commands or network access.",
+    "Добавить карточку в приватную память как кандидат? Проверь отсутствие секретов.": "Add this card to private memory as a candidate? Check for secrets.",
+    "Карточек пока нет": "No memory cards yet",
+    "Выбери карточку": "Select card",
+    "Проверка карточки": "Review card",
+    "Принятие карточки не подтверждает карьерный факт": "Accepting a card does not confirm a career claim",
+    "Сохранить решение по карточке?": "Save the card decision?"
   }
 }
