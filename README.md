@@ -72,3 +72,5 @@ Copyright © 2026 **molluk and AI Model Lab contributors**.
 Distributed under **[PolyForm Noncommercial License 1.0.0](LICENSE)**; see [NOTICE](NOTICE) and [licensing history](docs/LICENSING_HISTORY.md). **Commercial use requires separate permission from the rightsholder(s).** This is **source-available, not OSI-defined Open Source**.
 
 The public Git history is reconstructed from release archives and disclosed as such in [HISTORY_PROVENANCE.md](docs/HISTORY_PROVENANCE.md). Separately supplied older copies may retain the rights originally granted to their recipients.
+
+- Local experimental [Unlimited-SVG image tools](docs/IMAGE_TO_SVG_RU.md) and [agent prompt benchmark](docs/BENCHMARKS_RU.md).

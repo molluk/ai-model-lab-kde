@@ -32,3 +32,5 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 - [GITHUB_PUBLISHING_CHECKLIST.md](GITHUB_PUBLISHING_CHECKLIST.md) — publication checklist / проверка перед публикацией
 
 The authoritative license text and attribution remain at [`LICENSE`](../LICENSE) and [`NOTICE`](../NOTICE) in the repository root.
+
+| Image to SVG / Векторизация изображений | — | [IMAGE_TO_SVG_RU.md](IMAGE_TO_SVG_RU.md) |

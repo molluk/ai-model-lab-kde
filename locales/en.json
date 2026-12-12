@@ -682,6 +682,19 @@
     "Подготовка карточек агентом после задачи (инструкция, не фоновая синхронизация)": "Agent prepares cards after tasks (instruction, not background sync)",
     "Изменить инструкции выбранной роли? Применяется при следующем найме.": "Change instructions of the selected role? Applies on next hire.",
     "Выбери карточки для импорта": "Select cards to import",
-    "Проверь выбранные карточки. Они будут импортированы только как кандидаты.": "Review the selected cards. They are imported as candidates only."
+    "Проверь выбранные карточки. Они будут импортированы только как кандидаты.": "Review the selected cards. They are imported as candidates only.",
+    "Benchmark агента": "Agent benchmark",
+    "Текстовый тест: baseline, роль, роль + каждый Skill, роль + все Skills. Только работающая локальная модель, без инструментов и исполнения кода.": "Text-only test: baseline, role, role + each Skill, role + all Skills. Running local model only; no tools or code execution.",
+    "Набор задач": "Task suite",
+    "Повторы": "Repeats",
+    "Таймаут запроса, с": "Request timeout, s",
+    "Выбери до пяти Skills.": "Select up to five Skills.",
+    "Запустить Benchmark": "Run benchmark",
+    "Отменить Benchmark": "Cancel benchmark",
+    "Запусти локальную модель и выбери до пяти Skills.": "Start a local model and select up to five Skills.",
+    "Передать инструкции роли и выбранные SKILL.md локальной модели для тестирования? Не включай секреты.": "Send role instructions and selected SKILL.md to the local model for testing? Do not include secrets.",
+    "Отмена после текущего запроса…": "Cancelling after current request…",
+    "🖼 Инструменты": "🖼 Tools",
+    "Unlimited-SVG — изображение → редактируемый SVG": "Unlimited-SVG — image to editable SVG"
   }
 }

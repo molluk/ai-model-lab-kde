@@ -52,6 +52,7 @@ import skill_manager
 import shutdown_manager
 import service_browser
 import image_tools
+import agent_benchmark
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -697,7 +698,8 @@ class AgentCatalogDialog(QDialog):
             [(T('Карточки памяти'), self.cards), (T('Импорт карточки памяти'), self.import_card),
              (T('Импорт папки карточек'), self.import_card_folder)],
             [(T('Копировать протокол памяти'), self.copy_memory_protocol),
-             (T('Настроить протокол памяти'), self.configure_memory_protocol)],
+             (T('Настроить протокол памяти'), self.configure_memory_protocol),
+             (T('Benchmark агента'), self.benchmark_agent)],
             [(T('Агент в OpenCode'), lambda: self.export_client('opencode')),
              (T('Профиль в Pi'), lambda: self.export_client('pi')),
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
@@ -831,6 +833,11 @@ class AgentCatalogDialog(QDialog):
             self.preview.setPlainText(str(Path(data["directory"]) / data["file"]))
             QDesktopServices.openUrl(QUrl.fromLocalFile(data["directory"]))
         self.run_job(lambda: skill_manager.agent_memory_workspace(p["key"]), done)
+
+    def benchmark_agent(self):
+        p = self.selected()
+        if p:
+            AgentBenchmarkDialog(self, p, self.available).exec()
 
     def checkpoint(self):
         p = self.selected()
@@ -1039,6 +1046,146 @@ class AgentCatalogDialog(QDialog):
                               + "\n\n" + summary):
                 self.run_job(lambda: skill_manager.import_agent_bundle(data), self.refresh)
         self.run_job(lambda: skill_manager.read_agent_bundle(path), loaded)
+
+
+class AgentBenchmarkWorker(QThread):
+    progress = Signal(str)
+    result = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, alias, profile, names, suite, repeats, timeout, parent):
+        super().__init__(parent)
+        import threading
+        self.cancel = threading.Event()
+        self.args = (alias, profile, names, suite, repeats, timeout)
+
+    def run(self):
+        try:
+            alias, profile, names, suite, repeats, timeout = self.args
+            report = agent_benchmark.run(alias, profile, agent_benchmark.load_skills(names), suite,
+                                         repeats=repeats, timeout=timeout, cancel=self.cancel,
+                                         progress=self.progress.emit)
+            self.result.emit(json.dumps(report, ensure_ascii=False))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class AgentBenchmarkDialog(QDialog):
+    def __init__(self, parent, profile, available):
+        super().__init__(parent)
+        self.setWindowTitle(T('Benchmark агента') + ' · ' + profile["display_name"])
+        self.resize(880, 670)
+        self.profile = profile
+        self.job = None
+        self.report_path = None
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Текстовый тест: baseline, роль, роль + каждый Skill, роль + все Skills. Только работающая локальная модель, без инструментов и исполнения кода.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.model = QComboBox()
+        for model in agent_benchmark.ready_models():
+            self.model.addItem(f"{model['alias']} · :{model['port']}", model["alias"])
+        self.suite = QComboBox()
+        for suite in agent_benchmark.TASKS:
+            self.suite.addItem(suite, suite)
+        self.repeats = QSpinBox()
+        self.repeats.setRange(1, 3)
+        self.timeout = QSpinBox()
+        self.timeout.setRange(5, 180)
+        self.timeout.setValue(60)
+        form = QFormLayout()
+        form.addRow(T('Модель'), self.model)
+        form.addRow(T('Набор задач'), self.suite)
+        form.addRow(T('Повторы'), self.repeats)
+        form.addRow(T('Таймаут запроса, с'), self.timeout)
+        layout.addLayout(form)
+        self.skills = QListWidget()
+        for name in profile["skills"]:
+            item = QListWidgetItem(name + ('' if name in available else ' [missing]'))
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            if name in available:
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Unchecked)
+            else:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.skills.addItem(item)
+        layout.addWidget(self.skills, 1)
+        self.status = QLabel(T('Выбери до пяти Skills.'))
+        layout.addWidget(self.status)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 2)
+        row = QHBoxLayout()
+        self.start = slim_btn(T('Запустить Benchmark'), self.start_run)
+        self.stop = slim_btn(T('Отменить Benchmark'), self.cancel_run)
+        self.stop.setEnabled(False)
+        self.open = slim_btn(T('Открыть отчёт'), self.open_report)
+        self.open.setEnabled(False)
+        for button in (self.start, self.stop, self.open, slim_btn(T('Закрыть'), self.reject)):
+            row.addWidget(button)
+        layout.addLayout(row)
+
+    def start_run(self):
+        if self.job:
+            return
+        alias = self.model.currentData()
+        names = [self.skills.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.skills.count())
+                 if self.skills.item(i).checkState() == Qt.CheckState.Checked]
+        if not alias or len(names) > agent_benchmark.MAX_SKILLS:
+            QMessageBox.warning(self, 'Benchmark', T('Запусти локальную модель и выбери до пяти Skills.'))
+            return
+        if QMessageBox.question(self, 'Benchmark', T('Передать инструкции роли и выбранные SKILL.md локальной модели для тестирования? Не включай секреты.')) != QMessageBox.StandardButton.Yes:
+            return
+        self.preview.clear()
+        self.report_path = None
+        self.open.setEnabled(False)
+        self.start.setEnabled(False)
+        self.stop.setEnabled(True)
+        for control in (self.model, self.suite, self.repeats, self.timeout, self.skills):
+            control.setEnabled(False)
+        self.job = AgentBenchmarkWorker(alias, self.profile, names, self.suite.currentData(),
+                                        self.repeats.value(), self.timeout.value(), self)
+        self.job.progress.connect(self.status.setText)
+        self.job.result.connect(self.show_result)
+        self.job.failed.connect(self.status.setText)
+        self.job.finished.connect(self.finish)
+        self.job.start()
+
+    def show_result(self, value):
+        report = json.loads(value)
+        self.report_path = report["report_path"]
+        self.open.setEnabled(True)
+        self.status.setText(report["status"] + ' · ' + self.report_path)
+        self.preview.setPlainText(json.dumps({"summary": report["summary"], "error": report.get("error")},
+                                             ensure_ascii=False, indent=2))
+
+    def finish(self):
+        job, self.job = self.job, None
+        job.deleteLater()
+        self.start.setEnabled(True)
+        self.stop.setEnabled(False)
+        for control in (self.model, self.suite, self.repeats, self.timeout, self.skills):
+            control.setEnabled(True)
+
+    def cancel_run(self):
+        if self.job:
+            self.job.cancel.set()
+            self.stop.setEnabled(False)
+            self.status.setText(T('Отмена после текущего запроса…'))
+
+    def open_report(self):
+        if self.report_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.report_path))
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job:
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
 
 class TeamBuilderDialog(QDialog):
