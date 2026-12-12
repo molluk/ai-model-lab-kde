@@ -1344,6 +1344,8 @@ class AgentDashboardDialog(QDialog):
         controls.addWidget(self.reload)
         self.refresh_button = slim_btn(T('Обновить'), self.refresh)
         controls.addWidget(self.refresh_button)
+        self.trace_button = slim_btn(T('Трассировка агентов'), self.trace_report)
+        controls.addWidget(self.trace_button)
         controls.addWidget(slim_btn(T('Открыть DreamTeam'), self.open_session))
         layout.addLayout(controls)
         self.agents = QTableWidget(0, 10)
@@ -1372,6 +1374,7 @@ class AgentDashboardDialog(QDialog):
         self.session.setEnabled(False)
         self.reload.setEnabled(False)
         self.refresh_button.setEnabled(False)
+        self.trace_button.setEnabled(False)
         self.job = Worker(lambda: json.dumps(fn(), ensure_ascii=False), self)
         self.after = after
         self.result = None
@@ -1393,6 +1396,7 @@ class AgentDashboardDialog(QDialog):
         self.session.setEnabled(True)
         self.reload.setEnabled(True)
         self.refresh_button.setEnabled(True)
+        self.trace_button.setEnabled(True)
         if self.error:
             self.agents.setRowCount(0)
             self.tasks.setRowCount(0)
@@ -1427,7 +1431,57 @@ class AgentDashboardDialog(QDialog):
     def refresh(self):
         sid = self.session.currentData()
         if sid:
-            self.submit(lambda: skill_manager.session_dashboard(sid), self.show_state)
+            self.submit(lambda: skill_manager.session_dashboard_extended(sid), self.show_state)
+
+    def trace_report(self):
+        sid = self.session.currentData()
+        if sid:
+            self.submit(lambda: skill_manager.session_trace_report(sid), self.show_traces)
+
+    def show_traces(self, report):
+        if not report.get("available"):
+            QMessageBox.information(self, 'DreamTeam', report.get("reason", "Unavailable"))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Трассировка агентов'))
+        dialog.resize(1120, 690)
+        layout = QVBoxLayout(dialog)
+        totals = report["totals"]
+        def number(key):
+            return str(totals[key]) if totals.get(key) is not None else "—"
+        note = QLabel(T('Сохранённые трассы: ') + number("traces") + " · LLM: " + number("llm_calls") +
+                      " · Tools: " + number("tool_calls") + " · " + T('Ошибки: ') + number("errors") +
+                      "\n" + T('Токены вход') + ": " + number("input_tokens") + " · " +
+                      T('Токены выход') + ": " + number("output_tokens") +
+                      "\n" + T('Счётчики только по сохранённым трассам; длительность трассы не равна времени LLM.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        tabs = QTabWidget()
+        layout.addWidget(tabs)
+        def table(title, rows, headers, keys):
+            widget = QTableWidget(0, len(keys))
+            widget.setHorizontalHeaderLabels(headers)
+            widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            widget.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            self.fill(widget, [[row.get(k) for k in keys] for row in rows])
+            tabs.addTab(widget, title)
+        table(T('Последние 100 трасс'), report["recent"],
+              ["ID", T('Агент'), T('Модель'), T('Статус'), T('Задачи'), "LLM", "Tools",
+               T('Ошибки'), T('Токены вход'), T('Токены выход'), "ms"],
+              ["id", "agent", "model", "status", "tasks", "llm_calls", "tool_calls", "errors",
+               "input_tokens", "output_tokens", "duration_ms"])
+        table(T('Инструменты'), report["tools"], [T('Название'), T('Вызовы'), T('Ошибки'), "avg ms", "max ms"],
+              ["name", "calls", "errors", "avg_ms", "max_ms"])
+        table(T('Модели'), report["models"], [T('Модель'), T('Вызовы'), T('Ошибки'), "avg ms", T('Токены выход')],
+              ["name", "calls", "errors", "avg_ms", "output_tokens"])
+        layout.addWidget(slim_btn(T('Закрыть'), dialog.accept))
+        # Suspend auto-refresh while the user examines the immutable snapshot.
+        self.timer.stop()
+        try:
+            dialog.exec()
+        finally:
+            if self.auto.isChecked():
+                self.timer.start()
 
     @staticmethod
     def fill(table, values):
@@ -1447,6 +1501,12 @@ class AgentDashboardDialog(QDialog):
                                for t in state["tasks"]])
         text = T('Агенты: ') + str(len(state["agents"])) + " · " + T('Задачи: ') + str(len(state["tasks"]))
         text += " · " + T('Ревью пользователя: ') + str(len(state["user_reviews"]))
+        limit = state.get("max_parallel_llm_calls")
+        text += " · " + T('Лимит LLM сессии: ') + (str(limit) if limit is not None else "—")
+        if limit is not None and limit != 1:
+            text += "\n" + T('Сессия не в однопоточном режиме.')
+        if state.get("execution_error"):
+            text += "\n" + state["execution_error"]
         if state["paused"]:
             text += " · " + T('Пауза')
         if state["auto_reply"]:

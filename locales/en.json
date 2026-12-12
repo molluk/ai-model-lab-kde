@@ -806,6 +806,14 @@
     "Однопоточный режим DreamTeam": "Sequential DreamTeam execution",
     "Текущий лимит LLM-запросов: ": "Current LLM request limit: ",
     "Однопоточный режим уже установлен.": "Sequential mode already enabled.",
-    "Установить глобальный лимит 1? Настройки отдельной сессии могут отличаться.": "Set the global limit to 1? Session overrides may differ."
+    "Установить глобальный лимит 1? Настройки отдельной сессии могут отличаться.": "Set the global limit to 1? Session overrides may differ.",
+    "Трассировка агентов": "Agent traces",
+    "Сохранённые трассы: ": "Stored traces: ",
+    "Ошибки: ": "Errors: ",
+    "Счётчики только по сохранённым трассам; длительность трассы не равна времени LLM.": "Counts cover retained traces only; trace duration is not LLM latency.",
+    "Последние 100 трасс": "Latest 100 traces",
+    "Вызовы": "Calls",
+    "Лимит LLM сессии: ": "Session LLM limit: ",
+    "Сессия не в однопоточном режиме.": "Session is not in sequential mode."
   }
 }

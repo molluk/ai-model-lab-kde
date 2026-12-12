@@ -36,7 +36,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 def request(method, path, payload=None, *, timeout=15):
     session_state = method == "GET" and payload is None and re.fullmatch(
-        r"/s/[a-z0-9][a-z0-9-]{0,63}/api/state", path)
+        r"/s/[a-z0-9][a-z0-9-]{0,63}/api/(?:state|traces\?limit=100|traces/stats)", path)
     if not path.startswith("/api/") and not session_state:
         raise ValueError("Invalid DreamTeam API path")
     headers = {"Accept": "application/json"}
@@ -889,11 +889,13 @@ STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys((*skills, *{
 STARTER_SOURCES = (
     ("addyosmani/agent-skills", ("debugging-and-error-recovery", "code-review-and-quality", "planning-and-task-breakdown", "test-driven-development", "api-and-interface-design",
         "context-engineering", "accessibility-engineering", "observability-and-instrumentation",
-        "git-workflow-and-versioning", "code-simplification", "documentation-and-adrs")),
-    ("pablitoarango/android-skills", ("android-architecture", "android-coroutines", "gradle-build-logic", "gradle-build-performance", "android-testing")),
-    ("petrkindlmann/qa-skills", ("mobile-testing", "api-testing", "bug-reproduction")),
+        "git-workflow-and-versioning", "code-simplification", "documentation-and-adrs",
+        "source-driven-development", "spec-driven-development", "incremental-implementation",
+        "doubt-driven-development")),
+    ("pablitoarango/android-skills", ("android-architecture", "android-coroutines", "gradle-build-logic", "gradle-build-performance", "android-testing", "android-emulator")),
+    ("petrkindlmann/qa-skills", ("mobile-testing", "api-testing", "bug-reproduction", "risk-based-testing")),
     ("openqa-cn/codexqa", ("codexqa-rootcause-analyzer", "codexqa-change-analysis")),
-    ("android/skills", ("anr-audit-and-fix", "r8-analyzer", "android-cli", "android-intent-security", "android-permissions-security", "android-profiler")),
+    ("android/skills", ("anr-audit-and-fix", "r8-analyzer", "android-cli", "android-intent-security", "android-permissions-security", "android-profiler", "testing-setup")),
     ("vignzpie/resume-agent-skills", ("career-profile-builder", "resume-tailor")),
     ("obra/superpowers", ("systematic-debugging", "verification-before-completion", "dispatching-parallel-agents", "receiving-code-review")),
 )
@@ -2454,7 +2456,8 @@ def studio_profile_matrix(snapshot, installed):
                      "exists": role is not None, "hidden": bool(role and role.get("hidden")),
                      "recommended": recommended, "assigned": current,
                      "not_assigned": sorted(set(recommended) - set(current)),
-                     "missing_library": sorted(set(current + recommended) - set(installed))})
+                     "missing_library": sorted(set(current + recommended) - set(installed)),
+                     "sequential_policy_conflicts": sorted(set(current) & {"dispatching-parallel-agents"})})
     return rows
 
 
@@ -2535,6 +2538,22 @@ for _key, _extra in {
     "инженер ии": ("context-engineering",),
 }.items():
     EXTERNAL_ROLE_SKILLS[_key] += _extra
+
+# Parallel-agent instructions conflict with our sequential inference policy.
+# Do not remove already assigned user Skills; flag the conflict in the matrix.
+EXTERNAL_ROLE_SKILLS["оркестратор"] = tuple(
+    n for n in EXTERNAL_ROLE_SKILLS["оркестратор"] if n != "dispatching-parallel-agents")
+for _key, _extra in {
+    "researcher": ("source-driven-development",),
+    "analyst": ("spec-driven-development",),
+    "architect": ("spec-driven-development", "source-driven-development"),
+    "developer": ("incremental-implementation", "source-driven-development"),
+    "reviewer": ("doubt-driven-development",),
+    "tester": ("risk-based-testing", "testing-setup", "android-emulator"),
+    "android-инженер": ("source-driven-development", "android-emulator", "testing-setup"),
+    "оркестратор": ("spec-driven-development", "context-engineering"),
+}.items():
+    EXTERNAL_ROLE_SKILLS[_key] = tuple(dict.fromkeys((*EXTERNAL_ROLE_SKILLS[_key], *_extra)))
 
 
 def _reviewable_markdown(root, name):
@@ -2746,7 +2765,7 @@ def workflow_text(snapshot, record):
         "For an implementation goal, use this dependency plan (not a fixed LLM invocation trace):",
     ]
     for stage in stages:
-        if not stage["required"] and not stage["roles"]:
+        if not stage["required"] and not stage["required_for"] and not stage["roles"]:
             continue
         assignees = ", ".join(stage["roles"]) or "select an appropriate independent role or report blocked"
         lines.append(stage["id"] + " <- " + (", ".join(stage["depends_on"]) or "start") +
@@ -2812,7 +2831,7 @@ def dashboard_view(data):
     return {"agents": agents, "tasks": rows,
             "mode": swarm.get("mode"), "paused": swarm.get("paused"),
             "auto_reply": swarm.get("auto_reply"), "independent_review": swarm.get("independent_review"),
-            "clarify": swarm.get("clarify"),
+            "clarify": swarm.get("clarify"), "tracing": swarm.get("tracing"),
             "user_reviews": [t["id"] for t in rows if t["status"] == "review"
                              and str(t["reviewer"] or "").casefold() == "user"]}
 
@@ -2849,3 +2868,58 @@ def set_sequential_execution(expected):
     if execution_settings() != 1:
         raise RuntimeError("Sequential execution setting readback differs")
     return {"max_parallel_llm_calls": 1, "scope": "global default; existing session overrides may differ"}
+
+
+def session_execution_settings(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", sid):
+        raise ValueError("Invalid session ID")
+    response = request("GET", "/api/sessions/" + sid)
+    summary, config = response.get("session"), response.get("config")
+    if (not isinstance(summary, dict) or not isinstance(config, dict) or
+            summary.get("id") != sid or summary.get("config_error")):
+        raise RuntimeError("Effective DreamTeam session configuration unavailable")
+    return _execution_value(config)
+
+
+def dashboard_trace_view(stats, recent):
+    """Metadata only. Never return triggers, prompts, tool arguments or raw output."""
+    traces = recent.get("traces")
+    if not isinstance(traces, list) or not isinstance(stats.get("tools"), list) or not isinstance(stats.get("models"), list):
+        raise RuntimeError("DreamTeam trace schema unavailable")
+    counters = ("traces", "llm_calls", "tool_calls", "errors", "input_tokens", "output_tokens",
+                "cache_read_tokens", "cache_write_tokens")
+    totals = {key: _dashboard_int(stats.get(key)) for key in counters}
+    rows = []
+    for trace in traces[:100]:
+        if not isinstance(trace, dict):
+            continue
+        row = {key: trace.get(key) for key in ("id", "agent", "model", "kind", "status", "tasks", "started_at")}
+        row.update({key: _dashboard_int(trace.get(key)) for key in (
+            "llm_calls", "tool_calls", "errors", "input_tokens", "output_tokens", "duration_ms")})
+        rows.append(row)
+    def metadata(items, keys):
+        return [{key: row.get(key) for key in keys} for row in items if isinstance(row, dict)]
+    return {"totals": totals, "recent": rows,
+            "tools": metadata(stats["tools"], ("name", "calls", "errors", "avg_ms", "max_ms")),
+            "models": metadata(stats["models"], ("name", "calls", "errors", "avg_ms", "output_tokens"))}
+
+
+def session_trace_report(sid):
+    state = session_dashboard(sid)
+    if state.get("tracing") is not True:
+        return {"available": False, "reason": "Tracing is disabled or unavailable; no complete call counts can be inferred."}
+    prefix = "/s/" + sid + "/api/traces"
+    report = dashboard_trace_view(request("GET", prefix + "/stats"),
+                                  request("GET", prefix + "?limit=100"))
+    report["available"] = True
+    return report
+
+
+def session_dashboard_extended(sid):
+    state = session_dashboard(sid)
+    try:
+        state["max_parallel_llm_calls"] = session_execution_settings(sid)
+    except (RuntimeError, ValueError, OSError) as exc:
+        state["max_parallel_llm_calls"] = None
+        state["execution_error"] = str(exc)
+    return state

@@ -692,6 +692,29 @@ class SkillManagerTests(unittest.TestCase):
                 sm.set_sequential_execution(2)
             req.assert_called_once()
 
+    def test_trace_view_does_not_expose_payloads_or_invent_counts(self):
+        stats = {"traces": 1, "llm_calls": 2, "tools": [{"name": "read", "calls": 1, "input": "private"}],
+                 "models": [{"name": "local", "calls": 2, "avg_ms": 42}]}
+        recent = {"traces": [{"id": 1, "agent": "Dev", "llm_calls": 2, "duration_ms": 100,
+                              "trigger": "private", "input": "secret"}]}
+        result = sm.dashboard_trace_view(stats, recent)
+        self.assertEqual(result["totals"]["llm_calls"], 2)
+        self.assertIsNone(result["totals"]["tool_calls"])
+        self.assertNotIn("trigger", result["recent"][0])
+        self.assertNotIn("input", result["tools"][0])
+        with mock.patch.object(sm, "session_dashboard", return_value={"tracing": False}), \
+             mock.patch.object(sm, "request") as req:
+            self.assertFalse(sm.session_trace_report("active")["available"])
+            req.assert_not_called()
+
+    def test_session_execution_is_effective_and_validated(self):
+        payload = {"session": {"id": "active"}, "config": {"agents": {"max_parallel_llm_calls": 3}}}
+        with mock.patch.object(sm, "request", return_value=payload) as req:
+            self.assertEqual(sm.session_execution_settings("active"), 3)
+            req.assert_called_once_with("GET", "/api/sessions/active")
+        with self.assertRaises(ValueError):
+            sm.session_execution_settings("../invalid")
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")
