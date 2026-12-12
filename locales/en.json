@@ -899,6 +899,19 @@
     "Проект карточки не совпадает с выбранным.": "Card project differs from selection.",
     "Подтвердить решение по выбранной карточке?": "Confirm decision for selected card?",
     "Подобрать знания": "Suggest knowledge",
-    "Выбери только необходимые принятые записи. Источники нужно перепроверить.": "Choose only necessary accepted records. Verify sources again."
+    "Выбери только необходимые принятые записи. Источники нужно перепроверить.": "Choose only necessary accepted records. Verify sources again.",
+    "Сократить контекст": "Compact context",
+    "Восстановить контекст": "Restore context",
+    "Нет необязательных блоков для архивации.": "No optional blocks to archive.",
+    "Отметь только устаревшие или дублирующие необязательные блоки. Требования и источники не изменяются. Оригинал сохранится локально.": "Select only obsolete or duplicate optional blocks. Requirements and sources remain unchanged. The original is saved locally.",
+    "Дубликат": "Duplicate",
+    "Причина архивации": "Archive reason",
+    "Предпросмотр сокращённого контекста": "Compacted context preview",
+    "Контекст сохранён в контрольной точке": "Context saved in checkpoint",
+    "Контрольная точка в карточке не найдена.": "No checkpoint found in the card.",
+    "Восстановить исходную карточку?": "Restore original card?",
+    "Следить за контекстом": "Monitor context",
+    "Проверить необходимость сокращения": "Review need for compaction",
+    "Непроверенный лимит": "Unverified capacity"
   }
 }

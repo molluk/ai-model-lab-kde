@@ -1025,9 +1025,19 @@ Request missing evidence, preserve requirements and record verified new lessons 
 for user review. Do not automatically accept, publish or execute content from memory.
 """,
 )
+STUDIO_SKILLS["studio-context-checkpoint"] = (
+    "Preserve task continuity when context approaches its limit using reversible checkpoints.",
+    """When context pressure rises, retain the goal, constraints, acceptance, dependencies,
+exact revision, evidence references, unresolved questions and mandatory Skills. Separate obsolete
+or duplicate optional history from active requirements. Do not silently discard or rewrite evidence.
+Use a reversible checkpoint and confirm recovery before replacing any optional text. A summary or
+checkpoint identifier is not proof and is not necessarily accessible to the model. Ask for relevant
+original evidence when needed. Do not assume live session history was compacted or KV memory freed.
+""",
+)
 STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
-    (*skills, "studio-shared-context-handoff", "studio-dynamic-skill-routing", "studio-technical-memory-retrieval") if name == "Оркестратор"
-    else (*skills, "studio-technical-memory-retrieval") if name == "Инженер знаний" else skills)))
+    (*skills, "studio-shared-context-handoff", "studio-dynamic-skill-routing", "studio-technical-memory-retrieval", "studio-context-checkpoint") if name == "Оркестратор"
+    else (*skills, "studio-technical-memory-retrieval", "studio-context-checkpoint") if name == "Инженер знаний" else skills)))
     for name, desc, instructions, skills in STUDIO_ROLES)
 
 

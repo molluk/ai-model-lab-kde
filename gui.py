@@ -58,6 +58,7 @@ import context_budget
 import context_handoff
 import skill_selector
 import agent_memory
+import context_compaction
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1753,6 +1754,16 @@ class AgentDashboardDialog(QDialog):
         self.fill(table, [[row.get(k) for k in ("profile", "alias", "slot_context", "configured_context",
                   "largest_agent_context", "max_output", "recommended_context", "warnings")] for row in report["models"]])
         layout.addWidget(table, 1)
+        pressure_labels = {"normal": T('Нормально'), "monitor": T('Следить за контекстом'),
+                           "review_context": T('Проверить необходимость сокращения'), "unknown": T('Неизвестно')}
+        for model in report["models"]:
+            pressure = context_compaction.pressure(model)
+            ratio = pressure["ratio"]
+            capacity_kind = T('Контекст слота') if pressure["verified_slot"] else T('Непроверенный лимит')
+            label = QLabel(f"{model.get('profile', '?')} · {pressure_labels[pressure['status']]} · " +
+                           (f"{ratio * 100:.1f}% · " if ratio is not None else "") + capacity_kind)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(label)
         preview = QPlainTextEdit(json.dumps(report, ensure_ascii=False, indent=2))
         preview.setReadOnly(True)
         layout.addWidget(preview, 1)
@@ -2172,6 +2183,10 @@ class ContextHandoffDialog(QDialog):
                               (T('Копировать инструкцию'), self.copy), (T('Закрыть'), self.reject)]:
             row.addWidget(slim_btn(title, action))
         layout.addLayout(row)
+        compaction_row = QHBoxLayout()
+        compaction_row.addWidget(slim_btn(T('Сократить контекст'), self.compact_context))
+        compaction_row.addWidget(slim_btn(T('Восстановить контекст'), self.restore_context))
+        layout.addLayout(compaction_row)
         self.recipient.currentIndexChanged.connect(self.show_skills)
         self.draft.textChanged.connect(self.preview.clear)
         self.reset()
@@ -2219,6 +2234,88 @@ class ContextHandoffDialog(QDialog):
             self.preview.clear()
             self.status.setText(str(exc))
             return None
+
+    def compact_context(self):
+        checked = self.check()
+        if not checked:
+            return
+        try:
+            card = checked["card"]
+            rows = context_compaction.blocks(card["optional_context"])
+            if not rows:
+                raise ValueError(T('Нет необязательных блоков для архивации.'))
+            dialog = QDialog(self)
+            dialog.setWindowTitle('Context Compaction Engine')
+            dialog.resize(880, 650)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Отметь только устаревшие или дублирующие необязательные блоки. Требования и источники не изменяются. Оригинал сохранится локально.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            items = QListWidget()
+            layout.addWidget(items, 2)
+            text = QPlainTextEdit()
+            text.setReadOnly(True)
+            layout.addWidget(text, 3)
+            for r in rows:
+                label = f"{r['index'] + 1} · {r['bytes']} B · " + r["text"][:100].replace("\n", " ")
+                if r["duplicate"]:
+                    label += " · " + T('Дубликат')
+                item = QListWidgetItem(label)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Unchecked)
+                items.addItem(item)
+            items.currentRowChanged.connect(lambda i: text.setPlainText(rows[i]["text"] if 0 <= i < len(rows) else ""))
+            items.setCurrentRow(0)
+            reason = QLineEdit()
+            reason.setPlaceholderText(T('Причина архивации'))
+            layout.addWidget(reason)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            indices = [r["index"] for i, r in enumerate(rows) if items.item(i).checkState() == Qt.CheckState.Checked]
+            plan = context_compaction.plan(self.team, self.profiles, card, indices, reason.text())
+            preview = QDialog(self)
+            preview.setWindowTitle(T('Предпросмотр сокращённого контекста'))
+            preview.resize(880, 620)
+            p_layout = QVBoxLayout(preview)
+            p_layout.addWidget(QLabel(f"{plan['before_bytes']} B → {plan['after_bytes']} B · " +
+                                     T('Точное число токенов неизвестно')))
+            p_text = QPlainTextEdit(json.dumps(plan["compacted"], ensure_ascii=False, indent=2))
+            p_text.setReadOnly(True)
+            p_layout.addWidget(p_text)
+            p_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            p_buttons.accepted.connect(preview.accept)
+            p_buttons.rejected.connect(preview.reject)
+            p_layout.addWidget(p_buttons)
+            if preview.exec() != QDialog.DialogCode.Accepted:
+                return
+            saved = context_compaction.save(self.team, self.profiles, card, indices, reason.text())
+            self.draft.setPlainText(json.dumps(saved["compacted"], ensure_ascii=False, indent=2))
+            self.check()
+            self.status.setText(T('Контекст сохранён в контрольной точке') + ' · ' + saved["id"])
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def restore_context(self):
+        checked = self.check()
+        if not checked:
+            return
+        try:
+            card = checked["card"]
+            import re
+            matches = re.findall(re.escape(context_compaction.MARKER) + r"([0-9a-f]{32})\.", card["optional_context"])
+            if len(matches) != 1:
+                raise ValueError(T('Контрольная точка в карточке не найдена.'))
+            restored = context_compaction.restore(self.team, self.profiles, card, matches[0])
+            if QMessageBox.question(self, 'Context Compaction Engine', T('Восстановить исходную карточку?')) != QMessageBox.StandardButton.Yes:
+                return
+            self.draft.setPlainText(json.dumps(restored, ensure_ascii=False, indent=2))
+            self.check()
+        except Exception as exc:
+            self.status.setText(str(exc))
 
     def select_memory(self):
         checked = self.check()

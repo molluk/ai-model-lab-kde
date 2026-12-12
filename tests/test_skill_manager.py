@@ -514,7 +514,8 @@ class SkillManagerTests(unittest.TestCase):
     def test_studio_assignments_cover_all_roles_and_are_first_party(self):
         assignments = sm.studio_assignments()
         self.assertEqual(len(assignments), 19)
-        self.assertEqual(len(sm.STUDIO_SKILLS), 49)
+        self.assertEqual(len(sm.STUDIO_SKILLS), 50)
+        self.assertIn("studio-context-checkpoint", assignments["оркестратор"])
         self.assertIn("studio-technical-memory-retrieval", assignments["оркестратор"])
         self.assertIn("studio-dynamic-skill-routing", assignments["оркестратор"])
         self.assertIn("studio-shared-context-handoff", assignments["оркестратор"])
