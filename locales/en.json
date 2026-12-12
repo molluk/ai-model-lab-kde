@@ -865,6 +865,12 @@
     "Рекомендуемый контекст": "Recommended context",
     "Предупреждения": "Warnings",
     "Benchmark: baseline, роль, роль + каждый Skill, роль + все Skills. Набор code-repair проверяет точные исправления синтетического кода без его исполнения. Только работающая локальная модель.": "Benchmark: baseline, role, role + each Skill, role + all Skills. Code-repair checks exact synthetic code changes without executing code. Running local model only.",
-    "Останови параллельные запросы других клиентов перед тестированием.": "Stop concurrent requests from other clients before benchmarking."
+    "Останови параллельные запросы других клиентов перед тестированием.": "Stop concurrent requests from other clients before benchmarking.",
+    "Последовательное сравнение контекста ролей: компактный, архив 4 и 16 КиБ. Это синтетический тест, не живой запуск DreamTeam.": "Sequential role context comparison: compact, 4 and 16 KiB archive. Synthetic test, not a live DreamTeam run.",
+    "Включить все назначенные Skills": "Include all assigned Skills",
+    "Лимит выходных токенов": "Output token limit",
+    "Запусти локальную модель.": "Start a local model.",
+    "Передать инструкции команды локальной модели? Не включай секреты.": "Send team instructions to the local model? Do not include secrets.",
+    "Запросы": "Requests"
   }
 }
