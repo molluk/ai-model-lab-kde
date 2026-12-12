@@ -764,6 +764,10 @@
     "Новые карьерные карточки: ": "New career cards: ",
     "Развернуть профили студии": "Deploy studio profiles",
     "Матрица агентов и Skills": "Agent and Skill matrix",
-    "Установить собственные Skills, дополнить роли студии и добавить недостающие команды? Существующие модели, инструкции и сторонние Skills сохраняются.": "Install first-party Skills, extend studio roles and add missing teams? Existing models, instructions and third-party Skills are preserved."
+    "Установить собственные Skills, дополнить роли студии и добавить недостающие команды? Существующие модели, инструкции и сторонние Skills сохраняются.": "Install first-party Skills, extend studio roles and add missing teams? Existing models, instructions and third-party Skills are preserved.",
+    "Рекомендуемые Skills роли": "Recommended role Skills",
+    "Нет доступных рекомендаций для подключения. Проверь отчёт и библиотеку.": "No available recommendations to attach. Check the report and library.",
+    "Проверка содержимого Skills": "Review Skill contents",
+    "Проверь все файлы. Сторонние инструкции могут быть вредоносными даже без скриптов. Подтверждение подключает только выбранные Skills.": "Review all files. Third-party instructions may be malicious even without scripts. Confirmation attaches selected Skills only."
   }
 }

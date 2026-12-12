@@ -2157,13 +2157,15 @@ def apply_studio_profiles():
     entries, report = studio_profile_plan(snapshot)
     _commit_roles(snapshot, entries)
     report["hr"] = hr_result
-    report["status"] = "complete"
+    report["status"] = "partial" if report["skipped"] else "complete"
     try:
         snapshot = team_snapshot()
         teams, changed = career_team_plan(snapshot)
         _commit_teams(snapshot, teams)
         report["teams_updated"] = changed
         report["presets"] = install_team_presets()
+        if report["presets"]["unavailable"]:
+            report["status"] = "partial"
     except Exception as exc:
         report["status"] = "partial"
         report["team_error"] = str(exc)
@@ -2173,3 +2175,84 @@ def apply_studio_profiles():
 def studio_matrix():
     installed = {e["name"] for e in library()["library"] if not e.get("error")}
     return studio_profile_matrix(roles(), installed)
+
+
+# Recommendations only. A matching name does not establish provenance or safety.
+# Review all local Markdown files and check the exact content again before attaching.
+EXTERNAL_ROLE_SKILLS = {
+    "generalist": ("planning-and-task-breakdown", "verification-before-completion"),
+    "developer": ("debugging-and-error-recovery", "test-driven-development", "verification-before-completion"),
+    "tester": ("test-driven-development", "mobile-testing", "api-testing", "bug-reproduction", "android-testing"),
+    "reviewer": ("code-review-and-quality", "codexqa-change-analysis", "verification-before-completion"),
+    "analyst": ("planning-and-task-breakdown",),
+    "architect": ("android-architecture", "planning-and-task-breakdown", "codexqa-change-analysis"),
+    "researcher": ("systematic-debugging",),
+    "writer": ("verification-before-completion",),
+    "оркестратор": ("planning-and-task-breakdown", "verification-before-completion"),
+    "android-инженер": ("android-architecture", "android-coroutines", "gradle-build-logic",
+                        "android-testing", "android-cli"),
+    "ux/ui-инженер": ("mobile-testing",),
+    "безопасник": ("code-review-and-quality",),
+    "инженер релизов": ("gradle-build-logic", "r8-analyzer", "verification-before-completion"),
+    "инженер диагностики": ("systematic-debugging", "codexqa-rootcause-analyzer", "bug-reproduction",
+                            "anr-audit-and-fix"),
+    "инженер производительности": ("gradle-build-performance", "anr-audit-and-fix", "r8-analyzer"),
+    "инженер знаний": ("codexqa-change-analysis",),
+    "инженер ии": ("verification-before-completion", "systematic-debugging"),
+    "reverse engineer": ("codexqa-rootcause-analyzer",),
+    HR_KEY: ("career-profile-builder", "resume-tailor"),
+}
+
+
+def _reviewable_markdown(root, name):
+    files = _skill_files(root, name)
+    if not files or any(Path(p).suffix.lower() != ".md" for p in files):
+        raise ValueError("Not Markdown-only; inspect and attach manually")
+    decoded = _decode_skill_files(files)
+    if sum(map(len, decoded.values())) > 65536:
+        raise ValueError("Skill exceeds 64 KB review limit; inspect manually")
+    preview = "\n\n".join("=== " + path + " ===\n" + raw.decode("utf-8")
+                            for path, raw in sorted(decoded.items()))
+    return {"name": name, "digest": _digest(_json_text(files)), "preview": preview}
+
+
+def external_skill_review(snapshot, key, lib):
+    role = next((r for r in snapshot["catalog"] if r["key"] == key), None)
+    if role is None or role.get("hidden"):
+        raise ValueError("Choose a visible role")
+    if lib.get("container") or lib.get("sandbox"):
+        raise RuntimeError("Local library required for reviewing all Skill files")
+    installed = {e["name"]: e for e in lib["library"] if not e.get("error")}
+    assigned = set(role.get("skills") or [])
+    rows, unavailable = [], {}
+    for name in EXTERNAL_ROLE_SKILLS.get(key, ()):
+        if name in assigned:
+            continue
+        if name not in installed:
+            unavailable[name] = "Not installed; use starter import or the library manager"
+            continue
+        try:
+            row = _reviewable_markdown(lib["library_dir"], name)
+            row["origin"] = str(installed[name].get("origin") or "unknown")
+            rows.append(row)
+        except (ValueError, OSError, RuntimeError) as exc:
+            unavailable[name] = str(exc)
+    return {"rows": rows, "unavailable": unavailable}
+
+
+def attach_reviewed_external(snapshot, key, selection):
+    if not selection:
+        return "No Skills selected"
+    allowed = set(EXTERNAL_ROLE_SKILLS.get(key, ()))
+    if not isinstance(selection, dict) or not selection.keys() <= allowed:
+        raise ValueError("Invalid reviewed Skill selection")
+    current = roles()
+    if current != snapshot:
+        raise RuntimeError("Roles changed; review again")
+    available = {r["name"]: r for r in external_skill_review(current, key, library())["rows"]}
+    for name, digest in selection.items():
+        if name not in available or available[name]["digest"] != digest:
+            raise RuntimeError("Skill content or availability changed; review again: " + name)
+    role = next(r for r in current["catalog"] if r["key"] == key)
+    names = list(dict.fromkeys([*(role.get("skills") or []), *selection]))
+    return set_agent_skills(current, key, names)

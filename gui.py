@@ -714,7 +714,8 @@ class AgentCatalogDialog(QDialog):
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
             [(T('Включить карьерный аудит'), self.enable_career_audit),
              (T('Собрать карьерный аудит'), self.collect_career_audit)],
-            [(T('Развернуть профили студии'), self.apply_profiles), (T('Матрица агентов и Skills'), self.profile_matrix)],
+            [(T('Развернуть профили студии'), self.apply_profiles), (T('Матрица агентов и Skills'), self.profile_matrix),
+             (T('Рекомендуемые Skills роли'), self.review_external)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -815,6 +816,41 @@ class AgentCatalogDialog(QDialog):
         model_alias = model.text().strip()
         self.run_job(lambda: skill_manager.save_agent(snapshot, data, key=key, model=model_alias),
                      self.refresh)
+
+    def review_external(self):
+        p = self.selected()
+        if not p:
+            return
+        snapshot, key = self.snapshot, p["key"]
+        def loaded(report):
+            self.preview.setPlainText(json.dumps(report["unavailable"], ensure_ascii=False, indent=2))
+            rows = report["rows"]
+            if not rows:
+                QMessageBox.information(self, 'Skills', T('Нет доступных рекомендаций для подключения. Проверь отчёт и библиотеку.'))
+                return
+            selected = self.choose(T('Рекомендуемые Skills роли'),
+                                   [(r["name"], r["name"] + " · " + r["origin"], False) for r in rows])
+            if not selected:
+                return
+            reviewed = [r for r in rows if r["name"] in selected]
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Проверка содержимого Skills'))
+            dialog.resize(850, 650)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Проверь все файлы. Сторонние инструкции могут быть вредоносными даже без скриптов. Подтверждение подключает только выбранные Skills.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            text = QPlainTextEdit("\n\n".join(r["name"] + " · " + r["origin"] + "\n" + r["preview"] for r in reviewed))
+            text.setReadOnly(True)
+            layout.addWidget(text)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                selection = {r["name"]: r["digest"] for r in reviewed}
+                self.run_job(lambda: skill_manager.attach_reviewed_external(snapshot, key, selection), self.refresh)
+        self.run_job(lambda: skill_manager.external_skill_review(snapshot, key, skill_manager.library()), loaded)
 
     def edit_skills(self):
         p = self.selected()

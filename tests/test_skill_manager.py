@@ -528,6 +528,36 @@ class SkillManagerTests(unittest.TestCase):
         self.assertEqual(entries[0]["skills"], skills)
         self.assertIn("developer", report["skipped"])
 
+    def test_external_recommendations_reference_only_known_starter_skills(self):
+        allowed = {name for _, names in sm.STARTER_SOURCES for name in names}
+        self.assertTrue({name for names in sm.EXTERNAL_ROLE_SKILLS.values() for name in names} <= allowed)
+
+    def test_external_review_only_markdown_and_rechecks_digest(self):
+        snapshot = {"entries": [{"name": "developer", "skills": ["keep"]}],
+                    "catalog": [{"key": "developer", "builtin": True, "skills": ["keep"]}]}
+        name = "debugging-and-error-recovery"
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / name
+            folder.mkdir()
+            (folder / "SKILL.md").write_text("Review me")
+            lib = {"library_dir": td, "library": [{"name": name, "origin": "git"}]}
+            report = sm.external_skill_review(snapshot, "developer", lib)
+            self.assertEqual(len(report["rows"]), 1)
+            reviewed = {name: report["rows"][0]["digest"]}
+            self.assertIn("Review me", report["rows"][0]["preview"])
+            with mock.patch.object(sm, "roles", return_value=snapshot), \
+                 mock.patch.object(sm, "library", return_value=lib), \
+                 mock.patch.object(sm, "set_agent_skills") as save:
+                sm.attach_reviewed_external(snapshot, "developer", reviewed)
+                save.assert_called_once_with(snapshot, "developer", ["keep", name])
+                save.reset_mock()
+                (folder / "SKILL.md").write_text("Changed")
+                with self.assertRaises(RuntimeError):
+                    sm.attach_reviewed_external(snapshot, "developer", reviewed)
+                save.assert_not_called()
+            (folder / "script.py").write_text("print(1)")
+            self.assertFalse(sm.external_skill_review(snapshot, "developer", lib)["rows"])
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")
