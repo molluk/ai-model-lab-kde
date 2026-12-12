@@ -183,7 +183,8 @@ def report_evidence(report, server, team, profiles):
                 result = r.get("run")
                 if (r.get("status") != "OK" or not isinstance(result, dict) or
                         not isinstance(result.get("answer"), str) or
-                        not ab.score(result["answer"], tasks[r["task"]][1])["exact"] or
+                        not ab.response_score(result, tasks[r["task"]][1])["exact"] or
+                        r.get("prompt_hash") != ab.hash_text(tb.user_prompt(tasks[r["task"]][0], dict(tb.LEVELS)[level])) or
                         not _positive(result.get("prompt_tokens"))):
                     break
                 usage.append(result["prompt_tokens"])

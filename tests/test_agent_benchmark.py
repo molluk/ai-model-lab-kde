@@ -23,6 +23,10 @@ class AgentBenchmarkTests(unittest.TestCase):
         self.assertFalse(ab.score("bad", {"x": 1})["exact"])
         self.assertFalse(ab.score('{"x":0,"x":1}', {"x": 1})["exact"])
 
+    def test_truncated_exact_response_is_not_success(self):
+        r = ab.response_score({"answer": '{"x":1}', "finish_reason": "length"}, {"x": 1})
+        self.assertFalse(r["exact"])
+
     def test_report_errors_and_cancel(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(ab.core, "REPORTS", Path(td)), \
              mock.patch.object(ab.core, "prepare"), \

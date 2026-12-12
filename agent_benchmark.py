@@ -256,6 +256,14 @@ def score(answer, expected):
             "schema": schema, "exact": schema and all(checks.values())}
 
 
+def response_score(response, expected):
+    """A syntactically exact but length-truncated reply is not a complete solution."""
+    result = score(response["answer"], expected)
+    if response.get("finish_reason") == "length":
+        result["exact"] = False
+    return result
+
+
 def variants(profile, skills):
     if len(skills) > MAX_SKILLS:
         raise ValueError("Select at most five Skills")
@@ -295,9 +303,10 @@ def summarize(rows, planned):
         scored = [r for r in part if r["status"] == "OK"]
         def total_usage(field):
             values = [r["run"].get(field) for r in scored]
-            return sum(values) if values and all(type(v) is int for v in values) else None
+            return sum(values) if values and all(type(v) is int and v >= 0 for v in values) else None
         result[name] = {"planned": count, "completed": len(part), "errors": len(part)-len(scored),
-                        "exact": sum(r["score"]["exact"] for r in scored),
+                        "exact": sum(r["score"]["exact"] and r["run"].get("finish_reason") != "length" for r in scored),
+                        "truncated": sum(r["run"].get("finish_reason") == "length" for r in scored),
                         "checks_passed": sum(r["score"]["passed"] for r in scored),
                         "checks_total": sum(r["score"]["total"] for r in scored),
                         "elapsed_s": round(sum(r["elapsed_s"] for r in part), 3),
@@ -363,7 +372,9 @@ def run(alias, profile, skills, suite, *, repeats=1, timeout=60, max_tokens=None
                     try:
                         response = _chat(identity["port"], alias, [
                             {"role": "system", "content": system}, {"role": "user", "content": prompt}], timeout, max_tokens)
-                        row.update(status="OK", run=response, score=score(response["answer"], expected))
+                        if _identity(alias) != identity:
+                            raise RuntimeError("Model server changed during request")
+                        row.update(status="OK", run=response, score=response_score(response, expected))
                     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
                         row.update(status="ERROR", error=str(exc)[:1000])
                     row["elapsed_s"] = round(time.monotonic()-started, 3)

@@ -56,11 +56,18 @@ class ContextBudgetTests(unittest.TestCase):
                   "include_skills": False, "role_hashes": {"architect": cb.ab.hash_text(cb.tb.system_prompt(p, {}))},
                   "task_hashes": {"architect": {name: cb.ab.hash_text(prompt + json.dumps(expected, sort_keys=True))}},
                   "rows": [{"role": "architect", "task": name, "level": "compact", "status": "OK",
+                            "prompt_hash": cb.ab.hash_text(cb.tb.user_prompt(prompt, 0)),
                             "score": {"exact": True}, "run": {"answer": json.dumps(expected), "prompt_tokens": 500}}]}
         evidence = cb.report_evidence(report, server(), "Team", [p])
         row = cb.build_plan("Team", [p], server(), evidence=evidence)["roles"][0]
         self.assertEqual(row["synthetic_floor"], 4596)
         self.assertEqual(row["total"], 32768)
+        report["rows"][0]["run"]["finish_reason"] = "length"
+        self.assertNotIn("architect", cb.report_evidence(report, server(), "Team", [p]))
+        report["rows"][0]["run"]["finish_reason"] = "stop"
+        report["rows"][0]["prompt_hash"] = "wrong"
+        self.assertNotIn("architect", cb.report_evidence(report, server(), "Team", [p]))
+        report["rows"][0]["prompt_hash"] = cb.ab.hash_text(cb.tb.user_prompt(prompt, 0))
         report["rows"][0]["run"]["answer"] = "{}"
         self.assertNotIn("architect", cb.report_evidence(report, server(), "Team", [p]))
         report["include_skills"] = True

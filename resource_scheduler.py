@@ -51,7 +51,7 @@ def assess(alias, backend, states, sessions, gpus, ram, gpu_index, need_vram, ne
     external = sorted(k for k, s in states.items() if s.get("state") == "external")
     blockers = []
     if alias in active and target.get("state") == "running" and target.get("backend_id") == backend:
-        if not any(k != alias for k in active + reserved + external) and alias not in reserved:
+        if not legacy and not any(k != alias for k in active + reserved + external) and alias not in reserved:
             return {"status": "reuse", "alias": alias, "backend": backend, "blockers": [],
                     "active": active, "reserved": reserved, "external": external,
                     "note": "Reuse the already running model; no allocation or server action."}
@@ -100,6 +100,19 @@ def _target_gpu(profile, backend, gpus):
     return next((r["index"] for r in multi.gpu_inventory() if r["uuid"] == selection), None)
 
 
+def sessions():
+    """Strict raw session status for admission, without dashboard filtering."""
+    try:
+        data = sm.request("GET", "/api/sessions").get("sessions")
+        if not isinstance(data, list) or any(not isinstance(r, dict) or
+                not isinstance(r.get("id"), str) or not r["id"] or
+                not isinstance(r.get("status"), str) or not r["status"] for r in data):
+            return None
+        return data
+    except (RuntimeError, ValueError, OSError, AttributeError):
+        return None
+
+
 def snapshot(alias, need_vram, need_ram):
     multi.validate_alias(alias)
     profile = multi.profile_by_id(alias)
@@ -108,16 +121,13 @@ def snapshot(alias, need_vram, need_ram):
     backend = backend_manager.resolve(profile=profile)
     states = multi.all_states()
     gpus = _gpu_rows(core.all_gpu_metrics())
-    try:
-        sessions = sm.dashboard_sessions()
-    except (RuntimeError, OSError, ValueError):
-        sessions = None
-    result = assess(alias, backend["id"], states, sessions, gpus, core.ram_metrics(),
+    records = sessions()
+    result = assess(alias, backend["id"], states, records, gpus, core.ram_metrics(),
                     _target_gpu(profile, backend, gpus), need_vram, need_ram,
                     legacy=bool(core.verified("llama")))
     result["profile_hash"] = sm._digest(sm._json_text({"profile": profile, "backend": backend}))
     result["gpus"] = gpus
-    result["session_count"] = len(sessions) if sessions is not None else None
+    result["session_count"] = len(records) if records is not None else None
     return result
 
 

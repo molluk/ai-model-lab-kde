@@ -31,6 +31,9 @@ class TeamBenchmarkTests(unittest.TestCase):
                           "observed_input_plus_output_cap": 756})
         self.assertIsNone(tb.summary(rows, ["r"], 2, 256)["r"]["recommendation"])
         self.assertIsNone(tb.summary([row("compact", None, True)], ["r"], 1, 256)["r"]["recommendation"])
+        truncated = row("compact", 100, True)
+        truncated["run"]["finish_reason"] = "length"
+        self.assertIsNone(tb.summary([truncated], ["r"], 1, 256)["r"]["recommendation"])
 
     def test_distinct_profiles_keep_roster_order(self):
         with mock.patch.object(tb.sm, "resolve_team", return_value={

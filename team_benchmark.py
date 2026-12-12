@@ -152,7 +152,8 @@ def summary(rows, keys, cases, max_tokens):
         recommendation = None
         for name, size in LEVELS:
             group = [r for r in rows if r["role"] == key and r["level"] == name]
-            exact = sum(r.get("score", {}).get("exact", False) for r in group)
+            exact = sum(r["status"] == "OK" and r.get("score", {}).get("exact", False)
+                        and r.get("run", {}).get("finish_reason") != "length" for r in group)
             usage = [r.get("run", {}).get("prompt_tokens") for r in group]
             measured = len(group) == cases and all(type(n) is int and n > 0 for n in usage)
             peak = max(usage) if measured else None
@@ -223,7 +224,9 @@ def run(alias, profiles, team_name, *, cases=2, timeout=120, max_tokens=1024,
                         response = ab._chat(identity["port"], alias, [
                             {"role": "system", "content": systems[key]},
                             {"role": "user", "content": user}], timeout, max_tokens)
-                        row.update(status="OK", run=response, score=ab.score(response["answer"], expected))
+                        if ab._identity(alias) != identity:
+                            raise RuntimeError("Model server changed during request")
+                        row.update(status="OK", run=response, score=ab.response_score(response, expected))
                     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
                         row.update(status="ERROR", error=str(exc)[:1000])
                     row["elapsed_s"] = round(time.monotonic()-started, 3)

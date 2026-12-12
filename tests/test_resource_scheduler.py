@@ -27,6 +27,14 @@ class AdmissionTests(unittest.TestCase):
         state["other"] = {"state": "running", "managed": True, "alive": True}
         self.assertIn("managed_model_active_or_reserved", self.plan(states=state)["blockers"])
 
+    def test_raw_session_records_fail_closed(self):
+        for data in ({"sessions": [{}]}, {"sessions": [{"id": "x"}]},
+                     {"sessions": [{"id": 123, "status": "stopped"}]}, {}):
+            with mock.patch.object(r.sm, "request", return_value=data):
+                self.assertIsNone(r.sessions())
+        with mock.patch.object(r.sm, "request", return_value={"sessions": []}):
+            self.assertEqual(r.sessions(), [])
+
     def test_ambiguous_launch_and_external_block(self):
         self.assertIn("managed_model_active_or_reserved", self.plan(states={"qwen4": {"state": "error",
                       "launch_unconfirmed": True}})["blockers"])

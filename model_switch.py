@@ -28,15 +28,7 @@ def config_identity(alias):
 
 
 def sessions():
-    # Unlike the dashboard, do not silently filter malformed session records.
-    try:
-        data = sm.request("GET", "/api/sessions").get("sessions")
-        if not isinstance(data, list) or any(not isinstance(r, dict) or not r.get("id") or
-                                            not isinstance(r.get("status"), str) for r in data):
-            return None
-        return data
-    except (RuntimeError, ValueError, OSError, AttributeError):
-        return None
+    return rs.sessions()
 
 
 def plan(source, target, need_vram, need_ram):

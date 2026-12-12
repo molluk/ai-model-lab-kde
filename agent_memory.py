@@ -83,7 +83,7 @@ def shared_cards(team, scope, project=""):
             status = sm._read_private_json(decision_path).get("status")
             if status not in ("accepted", "rejected"):
                 raise ValueError("Invalid technical memory decision")
-        rows.append({"id": identifier, "scope": scope, "status": status, "card": item["card"]})
+        rows.append({"id": identifier, "scope": ident["scope"], "status": status, "card": item["card"]})
     return sorted(rows, key=lambda r: (r["card"]["date"], r["id"]), reverse=True)
 
 

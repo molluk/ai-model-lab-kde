@@ -30,7 +30,9 @@ class TechnicalMemoryTests(unittest.TestCase):
         identifier = m.add("Studio", "project", "Peers", self.card)
         self.assertEqual(m.search("Studio", "Peers", "developer", "VLC"), [])
         m.review("Studio", "project", "Peers", identifier, "accepted")
-        self.assertEqual(m.search("Studio", "Peers", "developer", "VLC")[0]["id"], identifier)
+        row = m.search("Studio", "Peers", "developer", "VLC")[0]
+        self.assertEqual(row["id"], identifier)
+        self.assertEqual(row["scope"], "project")
         self.assertEqual(m.search("Studio", "Launcher", "developer", "VLC"), [])
         self.assertEqual(m.search("Other", "Peers", "developer", "VLC"), [])
 
@@ -39,7 +41,12 @@ class TechnicalMemoryTests(unittest.TestCase):
             m.add("Studio", "team", "", self.card)
         identifier = m.add("Studio", "team", "", dict(self.card, project="shared"))
         m.review("Studio", "team", "", identifier, "accepted")
-        self.assertEqual(len(m.search("Studio", "Launcher", "developer", "VLC")), 1)
+        rows = m.search("Studio", "Launcher", "developer", "VLC")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["scope"], "team")
+        draft = dict(h.template(self.profile), goal="Repair VLC", acceptance=["Tests pass"])
+        self.assertIn("SeekState.kt", m.attach("Studio", "Launcher", self.profile, draft,
+                                             [("team", identifier)])["optional_context"])
 
     def test_career_is_never_read(self):
         with self.assertRaises(ValueError):
