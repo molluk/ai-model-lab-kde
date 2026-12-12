@@ -353,8 +353,11 @@ class SkillManagerTests(unittest.TestCase):
                     "mcp": {"require_approval": False, "external": {"test": {"env": {"TOKEN": "masked"}}}}}
         before = sm._safety_values(settings)
         after = dict(before, **{"skills.install": False, "mcp.require_approval": True})
-        with mock.patch.object(sm, "request", return_value={"settings": settings}) as req:
-            sm.save_safety_settings(before, after)
+        updated = {"skills": dict(settings["skills"], install=False),
+                   "mcp": dict(settings["mcp"], require_approval=True)}
+        with mock.patch.object(sm, "request", side_effect=[
+                {"settings": settings}, {}, {"settings": updated}]) as req:
+            self.assertEqual(sm.save_safety_settings(before, after), after)
             put = req.call_args_list[1].args[2]["settings"]
             self.assertEqual(put["skills"]["max_mb"], 10)
             self.assertEqual(put["mcp"]["external"], settings["mcp"]["external"])
@@ -378,6 +381,36 @@ class SkillManagerTests(unittest.TestCase):
             sm.review_memory_card(key, identifier, "rejected")
         with self.assertRaises(ValueError):
             sm.import_memory_card(key, dict(card, date="bad"))
+
+    def test_memory_protocol_does_not_replace_existing_instructions(self):
+        snap = self.snapshot()
+        snap["catalog"][0]["instructions"] = "Custom rule"
+        snap["entries"][0]["instructions"] = "Custom rule"
+        with mock.patch.object(sm, "roles", return_value=snap), mock.patch.object(sm, "request") as req:
+            sm.set_memory_protocol(snap, "developer", True)
+            updated = req.call_args.args[2]["settings"]["roles"][0]
+            self.assertTrue(updated["instructions"].startswith("Custom rule"))
+            self.assertIn(sm.MEMORY_CARD_FORMAT, updated["instructions"])
+            self.assertEqual(updated["model"], "ultra")
+            self.assertEqual(updated["skills"], ["keep", "audit"])
+
+    def test_memory_folder_is_nonrecursive_and_reports_invalid_cards(self):
+        card = {"format": sm.MEMORY_CARD_FORMAT, "project": "Test", "date": "2026-12-12",
+                "summary": "Result", "contribution": "Review", "evidence": "report"}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "first.json").write_text(json.dumps(card))
+            (root / "copy.json").write_text(json.dumps(card))
+            (root / "bad.json").write_text("invalid")
+            (root / "link.json").symlink_to(root / "first.json")
+            (root / "nested").mkdir()
+            (root / "nested" / "ignored.json").write_text(json.dumps(dict(card, project="ignored")))
+            report = sm.read_memory_folder(root)
+            self.assertEqual(len(report["cards"]), 1)
+            self.assertEqual(len(report["errors"]), 2)
+            result = sm.import_memory_selection("developer", [r["card"] for r in report["cards"]])
+            self.assertEqual(len(result["imported"]), 1)
+            self.assertEqual(sm.memory_cards("developer")[0]["status"], "candidate")
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

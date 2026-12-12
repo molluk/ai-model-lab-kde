@@ -676,6 +676,12 @@
     "Выбери карточку": "Select card",
     "Проверка карточки": "Review card",
     "Принятие карточки не подтверждает карьерный факт": "Accepting a card does not confirm a career claim",
-    "Сохранить решение по карточке?": "Save the card decision?"
+    "Сохранить решение по карточке?": "Save the card decision?",
+    "Импорт папки карточек": "Import card folder",
+    "Настроить протокол памяти": "Configure memory protocol",
+    "Подготовка карточек агентом после задачи (инструкция, не фоновая синхронизация)": "Agent prepares cards after tasks (instruction, not background sync)",
+    "Изменить инструкции выбранной роли? Применяется при следующем найме.": "Change instructions of the selected role? Applies on next hire.",
+    "Выбери карточки для импорта": "Select cards to import",
+    "Проверь выбранные карточки. Они будут импортированы только как кандидаты.": "Review the selected cards. They are imported as candidates only."
   }
 }

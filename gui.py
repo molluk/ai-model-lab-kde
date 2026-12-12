@@ -694,7 +694,9 @@ class AgentCatalogDialog(QDialog):
             [(T('История агента'), self.history), (T('Сохранить версию агента'), self.checkpoint),
              (T('Политика роли'), self.policy), (T('Безопасность DreamTeam'), self.safety)],
             [(T('Карточки памяти'), self.cards), (T('Импорт карточки памяти'), self.import_card),
-             (T('Копировать протокол памяти'), self.copy_memory_protocol)],
+             (T('Импорт папки карточек'), self.import_card_folder)],
+            [(T('Копировать протокол памяти'), self.copy_memory_protocol),
+             (T('Настроить протокол памяти'), self.configure_memory_protocol)],
             [(T('Агент в OpenCode'), lambda: self.export_client('opencode')),
              (T('Профиль в Pi'), lambda: self.export_client('pi')),
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
@@ -888,6 +890,58 @@ class AgentCatalogDialog(QDialog):
             text = skill_manager.memory_protocol(p["key"])
             QApplication.clipboard().setText(text)
             self.preview.setPlainText(text)
+
+    def configure_memory_protocol(self):
+        p = self.selected()
+        if not p:
+            return
+        labels = [T('Включить'), T('Отключить')]
+        current = 0 if skill_manager._MEMORY_START in p["instructions"] else 1
+        label, ok = QInputDialog.getItem(self, T('Настроить протокол памяти'),
+                                         T('Подготовка карточек агентом после задачи (инструкция, не фоновая синхронизация)'),
+                                         labels, current, False)
+        if ok and self.confirmed(T('Изменить инструкции выбранной роли? Применяется при следующем найме.')):
+            snapshot = self.snapshot
+            self.run_job(lambda: skill_manager.set_memory_protocol(snapshot, p["key"], label == labels[0]),
+                         self.refresh)
+
+    def import_card_folder(self):
+        p = self.selected()
+        if not p:
+            return
+        path = QFileDialog.getExistingDirectory(self, T('Импорт папки карточек'), str(Path.home()))
+        if not path:
+            return
+        def loaded(report):
+            self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
+            rows = report["cards"]
+            if not rows:
+                return
+            selected = self.choose(T('Выбери карточки для импорта'),
+                                   [(r["id"], r["file"] + " · " + r["card"]["project"], False) for r in rows])
+            if not selected:
+                return
+            cards = [r["card"] for r in rows if r["id"] in selected]
+            text = json.dumps(cards, ensure_ascii=False, indent=2)
+            # Use a scrollable review instead of an unbounded message box.
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Проверка карточки'))
+            dialog.resize(760, 560)
+            layout = QVBoxLayout(dialog)
+            label = QLabel(T('Проверь выбранные карточки. Они будут импортированы только как кандидаты.'))
+            label.setWordWrap(True)
+            layout.addWidget(label)
+            preview = QPlainTextEdit(text)
+            preview.setReadOnly(True)
+            layout.addWidget(preview)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.run_job(lambda: skill_manager.import_memory_selection(p["key"], cards),
+                             lambda r: self.preview.setPlainText(json.dumps(r, ensure_ascii=False, indent=2)))
+        self.run_job(lambda: skill_manager.read_memory_folder(path), loaded)
 
     def import_card(self):
         p = self.selected()
