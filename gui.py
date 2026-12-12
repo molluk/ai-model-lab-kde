@@ -54,6 +54,7 @@ import service_browser
 import image_tools
 import agent_benchmark
 import team_benchmark
+import team_delivery_benchmark
 import context_budget
 import context_handoff
 import skill_selector
@@ -1441,6 +1442,104 @@ class TeamBenchmarkDialog(AgentBenchmarkDialog):
             control.setEnabled(True)
 
 
+class TeamDeliveryBenchmarkWorker(AgentBenchmarkWorker):
+    def __init__(self, alias, profiles, name, repeats, timeout, max_tokens, skills, parent):
+        QThread.__init__(self, parent)
+        import threading
+        self.cancel = threading.Event()
+        self.args = (alias, profiles, name, repeats, timeout, max_tokens, skills)
+
+    def run(self):
+        try:
+            alias, profiles, name, repeats, timeout, max_tokens, skills = self.args
+            report = team_delivery_benchmark.run(alias, profiles, name, repeats=repeats,
+                timeout=timeout, max_tokens=max_tokens, include_skills=skills,
+                cancel=self.cancel, progress=self.progress.emit)
+            self.result.emit(json.dumps(report, ensure_ascii=False))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class TeamDeliveryBenchmarkDialog(TeamBenchmarkDialog):
+    def __init__(self, parent, profiles, name):
+        QDialog.__init__(self, parent)
+        self.profiles, self.team_name = profiles, name
+        self.job = None
+        self.report_path = None
+        self.setWindowTitle('End-to-End Team Benchmark · ' + name)
+        self.resize(940, 740)
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Сравнение одиночного разработчика и цепочки ролей на двух одинаковых синтетических задачах. Проверка исправлений без исполнения кода; реальная сессия DreamTeam не создаётся.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.model = QComboBox()
+        for model in agent_benchmark.ready_models():
+            self.model.addItem(f"{model['alias']} · {model.get('backend') or '?'} · :{model['port']}", model["alias"])
+        self.repeats = QSpinBox()
+        self.repeats.setRange(1, 3)
+        self.timeout = QSpinBox()
+        self.timeout.setRange(5, 180)
+        self.timeout.setValue(120)
+        self.output = QSpinBox()
+        self.output.setRange(256, 4096)
+        self.output.setValue(2048)
+        self.include_skills = QCheckBox(T('Включить все назначенные Skills'))
+        form = QFormLayout()
+        form.addRow(T('Модель'), self.model)
+        form.addRow(T('Повторы'), self.repeats)
+        form.addRow(T('Таймаут запроса, с'), self.timeout)
+        form.addRow(T('Лимит выходных токенов'), self.output)
+        layout.addLayout(form)
+        layout.addWidget(self.include_skills)
+        self.controls = (self.model, self.repeats, self.timeout, self.output, self.include_skills)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.repeats.valueChanged.connect(self.plan)
+        self.plan()
+        layout.addWidget(self.status)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 2)
+        row = QHBoxLayout()
+        self.start = slim_btn(T('Запустить Benchmark'), self.start_run)
+        self.stop = slim_btn(T('Отменить Benchmark'), self.cancel_run)
+        self.stop.setEnabled(False)
+        self.open = slim_btn(T('Открыть отчёт'), self.open_report)
+        self.open.setEnabled(False)
+        for button in (self.start, self.stop, self.open, slim_btn(T('Закрыть'), self.reject)):
+            row.addWidget(button)
+        layout.addLayout(row)
+
+    def plan(self, *_):
+        self.status.setText(f"{T('Запросы')} ≤ {self.repeats.value() * len(team_delivery_benchmark.CASES) * len(team_delivery_benchmark.STAGES)}")
+
+    def start_run(self):
+        if self.job:
+            return
+        alias = self.model.currentData()
+        if not alias:
+            QMessageBox.warning(self, 'End-to-End Team Benchmark', T('Запусти локальную модель.'))
+            return
+        if QMessageBox.question(self, 'End-to-End Team Benchmark',
+                T('Передать инструкции команды локальной модели? Не включай секреты.') + "\n\n" +
+                T('Останови параллельные запросы других клиентов перед тестированием.')) != QMessageBox.StandardButton.Yes:
+            return
+        self.report_path = None
+        self.preview.clear()
+        self.open.setEnabled(False)
+        self.start.setEnabled(False)
+        self.stop.setEnabled(True)
+        for control in self.controls:
+            control.setEnabled(False)
+        self.job = TeamDeliveryBenchmarkWorker(alias, self.profiles, self.team_name, self.repeats.value(),
+            self.timeout.value(), self.output.value(), self.include_skills.isChecked(), self)
+        self.job.progress.connect(self.status.setText)
+        self.job.result.connect(self.show_result)
+        self.job.failed.connect(self.status.setText)
+        self.job.finished.connect(self.finish)
+        self.job.start()
+
+
 class CareerDashboardDialog(QDialog):
     """Local career acceptance, memory review, fact and disclosure decisions."""
     run_job = SkillManagerDialog.run_job
@@ -2572,6 +2671,7 @@ class TeamBuilderDialog(QDialog):
              (T('Полный состав разработки'), self.full_roster)],
             [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget),
              ('Context Handoff', self.open_context_handoff), ('Agent Memory Manager', self.open_agent_memory)],
+            [('End-to-End Team Benchmark', self.open_delivery_benchmark)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -2761,6 +2861,17 @@ class TeamBuilderDialog(QDialog):
             ContextBudgetDialog(self, self.snapshot, team, profiles).exec()
         except (ValueError, KeyError, RuntimeError) as exc:
             QMessageBox.warning(self, 'Context Budget Manager', str(exc))
+
+    def open_delivery_benchmark(self):
+        team = self.selected()
+        if not team:
+            return
+        try:
+            profiles = team_benchmark.profiles_for_team(self.snapshot, team)
+            team_delivery_benchmark.required_profiles(profiles)
+            TeamDeliveryBenchmarkDialog(self, profiles, team["name"]).exec()
+        except (ValueError, KeyError, RuntimeError) as exc:
+            QMessageBox.warning(self, 'End-to-End Team Benchmark', str(exc))
 
     def open_team_benchmark(self):
         team = self.selected()

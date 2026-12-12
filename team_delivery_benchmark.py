@@ -125,7 +125,7 @@ def evaluate_case(case_id, ask, order):
              "executed": [False]}),
             {"decision": "pass-by-inspection" if good else "fail-by-inspection",
              "coverage": case["test_cases"], "executed": False})
-        gate_ok = good and all(r["score"]["exact"] for r in (research, architecture, review, testing))
+        gate_ok = good and all(r["score"]["exact"] for r in (research, architecture, implementation, review, testing))
         call("gate", "оркестратор", choice_prompt(
             "Determine next action. No human approval and no executed tests exist. " +
             "Static exact-target check: " + ("pass" if good else "fail") +
