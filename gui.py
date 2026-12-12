@@ -54,6 +54,7 @@ import service_browser
 import image_tools
 import agent_benchmark
 import team_benchmark
+import context_budget
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1862,6 +1863,133 @@ class AgentDashboardDialog(QDialog):
             super().closeEvent(event)
 
 
+class ContextBudgetDialog(QDialog):
+    """Edit and copy local advisory budgets for a team and running model."""
+    def __init__(self, parent, snapshot, team, profiles):
+        super().__init__(parent)
+        self.snapshot, self.team, self.profiles = snapshot, team, profiles
+        self.plan = None
+        self.saved, self.evidence = {}, {}
+        self.setWindowTitle('Context Budget Manager · ' + team["name"])
+        self.resize(1100, 720)
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Бюджеты контекста — рекомендации, не ограничения DreamTeam. Качество важнее сокращения контекста.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.model = QComboBox()
+        for model in agent_benchmark.ready_models():
+            self.model.addItem(f"{model['alias']} · {model.get('backend') or '?'}", model["alias"])
+        layout.addWidget(self.model)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels([T('Агент'), T('Всего токенов'), T('Резерв ответа'),
+            T('Синтетический минимум'), T('Источник'), T('Предупреждения')])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 3)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 2)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        row = QHBoxLayout()
+        for title, action in [(T('Обновить'), self.reload), (T('Импорт отчёта Benchmark'), self.import_report),
+                              (T('Проверить бюджеты'), self.check), (T('Сохранить'), self.save),
+                              (T('Копировать инструкцию'), self.copy_policy),
+                              (T('Копировать команду запуска'), self.copy_command),
+                              (T('Закрыть'), self.reject)]:
+            row.addWidget(slim_btn(title, action))
+        layout.addLayout(row)
+        self.model.currentIndexChanged.connect(self.reload)
+        QTimer.singleShot(0, self.reload)
+
+    def reload(self, *_):
+        self.plan = None
+        self.evidence = {}
+        self.saved = {}
+        self.table.setRowCount(0)
+        self.preview.clear()
+        try:
+            alias = self.model.currentData()
+            if not alias:
+                raise ValueError(T('Запусти локальную модель.'))
+            self.server = context_budget.server_info(alias)
+            self.saved = context_budget.load(self.team["name"], alias, self.server["backend"])
+            self.render(context_budget.build_plan(self.team["name"], self.profiles, self.server, self.saved))
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def edits(self):
+        if self.plan is None:
+            raise ValueError(T('Запусти локальную модель.'))
+        return {r["key"]: (self.table.cellWidget(i, 1).value(), self.table.cellWidget(i, 2).value())
+                for i, r in enumerate(self.plan["roles"])}
+
+    def render(self, plan):
+        self.plan = plan
+        self.table.setRowCount(len(plan["roles"]))
+        for i, r in enumerate(plan["roles"]):
+            for col, value in ((0, r["name"]), (3, r["synthetic_floor"]), (4, r["source"]),
+                               (5, ", ".join(r["warnings"]))):
+                self.table.setItem(i, col, QTableWidgetItem(str(value if value is not None else '—')))
+            for col, key, low, high in ((1, "total", 2048, 262144), (2, "output", 256, 32768)):
+                spin = QSpinBox()
+                spin.setRange(low, high)
+                spin.setSingleStep(256)
+                spin.setValue(r[key])
+                self.table.setCellWidget(i, col, spin)
+        self.preview.setPlainText(context_budget.policy_text(plan))
+        server = plan["server"]
+        self.status.setText(f"{server['backend']} · {server['capacity_status']} · "
+                            f"{T('Контекст')}: {server.get('slot_context') or server.get('configured_context') or '—'} · "
+                            f"{T('Максимальный бюджет')}: {plan['max_target']}")
+
+    def check(self):
+        try:
+            edits = self.edits()
+            self.server = context_budget.server_info(self.model.currentData())
+            self.render(context_budget.build_plan(self.team["name"], self.profiles, self.server,
+                                                  self.saved, self.evidence, edits))
+            return True
+        except Exception as exc:
+            self.status.setText(str(exc))
+            return False
+
+    def import_report(self):
+        if self.plan is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, T('Импорт отчёта Benchmark'),
+            str(core.REPORTS / 'team-benchmark'), 'JSON (*.json)')
+        if not path:
+            return
+        try:
+            evidence = context_budget.report_evidence(context_budget.read_report(path),
+                self.server, self.team["name"], self.profiles)
+            self.evidence = evidence
+            self.check()
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def save(self):
+        if not self.check():
+            return
+        try:
+            path = context_budget.save(self.plan, self.saved)
+            self.saved = context_budget.load(self.team["name"], self.server["alias"], self.server["backend"])
+            self.status.setText(T('Сохранено') + ' · ' + str(path))
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def copy_policy(self):
+        if self.check():
+            QApplication.clipboard().setText(context_budget.policy_text(self.plan))
+
+    def copy_command(self):
+        if self.check():
+            QApplication.clipboard().setText(context_budget.launch_command(self.snapshot, self.team, self.plan))
+
+
 class TeamBuilderDialog(QDialog):
     """Native DreamTeam saved teams, ordered member list, portable bundles."""
     def reject(self):
@@ -1914,7 +2042,7 @@ class TeamBuilderDialog(QDialog):
             [(T('Включить карьерный аудит'), self.enable_career_audit),
              (T('Порядок работы команды'), self.copy_workflow),
              (T('Полный состав разработки'), self.full_roster)],
-            [('Team Benchmark', self.open_team_benchmark)],
+            [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -2074,6 +2202,16 @@ class TeamBuilderDialog(QDialog):
             self.preview.setPlainText(text)
             QApplication.clipboard().setText(text)
             self.status.setText(T('Порядок работы скопирован'))
+
+    def open_context_budget(self):
+        team = self.selected()
+        if not team:
+            return
+        try:
+            profiles = team_benchmark.profiles_for_team(self.snapshot, team)
+            ContextBudgetDialog(self, self.snapshot, team, profiles).exec()
+        except (ValueError, KeyError, RuntimeError) as exc:
+            QMessageBox.warning(self, 'Context Budget Manager', str(exc))
 
     def open_team_benchmark(self):
         team = self.selected()

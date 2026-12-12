@@ -871,6 +871,14 @@
     "Лимит выходных токенов": "Output token limit",
     "Запусти локальную модель.": "Start a local model.",
     "Передать инструкции команды локальной модели? Не включай секреты.": "Send team instructions to the local model? Do not include secrets.",
-    "Запросы": "Requests"
+    "Запросы": "Requests",
+    "Бюджеты контекста — рекомендации, не ограничения DreamTeam. Качество важнее сокращения контекста.": "Context budgets are advisory, not DreamTeam limits. Quality comes before context reduction.",
+    "Всего токенов": "Total tokens",
+    "Резерв ответа": "Output reserve",
+    "Синтетический минимум": "Synthetic lower bound",
+    "Импорт отчёта Benchmark": "Import Benchmark report",
+    "Проверить бюджеты": "Check budgets",
+    "Копировать инструкцию": "Copy instructions",
+    "Максимальный бюджет": "Maximum budget"
   }
 }
