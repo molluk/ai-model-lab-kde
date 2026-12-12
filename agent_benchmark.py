@@ -17,6 +17,7 @@ from urllib.request import Request, ProxyHandler, HTTPRedirectHandler, build_ope
 import uuid
 
 import core
+import resource_scheduler as rs
 import multi
 import skill_manager
 
@@ -325,6 +326,7 @@ def resource_snapshot():
         return {"gpus": [], "ram": {}}
 
 
+@rs.exclusive_operation
 def run(alias, profile, skills, suite, *, repeats=1, timeout=60, max_tokens=None,
         cancel=None, progress=None):
     if suite not in TASKS or type(repeats) is not int or not 1 <= repeats <= 3:

@@ -10,6 +10,7 @@ import uuid
 
 import agent_benchmark as ab
 import core
+import resource_scheduler as rs
 import skill_manager as sm
 import team_benchmark as tb
 
@@ -111,7 +112,9 @@ def evaluate_case(case_id, ask, order):
             "\nUnverified architecture handoff: " + encode(architecture["artifact"]) +
             "\nFollow original requirements if handoffs conflict.", {"__patch__": fixture})
         files, patch_score = patch_artifact(implementation["answer"], fixture)
-        good = patch_score["exact"] and implementation["score"]["exact"]
+        # Judge the proposed source separately from completeness of the model reply.
+        # The final delivery gate also requires a complete implementation response.
+        good = patch_score["exact"]
         # Review and testing get the same proposed source, but not each other's verdict or the oracle.
         evidence = "\nRequirement: " + requirement + "\nOriginal source: " + encode(fixture["before"]) + "\nProposed source: " + encode(files)
         if files is None:
@@ -172,6 +175,7 @@ class Cancelled(Exception):
     pass
 
 
+@rs.exclusive_operation
 def run(alias, profiles, team_name, *, repeats=1, timeout=120, max_tokens=2048,
         include_skills=False, cancel=None, progress=None):
     if type(repeats) is not int or not 1 <= repeats <= 3 or not 5 <= timeout <= 180 or not 256 <= max_tokens <= 4096:

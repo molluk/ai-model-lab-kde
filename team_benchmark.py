@@ -14,6 +14,7 @@ import uuid
 
 import agent_benchmark as ab
 import core
+import resource_scheduler as rs
 import skill_manager as sm
 
 FORMAT = "ai-model-lab/team-context-benchmark-v1"
@@ -170,6 +171,7 @@ def summary(rows, keys, cases, max_tokens):
     return result
 
 
+@rs.exclusive_operation
 def run(alias, profiles, team_name, *, cases=2, timeout=120, max_tokens=1024,
         include_skills=False, cancel=None, progress=None):
     if type(cases) is not int or not 1 <= cases <= 3:

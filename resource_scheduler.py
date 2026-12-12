@@ -11,6 +11,7 @@ import json
 import math
 import os
 from contextlib import contextmanager
+from functools import wraps
 
 import backend_manager
 import core
@@ -152,6 +153,15 @@ def _admission_lock():
         yield
     finally:
         os.close(fd)
+
+
+def exclusive_operation(fn):
+    """Share the admission lock with cooperating synthetic benchmark runners."""
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with _admission_lock():
+            return fn(*args, **kwargs)
+    return wrapped
 
 
 def launch_checked(alias, need_vram, need_ram, expected_hash):

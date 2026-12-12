@@ -42,7 +42,8 @@ class TeamBenchmarkTests(unittest.TestCase):
             self.assertEqual([p["key"] for p in tb.profiles_for_team({}, {})], ["b", "a"])
 
     def test_sequential_requests_report_and_cancel(self):
-        with tempfile.TemporaryDirectory() as td, \
+        from contextlib import nullcontext
+        with mock.patch.object(tb.rs, "_admission_lock", return_value=nullcontext()), tempfile.TemporaryDirectory() as td, \
              mock.patch.object(tb.core, "REPORTS", Path(td)), \
              mock.patch.object(tb.core, "prepare"), \
              mock.patch.object(tb.core, "atomic_json", side_effect=lambda p, d: p.write_text(json.dumps(d))), \

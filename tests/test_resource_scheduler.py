@@ -49,6 +49,16 @@ class AdmissionTests(unittest.TestCase):
                       "launch_unconfirmed": True}})["blockers"])
         self.assertIn("external_endpoint_detected", self.plan(states={"qwen4": {"state": "external"}})["blockers"])
 
+    def test_exclusive_operation_refuses_conflicting_lock(self):
+        @r.exclusive_operation
+        def operation():
+            return "called"
+        with mock.patch.object(r, "_admission_lock", side_effect=RuntimeError("busy")):
+            with self.assertRaises(RuntimeError):
+                operation()
+        with mock.patch.object(r, "_admission_lock", return_value=nullcontext()):
+            self.assertEqual(operation(), "called")
+
     def test_checked_launch_revalidates_and_never_stops(self):
         with mock.patch.object(r, "_admission_lock", return_value=nullcontext()), \
              mock.patch.object(r, "snapshot", return_value={"status": "blocked", "blockers": ["insufficient_vram"],

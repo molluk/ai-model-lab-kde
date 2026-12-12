@@ -28,7 +28,8 @@ class AgentBenchmarkTests(unittest.TestCase):
         self.assertFalse(r["exact"])
 
     def test_report_errors_and_cancel(self):
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(ab.core, "REPORTS", Path(td)), \
+        from contextlib import nullcontext
+        with mock.patch.object(ab.rs, "_admission_lock", return_value=nullcontext()), tempfile.TemporaryDirectory() as td, mock.patch.object(ab.core, "REPORTS", Path(td)), \
              mock.patch.object(ab.core, "prepare"), \
              mock.patch.object(ab.core, "atomic_json", side_effect=lambda p, d: p.write_text(json.dumps(d))), \
              mock.patch.object(ab, "_identity", return_value={"port": 8091}), \
