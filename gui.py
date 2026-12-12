@@ -1268,7 +1268,9 @@ class AgentBenchmarkDialog(QDialog):
         if not alias or len(names) > agent_benchmark.MAX_SKILLS:
             QMessageBox.warning(self, 'Benchmark', T('Запусти локальную модель и выбери до пяти Skills.'))
             return
-        if QMessageBox.question(self, 'Benchmark', T('Передать инструкции роли и выбранные SKILL.md локальной модели для тестирования? Не включай секреты.')) != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, 'Benchmark', T('Передать инструкции роли и выбранные SKILL.md локальной модели для тестирования? Не включай секреты.') +
+                                "\n\n" + T('Однопоточный режим DreamTeam') + ": " +
+                                T('Останови параллельные запросы других клиентов перед тестированием.')) != QMessageBox.StandardButton.Yes:
             return
         self.preview.clear()
         self.report_path = None

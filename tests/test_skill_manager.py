@@ -803,6 +803,23 @@ class SkillManagerTests(unittest.TestCase):
         self.assertIsNone(sm._loopback_port("http://localhost.evil:8091/v1"))
         self.assertIsNone(sm._loopback_port("http://user@localhost:8091/v1"))
 
+    def test_resource_report_probes_legacy_upstream_not_strata(self):
+        from unittest.mock import patch
+        import multi
+        active = {"old": {"state": "running", "port": 8080, "backend_id": "upstream"},
+                  "strata": {"state": "running", "port": 8092, "backend_id": "strata-cli", "backend_kind": "strata-cli"}}
+        with patch.object(multi, "active_instances", return_value=active), \
+             patch.object(sm, "session_dashboard", return_value={"agents": []}), \
+             patch.object(sm, "_session_config", return_value={"agents": {"max_parallel_llm_calls": 1}}), \
+             patch.object(sm, "_llama_slot_properties", return_value={"slot_context": 32768, "slots": 1}) as probe, \
+             patch.object(sm.core, "all_gpu_metrics", return_value=[]), \
+             patch.object(sm.core, "ram_metrics", return_value={}), \
+             patch.object(sm, "dashboard_sessions", return_value=[]):
+            report = sm.session_resource_report("demo")
+            probe.assert_called_once_with(8080)
+            self.assertEqual(report["servers"][0]["slot_context"], 32768)
+            self.assertNotIn("slot_context", report["servers"][1])
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

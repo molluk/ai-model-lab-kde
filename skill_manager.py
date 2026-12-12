@@ -3299,7 +3299,8 @@ def session_resource_report(sid):
         row = {"alias": alias, "port": port, "backend": server.get("backend_id"),
                "configured_context": _positive_int(server.get("context"))}
         # Never probe non-llama backends as if their context schema were identical.
-        if port and (server.get("backend_kind") == "llama" or server.get("backend_id") == "llama"):
+        if port and (server.get("backend_kind") == "llama" or
+                     (server.get("backend_kind") is None and server.get("backend_id") == "upstream")):
             try:
                 row.update(_llama_slot_properties(port))
             except (OSError, ValueError, RuntimeError) as exc:
