@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Local service controller, stdlib only. Never kills processes by name."""
 from __future__ import annotations
+import contextlib
 import datetime as dt
+import fcntl
 import fnmatch
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import socket
@@ -200,6 +203,56 @@ def pid_file(name):
     return DATA / f'{name}.json'
 
 
+@contextlib.contextmanager
+def runtime_lock(path):
+    """Serialize cooperating lifecycle operations for one runtime record."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = path.with_name('.' + path.name + '.lock')
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def runtime_record(path):
+    """Do not replace an unreadable or malformed runtime record on start/stop."""
+    try:
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f'Invalid runtime record: {path}')
+    return value
+
+
+def same_process(left, right):
+    return bool(left and right and all(left.get(key) is not None and
+                left.get(key) == right.get(key) for key in ('pid', 'ticks', 'exe')))
+
+
+@contextlib.contextmanager
+def process_handle(meta, verify):
+    """Pin an exact local process and recheck ownership before sending signals."""
+    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
+        raise RuntimeError('Safe stop requires Linux pidfd support')
+    fd = os.pidfd_open(int(meta['pid']))
+    try:
+        if not verify():
+            raise RuntimeError('Runtime identity changed; stop cancelled')
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def process_exited(fd, timeout_ms=0):
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    return any(events & select.POLLIN for _, events in poller.poll(timeout_ms))
+
+
 def verified(name):
     meta = load_json(pid_file(name))
     if not isinstance(meta, dict) or meta.get('service') != name: return None
@@ -214,12 +267,21 @@ def verified(name):
         if name == 'dreamteam' and ('dreamteam' not in command or 'serve' not in command): return None
         if name == 'comfy' and 'main.py' not in command: return None
         return meta
-    except (OSError, ValueError, KeyError): return None
+    except (OSError, ValueError, KeyError, TypeError): return None
 
 
 def spawn(name, args, cwd=None, **extra):
     prepare()
-    log = LOGS / f'{name}_{dt.datetime.now():%Y%m%d_%H%M%S}.log'
+    path = pid_file(name)
+    with runtime_lock(path):
+        runtime_record(path)
+        if verified(name):
+            raise RuntimeError(f'{name}: управляемый процесс уже запущен')
+        return _spawn_locked(name, args, cwd, **extra)
+
+
+def _spawn_locked(name, args, cwd=None, **extra):
+    log = LOGS / f'{name}_{dt.datetime.now():%Y%m%d_%H%M%S_%f}.log'
     with log.open('ab', buffering=0) as out:
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                              cwd=str(cwd or HOME), start_new_session=True)
@@ -237,32 +299,49 @@ def spawn(name, args, cwd=None, **extra):
     if ticks is None or p.poll() is not None:
         raise RuntimeError(f'{name}: процесс завершился или PID недоступен; см. {log}')
     exe = str(Path(f'/proc/{p.pid}/exe').resolve())
-    atomic_json(pid_file(name), {'service':name,'pid':p.pid,'ticks':ticks,'exe':exe,'log':str(log),**extra})
+    try:
+        atomic_json(pid_file(name), {'service':name,'pid':p.pid,'ticks':ticks,'exe':exe,'log':str(log),**extra})
+    except Exception:
+        # A failed metadata write must not leave this newly created child unmanaged.
+        if p.poll() is None:
+            try:
+                with process_handle({'pid': p.pid}, lambda: start_ticks(p.pid) == ticks) as fd:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        raise
     return p, log
 
 
 def stop(name):
-    meta = verified(name)
-    if not meta: return f'{name}: подтверждённого управляемого процесса нет'
-    pid = int(meta['pid'])
-    # Every Lab-managed server is created using start_new_session=True.
-    # If it still leads its own session/process group, stop only that owned
-    # group (including child workers), never use pkill or broad name matches.
-    try:
-        if os.getpgid(pid) == pid and name in ('office','comfy','webui','dreamteam'):
-            os.killpg(pid, signal.SIGTERM)
-        else:
-            os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pid_file(name).unlink(missing_ok=True)
-        return f'{name}: процесс уже завершился'
-    # Never SIGKILL or kill by pattern; only confirmed owner, allow graceful shutdown.
-    for i in range(30):
-        if not verified(name):
-            pid_file(name).unlink(missing_ok=True)
-            return f'{name}: остановлен (PID {pid})'
-        time.sleep(.2)
-    return f'{name}: SIGTERM отправлен, процесс ещё работает. Повторно проверь статус.'
+    path = pid_file(name)
+    with runtime_lock(path):
+        runtime_record(path)
+        meta = verified(name)
+        if not meta:
+            return f'{name}: подтверждённого управляемого процесса нет'
+        pid = int(meta['pid'])
+        try:
+            with process_handle(meta, lambda: same_process(verified(name), meta)) as fd:
+                # Preserve existing graceful shutdown of dedicated service groups.
+                # Group membership is checked again immediately before signaling;
+                # pidfd itself only identifies the leader, not the whole group.
+                if (name in ('office', 'comfy', 'webui', 'dreamteam')
+                        and os.getpgid(pid) == pid and os.getsid(pid) == pid):
+                    if process_exited(fd) or not same_process(verified(name), meta):
+                        raise RuntimeError('Runtime identity changed; stop cancelled')
+                    os.killpg(pid, signal.SIGTERM)
+                else:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                if not process_exited(fd, 6000):
+                    return f'{name}: SIGTERM отправлен, процесс ещё работает. Повторно проверь статус.'
+        except ProcessLookupError:
+            # A missing original PID is not authorization to remove another lease.
+            if start_ticks(pid) == int(meta['ticks']):
+                raise
+        if same_process(runtime_record(path), meta):
+            path.unlink(missing_ok=True)
+        return f'{name}: остановлен (PID {pid})'
 
 
 def start_model(alias):
@@ -306,6 +385,12 @@ def _webui_cli():
 
 
 def webui_start():
+    with runtime_lock(DATA / 'webui-control.json'):
+        return _webui_start_locked()
+
+
+def _webui_start_locked():
+    runtime_record(pid_file('webui'))
     if verified('webui'):
         return 'Open WebUI уже работает как управляемый процесс'
     if port_open(3000):
@@ -319,8 +404,23 @@ def webui_start():
             if proc.returncode == 0:
                 return f'WebUI: служба {service} запущена'
             error = proc.stderr.strip()
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError('Open WebUI: результат запуска systemd неизвестен; проверь состояние службы перед повтором') from exc
+        except OSError as exc:
             error = str(exc)
+        # A failed systemctl command can still leave an active or activating unit.
+        try:
+            state = subprocess.run(['systemctl', '--user', 'show', '--property=ActiveState',
+                                    '--value', service], capture_output=True, text=True, timeout=6)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError('Open WebUI: состояние службы systemd неизвестно; повторный запуск отменён') from exc
+        except OSError:
+            state = None
+        if state is not None and state.returncode == 0:
+            if state.stdout.strip() in ('active', 'activating', 'reloading', 'deactivating'):
+                raise RuntimeError('Open WebUI: служба systemd уже активна или меняет состояние; CLI не запущен')
+        if port_open(3000):
+            raise RuntimeError('Open WebUI: порт 3000 занят после запуска systemd; CLI не запущен')
     cli = _webui_cli()
     if not cli:
         raise RuntimeError(
@@ -336,6 +436,12 @@ def webui_start():
 
 
 def webui_stop():
+    with runtime_lock(DATA / 'webui-control.json'):
+        return _webui_stop_locked()
+
+
+def _webui_stop_locked():
+    runtime_record(pid_file('webui'))
     if verified('webui'):
         return stop('webui')
     if not shutil.which('systemctl'):

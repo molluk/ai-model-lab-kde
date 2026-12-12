@@ -45,6 +45,67 @@ class CustomServicesTest(unittest.TestCase):
                 })
                 self.assertIn('nothing stopped', cs.stop('foreign'))
 
+    def test_corrupt_runtime_record_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cs, 'STATE_DIR', Path(tmp)):
+            path = cs.meta_path('local')
+            path.write_text('{invalid', encoding='utf-8')
+            with patch.object(cs.subprocess, 'Popen') as spawn:
+                with self.assertRaises(ValueError):
+                    cs.start('local')
+                with self.assertRaises(ValueError):
+                    cs.stop('local')
+                spawn.assert_not_called()
+            self.assertEqual(path.read_text(), '{invalid')
+
+    def test_webui_timeout_does_not_fallback_to_cli(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(core, 'DATA', Path(tmp)), \
+             patch.object(core, 'verified', return_value=None), \
+             patch.object(core, 'port_open', return_value=False), \
+             patch.object(core.shutil, 'which', return_value='/bin/systemctl'), \
+             patch.object(core.subprocess, 'run', side_effect=subprocess.TimeoutExpired('systemctl', 30)), \
+             patch.object(core, '_webui_cli') as cli:
+            with self.assertRaisesRegex(RuntimeError, 'неизвестен'):
+                core.webui_start()
+            cli.assert_not_called()
+
+    def test_concurrent_custom_start_is_serialized(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = {'id': 'sleeper', 'name': 'Test Sleeper',
+                       'command': [sys.executable, '-u', '-c', 'import time; time.sleep(30)'],
+                       'cwd': tmp}
+            with patch.object(cs, 'FILE', root / 'services.json'), \
+                 patch.object(cs, 'STATE_DIR', root / 'instances'), \
+                 patch.object(core, 'LOGS', root / 'logs'), \
+                 patch.object(core, 'DATA', root / 'data'), \
+                 patch.object(core, 'REPORTS', root / 'reports'):
+                cs.save_profiles([profile])
+                def launch():
+                    try:
+                        cs.start('sleeper')
+                        return True
+                    except RuntimeError:
+                        return False
+                try:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        self.assertEqual(sorted(pool.map(lambda _: launch(), range(2))), [False, True])
+                    self.assertTrue(cs.inspect('sleeper')['managed'])
+                finally:
+                    cs.stop('sleeper')
+
+    def test_builtin_spawn_rechecks_ownership_inside_lock(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(core, 'DATA', Path(tmp)), \
+             patch.object(core, 'prepare'), \
+             patch.object(core, 'verified', return_value={'pid': 123}), \
+             patch.object(core.subprocess, 'Popen') as spawn:
+            with self.assertRaisesRegex(RuntimeError, 'уже запущен'):
+                core.spawn('office', ['python3', 'run.py'])
+            spawn.assert_not_called()
+
     def test_real_process_start_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -160,6 +160,12 @@ def _expand_command(profile):
 
 
 def start(ident):
+    with core.runtime_lock(meta_path(ident)):
+        return _start_locked(ident)
+
+
+def _start_locked(ident):
+    core.runtime_record(meta_path(ident))
     p = profile_of(ident)
     if not p:
         raise ValueError('Unknown user service')
@@ -174,6 +180,7 @@ def start(ident):
                                 stdout=stream, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     ticks = None
+    matched = False
     for _ in range(150):
         if proc.poll() is not None:
             break
@@ -182,54 +189,72 @@ def start(ident):
             raw = Path(f'/proc/{proc.pid}/cmdline').read_bytes().split(b'\0')
             current = [v.decode(errors='replace') for v in raw if v]
             if current and current[1:] == argv[1:] and (current[0] == argv[0] or Path(current[0]).name == Path(argv[0]).name):
+                matched = True
                 break
         time.sleep(.025)
-    if proc.poll() is not None or ticks is None:
-        raise RuntimeError(f'Service exited on start; see {log}')
+    if proc.poll() is not None or ticks is None or not matched:
+        raise RuntimeError(f'Service exited or its identity could not be verified on start; see {log}')
     actual = Path(f'/proc/{proc.pid}/exe').resolve()
     cmd = Path(f'/proc/{proc.pid}/cmdline').read_bytes().split(b'\0')
     running_argv = [v.decode(errors='replace') for v in cmd if v]
     metadata = {'pid': proc.pid, 'ticks': ticks, 'exe': str(actual),
                 'argv': running_argv, 'state': 'starting', 'health_url': p['health_url'],
                 'log': str(log), 'started_at': dt.datetime.now().isoformat()}
-    core.atomic_json(meta_path(ident), metadata)
+    try:
+        core.atomic_json(meta_path(ident), metadata)
+    except Exception:
+        if proc.poll() is None:
+            try:
+                with core.process_handle(metadata, lambda: owned(metadata)) as fd:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        raise
     _CHILDREN[ident] = proc
+    ready = not p['health_url']
     if p['health_url']:
         for _ in range(20):
             if proc.poll() is not None:
                 metadata['state'] = 'error'; core.atomic_json(meta_path(ident), metadata)
                 raise RuntimeError(f'Service exited during startup; see {log}')
             if _local_probe(p['health_url']):
+                ready = True
                 break
             time.sleep(.35)
-    metadata['state'] = 'running' if owned(metadata) else 'error'
+    metadata['state'] = ('running' if ready else 'starting') if owned(metadata) else 'error'
     core.atomic_json(meta_path(ident), metadata)
     return f"{p['name']}: {metadata['state']} (PID {proc.pid}); log: {log}"
 
 
 def stop(ident):
-    meta = _metadata(ident)
-    if not owned(meta):
-        return f'{ident}: no confirmed managed process; nothing stopped'
-    pid = int(meta['pid'])
-    os.kill(pid, signal.SIGTERM)
-    for _ in range(40):
+    path = meta_path(ident)
+    with core.runtime_lock(path):
+        meta = core.runtime_record(path)
         if not owned(meta):
-            break
-        time.sleep(.1)
-    # Never SIGKILL / pkill. Mark stopped only after verified process ended.
-    if not owned(meta):
-        child = _CHILDREN.pop(ident, None)
-        if child is not None:
+            return f'{ident}: no confirmed managed process; nothing stopped'
+        pid = int(meta['pid'])
+        try:
+            with core.process_handle(meta, lambda: core.same_process(core.runtime_record(path), meta)
+                                     and owned(meta)) as fd:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                if not core.process_exited(fd, 4000):
+                    return f'{ident}: SIGTERM sent, still running; check status'
+        except ProcessLookupError:
+            if core.start_ticks(pid) == int(meta['ticks']):
+                raise
+        if not core.same_process(core.runtime_record(path), meta):
+            return f'{ident}: original PID {pid} exited; newer runtime preserved'
+        child = _CHILDREN.get(ident)
+        if child is not None and child.pid == pid:
+            _CHILDREN.pop(ident, None)
             try:
                 child.wait(timeout=.5)
             except subprocess.TimeoutExpired:
                 pass
         meta['state'] = 'stopped'
         meta['stopped_at'] = dt.datetime.now().isoformat()
-        core.atomic_json(meta_path(ident), meta)
+        core.atomic_json(path, meta)
         return f'{ident}: stopped PID {pid}'
-    return f'{ident}: SIGTERM sent, still running; check status'
 
 
 def active_log_paths():
