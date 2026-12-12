@@ -26,6 +26,8 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 
 **Project maintenance / Поддержка проекта**
 
+- [NATIVE_PLATFORM_RU.md](NATIVE_PLATFORM_RU.md) — roadmap собственного ядра AI-платформы.
+
 - [UX_REDESIGN_RU.md](UX_REDESIGN_RU.md) — запланированный полный редизайн, обязательное согласование концепции.
 
 - [BRANCH_AUDIT_RU.md](BRANCH_AUDIT_RU.md) — интеграция feature-веток и статус Windows

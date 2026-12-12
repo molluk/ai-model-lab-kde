@@ -965,6 +965,19 @@
     "Остановить тестовую сессию": "Stop test session",
     "Проверь план и подтверди запуск отдельной тестовой сессии.": "Review the plan and confirm a separate test session.",
     "Создать реальную тестовую сессию с ручными ответами и приёмкой?": "Create a real test session with manual responses and acceptance?",
-    "Остановить только выбранную тестовую сессию?": "Stop only the selected test session?"
+    "Остановить только выбранную тестовую сессию?": "Stop only the selected test session?",
+    "Редактирование кандидата и парный A/B тест. Установленный Skill не изменяется. Проверяй текст и не добавляй ответы эталонных задач.": "Edit a candidate and run a paired A/B test. Installed Skills are unchanged. Review text and do not add fixture answers.",
+    "Отчёт Benchmark": "Benchmark report",
+    "Причина изменения": "Revision reason",
+    "Версия кандидата": "Candidate version",
+    "Загрузить Skill": "Load Skill",
+    "Анализ ошибок": "Analyze failures",
+    "Сохранить кандидата": "Save candidate",
+    "Обновить историю": "Refresh history",
+    "Открыть версию": "Open version",
+    "Копировать кандидата": "Copy candidate",
+    "Запустить A/B тест": "Run A/B test",
+    "Заменить текущий черновик?": "Replace current draft?",
+    "Остановлены другие клиенты? Передать обе версии Skill локальной модели? Не включай секреты.": "Other clients stopped? Send both Skill versions to the local model? Do not include secrets."
   }
 }

@@ -65,6 +65,7 @@ import resource_scheduler
 import model_switch
 import adaptive_resources
 import dreamteam_integration
+import skill_optimization
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1819,6 +1820,216 @@ class DreamTeamIntegrationDialog(QDialog):
             super().closeEvent(event)
 
 
+class SkillOptimizationWorker(AgentBenchmarkWorker):
+    def __init__(self, ident, alias, suite, repeats, parent):
+        QThread.__init__(self, parent)
+        import threading
+        self.cancel = threading.Event()
+        self.args = (ident, alias, suite, repeats)
+
+    def run(self):
+        try:
+            ident, alias, suite, repeats = self.args
+            report = skill_optimization.run(ident, alias, suite, repeats=repeats,
+                cancel=self.cancel, progress=self.progress.emit)
+            self.result.emit(json.dumps(report, ensure_ascii=False))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class SkillOptimizationDialog(QDialog):
+    """Candidate versions and controlled A/B test; never installs a Skill."""
+    run_job = SkillManagerDialog.run_job
+    capture_result = SkillManagerDialog.capture_result
+    capture_error = SkillManagerDialog.capture_error
+    finish_job = SkillManagerDialog.finish_job
+
+    def __init__(self, parent, profiles):
+        super().__init__(parent)
+        self.job = None
+        self.base_hash = None
+        self.original = None
+        self.profiles = {p["key"]: p for p in profiles}
+        self.setWindowTitle('Skill Optimization Engine')
+        self.resize(1100, 820)
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Редактирование кандидата и парный A/B тест. Установленный Skill не изменяется. Проверяй текст и не добавляй ответы эталонных задач.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.search = QWidget()
+        form = QFormLayout(self.search)
+        self.role = QComboBox()
+        for p in profiles:
+            self.role.addItem(p["display_name"], p["key"])
+        self.skill = QComboBox()
+        self.model = QComboBox()
+        for m in agent_benchmark.ready_models():
+            self.model.addItem(m["alias"], m["alias"])
+        self.suite = QComboBox()
+        for name in agent_benchmark.TASKS:
+            self.suite.addItem(name, name)
+        self.repeats = QSpinBox()
+        self.repeats.setRange(1, 3)
+        self.evidence_name = QLineEdit()
+        self.evidence_name.setPlaceholderText('YYYYMMDD-HHMMSS-xxxxxxxx.json')
+        self.reason = QLineEdit()
+        self.saved = QComboBox()
+        for title, widget in [(T('Роль'), self.role), ('Skill', self.skill),
+                              (T('Модель'), self.model), (T('Набор задач'), self.suite),
+                              (T('Повторы'), self.repeats), (T('Отчёт Benchmark'), self.evidence_name),
+                              (T('Причина изменения'), self.reason), (T('Версия кандидата'), self.saved)]:
+            form.addRow(title, widget)
+        layout.addWidget(self.search)
+        self.draft = QPlainTextEdit()
+        layout.addWidget(self.draft, 2)
+        self.table = QPlainTextEdit()
+        self.table.setReadOnly(True)
+        layout.addWidget(self.table, 2)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.actions = QWidget()
+        buttons = QVBoxLayout(self.actions)
+        for specs in [
+            [(T('Загрузить Skill'), self.load_current), (T('Анализ ошибок'), self.evidence),
+             (T('Сохранить кандидата'), self.save), (T('Обновить историю'), self.refresh)],
+            [(T('Открыть версию'), self.open_saved), (T('Копировать кандидата'), self.copy),
+             (T('Запустить A/B тест'), self.test), (T('Закрыть'), self.reject)],
+        ]:
+            row = QHBoxLayout()
+            for title, action in specs:
+                row.addWidget(slim_btn(title, action))
+            buttons.addLayout(row)
+        layout.addWidget(self.actions)
+        self.cancel_button = slim_btn(T('Отменить Benchmark'), self.cancel_test)
+        self.cancel_button.setEnabled(False)
+        layout.addWidget(self.cancel_button)
+        self.role.currentIndexChanged.connect(self.roles_changed)
+        self.skill.currentIndexChanged.connect(self.invalidate)
+        self.roles_changed()
+        QTimer.singleShot(0, self.refresh)
+
+    def roles_changed(self, *_):
+        self.skill.clear()
+        p = self.profiles.get(self.role.currentData())
+        if p:
+            for name in p["skills"]:
+                self.skill.addItem(name, name)
+        self.invalidate()
+
+    def invalidate(self, *_):
+        self.base_hash = None
+        self.original = None
+        self.draft.clear()
+
+    def selection(self):
+        return self.role.currentData(), self.skill.currentData()
+
+    def load_current(self):
+        role, name = self.selection()
+        if not role or not name:
+            return
+        if self.draft.toPlainText() and QMessageBox.question(self, 'Skill', T('Заменить текущий черновик?')) != QMessageBox.StandardButton.Yes:
+            return
+        self.run_job(lambda: skill_optimization.current(role, name), self.loaded)
+
+    def loaded(self, result):
+        _, text = result
+        self.original = text
+        self.base_hash = agent_benchmark.hash_text(text)
+        self.draft.setPlainText(text)
+
+    def evidence(self):
+        role, name = self.selection()
+        report = self.evidence_name.text().strip()
+        if role and name and report:
+            self.run_job(lambda: skill_optimization.evidence(role, name, report),
+                         lambda result: self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2)))
+
+    def save(self):
+        role, name = self.selection()
+        if not role or not name or not self.base_hash:
+            return
+        args = (role, name, self.base_hash, self.draft.toPlainText(), self.reason.text())
+        self.run_job(lambda: skill_optimization.save(*args), self.saved_candidate)
+
+    def saved_candidate(self, record):
+        self.table.setPlainText(skill_optimization.diff(record))
+        self.run_job(skill_optimization.history, lambda rows: self.show_history(rows, record["id"]))
+
+    def refresh(self):
+        self.run_job(skill_optimization.history, lambda rows: self.show_history(rows, self.saved.currentData()))
+
+    def show_history(self, rows, selected=None):
+        self.saved.clear()
+        for r in rows:
+            if r["role"] in self.profiles:
+                self.saved.addItem(r["skill"] + " · " + r["role"] + " · " + r["date"], r["id"])
+        i = self.saved.findData(selected)
+        if i >= 0:
+            self.saved.setCurrentIndex(i)
+
+    def open_saved(self):
+        ident = self.saved.currentData()
+        if ident:
+            self.run_job(lambda: skill_optimization.load(ident), self.show_saved)
+
+    def show_saved(self, r):
+        self.table.setPlainText(skill_optimization.diff(r))
+
+    def copy(self):
+        ident = self.saved.currentData()
+        if ident:
+            self.run_job(lambda: skill_optimization.load(ident),
+                         lambda r: QApplication.clipboard().setText(r["candidate"]))
+
+    def test(self):
+        ident, alias = self.saved.currentData(), self.model.currentData()
+        if self.job or not ident or not alias:
+            return
+        if QMessageBox.question(self, 'Skill A/B', T('Остановлены другие клиенты? Передать обе версии Skill локальной модели? Не включай секреты.')) != QMessageBox.StandardButton.Yes:
+            return
+        self.actions.setEnabled(False)
+        self.search.setEnabled(False)
+        self.draft.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.job = SkillOptimizationWorker(ident, alias, self.suite.currentData(), self.repeats.value(), self)
+        self.job.progress.connect(self.status.setText)
+        self.job.result.connect(self.test_result)
+        self.job.failed.connect(self.status.setText)
+        self.job.finished.connect(self.test_finished)
+        self.job.start()
+
+    def test_result(self, text):
+        report = json.loads(text)
+        self.table.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
+        self.status.setText(report["status"] + " · " + report["report_path"])
+
+    def test_finished(self):
+        job, self.job = self.job, None
+        job.deleteLater()
+        self.actions.setEnabled(True)
+        self.search.setEnabled(True)
+        self.draft.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+
+    def cancel_test(self):
+        if isinstance(self.job, SkillOptimizationWorker):
+            self.job.cancel.set()
+            self.cancel_button.setEnabled(False)
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
 class CareerDashboardDialog(QDialog):
     """Local career acceptance, memory review, fact and disclosure decisions."""
     run_job = SkillManagerDialog.run_job
@@ -3116,7 +3327,7 @@ class TeamBuilderDialog(QDialog):
             [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget),
              ('Context Handoff', self.open_context_handoff), ('Agent Memory Manager', self.open_agent_memory)],
             [('End-to-End Team Benchmark', self.open_delivery_benchmark), ('Agent Performance Analytics', self.open_agent_analytics)],
-            [('DreamTeam Integration Benchmark', self.open_integration_benchmark)],
+            [('DreamTeam Integration Benchmark', self.open_integration_benchmark), ('Skill Optimization Engine', self.open_skill_optimization)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -3306,6 +3517,15 @@ class TeamBuilderDialog(QDialog):
             ContextBudgetDialog(self, self.snapshot, team, profiles).exec()
         except (ValueError, KeyError, RuntimeError) as exc:
             QMessageBox.warning(self, 'Context Budget Manager', str(exc))
+
+    def open_skill_optimization(self):
+        team = self.selected()
+        if team:
+            try:
+                profiles = team_benchmark.profiles_for_team(self.snapshot, team)
+                SkillOptimizationDialog(self, profiles).exec()
+            except (ValueError, KeyError, RuntimeError) as exc:
+                QMessageBox.warning(self, 'Skill Optimization Engine', str(exc))
 
     def open_integration_benchmark(self):
         team = self.selected()
