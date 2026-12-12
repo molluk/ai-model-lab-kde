@@ -928,7 +928,8 @@ class TeamBuilderDialog(QDialog):
              (T('Редактировать команду'), lambda: self.edit(True)), (T('Удалить команду'), self.delete)],
             [(T('Пресеты студии'), self.presets), (T('Экспорт команды'), self.export_team),
              (T('Импорт команды'), self.import_team), (T('Открыть DreamTeam'), self.open_hub)],
-            [(T('Копировать имя команды'), self.copy_name), (T('Закрыть'), self.reject)],
+            [(T('Копировать имя команды'), self.copy_name),
+             (T('Копировать команду запуска'), self.copy_launch), (T('Закрыть'), self.reject)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -1061,6 +1062,12 @@ class TeamBuilderDialog(QDialog):
         if team:
             QApplication.clipboard().setText(team["name"])
             self.status.setText(T('Имя команды скопировано'))
+
+    def copy_launch(self):
+        team = self.selected()
+        if team:
+            QApplication.clipboard().setText(skill_manager.team_launch_command(team["name"]))
+            self.status.setText(T('Команда запуска скопирована'))
 
     def open_hub(self):
         QDesktopServices.openUrl(QUrl(skill_manager.BASE))

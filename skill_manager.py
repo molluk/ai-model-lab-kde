@@ -807,8 +807,11 @@ def read_agent_bundle(path):
     return validate_agent_bundle(json.loads(raw))
 
 
-def import_agent_bundle(bundle):
-    """Import missing skill files, then create missing roles. No overwrite or execution."""
+def import_agent_bundle(bundle, *, include_existing=False):
+    """Import missing skill files, then create missing roles. No overwrite or execution.
+
+    Team imports also need to verify and supply skills of reused roles.
+    """
     import io
     import zipfile
     data = validate_agent_bundle(bundle)
@@ -824,7 +827,7 @@ def import_agent_bundle(bundle):
             skipped.append(p["name"])
         else:
             new.append(p)
-    refs = {n for p in new for n in p["skills"]}
+    refs = {n for p in (data["agents"] if include_existing else new) for n in p["skills"]}
     lib = library()
     installed = {e["name"] for e in lib["library"] if not e.get("error")}
     bundled = data["skills"]
@@ -1072,6 +1075,8 @@ def validate_team_bundle(data):
     bundle = validate_agent_bundle(data.get("bundle"))
     if {_role_key(n) for n in team["roles"]} != {_role_key(r["name"]) for r in bundle["agents"]}:
         raise ValueError("Team members and agent profiles do not match")
+    if any(p["hidden"] for p in bundle["agents"]):
+        raise ValueError("Team bundle contains hidden agents")
     return {"format": TEAM_FORMAT, "team": team, "bundle": bundle}
 
 
@@ -1099,15 +1104,23 @@ def import_team_bundle(data):
     before = team_snapshot()
     if any(_role_key(t["name"]) == _role_key(team["name"]) for t in before["teams"]):
         raise ValueError("Team already exists; import does not overwrite")
+    if len(before["teams"]) >= 100:
+        raise ValueError("At most 100 saved teams")
     # Existing roles are reused, never overwritten. Compare effective behavior
     # before writing anything; don't silently substitute different instructions.
     current = {_role_key(p["name"]): p for p in agent_profiles(before)}
+    aliases = {_role_key(v): r["key"] for r in before["catalog"] for v in r["name"].values()}
     for incoming in data["bundle"]["agents"]:
-        present = current.get(_role_key(incoming["name"]))
+        key = _role_key(incoming["name"])
+        present = current.get(key)
+        if present is None and key in aliases:
+            raise ValueError("Agent name conflicts with a builtin alias: " + incoming["name"])
+        if present and present["hidden"]:
+            raise ValueError("Existing agent is hidden: " + incoming["name"])
         if present and (not present["builtin"] or present["customized"]):
             if _profile(present) != incoming:
                 raise ValueError("Existing agent differs: " + incoming["name"])
-    result = import_agent_bundle(data["bundle"])
+    result = import_agent_bundle(data["bundle"], include_existing=True)
     record = save_team(team_snapshot(), team["name"], team["roles"])
     return {"team": record, "agents": result}
 
@@ -1143,3 +1156,9 @@ def agent_memory_workspace(key):
                          "## Open questions\n\n## History\n\n"
                          "Do not store secrets or private project code. Record sources and dates.\n")
     return {"directory": str(root), "file": path.name}
+
+
+def team_launch_command(name):
+    """Copyable CLI example only, never executes a process."""
+    import shlex
+    return "dreamteam --team " + shlex.quote(_team_name(name)) + " " + shlex.quote("Описание задачи")

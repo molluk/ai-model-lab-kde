@@ -297,6 +297,26 @@ class SkillManagerTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(sm.agent_memory_workspace("HR / Career Agent")["directory"], sm.career_workspace())
 
+    def test_reused_agent_skills_are_checked_for_team_import(self):
+        snap = self.team_fixture()
+        snap["entries"] = [{"name": "HR", "description": "Career", "skills": ["career"]}]
+        data = sm.make_team_bundle(snap, {"name": "Career", "roles": ["HR"]})
+        with mock.patch.object(sm, "roles", return_value=snap), \
+             mock.patch.object(sm, "library", return_value={"library": []}), mock.patch.object(sm, "request") as req:
+            with self.assertRaises(RuntimeError):
+                sm.import_agent_bundle(data["bundle"], include_existing=True)
+            req.assert_not_called()
+        with mock.patch.object(sm, "roles", return_value=snap), \
+             mock.patch.object(sm, "library", return_value={"library": [{"name": "career"}]}), mock.patch.object(sm, "request") as req:
+            report = sm.import_agent_bundle(data["bundle"], include_existing=True)
+            self.assertEqual(report["skipped"], ["HR"])
+            req.assert_not_called()
+
+    def test_team_launch_command_quotes_name(self):
+        import shlex
+        self.assertEqual(shlex.split(sm.team_launch_command("Studio O'Brien")),
+                         ["dreamteam", "--team", "Studio O'Brien", "Описание задачи"])
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

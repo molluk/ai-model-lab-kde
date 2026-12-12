@@ -654,6 +654,8 @@
     "Удалить только пресет команды? Агенты и Skills сохранятся.": "Delete only the team preset? Agents and Skills are preserved.",
     "Добавить готовые команды студии без замены существующих?": "Add studio presets without replacing existing teams?",
     "Имя команды скопировано": "Team name copied",
-    "Импортировать команду и ее профили? Существующие данные не заменяются. Проверь пакет перед наймом.": "Import team and profiles? Existing data is not overwritten. Review the bundle before hiring."
+    "Импортировать команду и ее профили? Существующие данные не заменяются. Проверь пакет перед наймом.": "Import team and profiles? Existing data is not overwritten. Review the bundle before hiring.",
+    "Копировать команду запуска": "Copy launch command",
+    "Команда запуска скопирована": "Launch command copied"
   }
 }
