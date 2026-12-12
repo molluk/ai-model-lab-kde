@@ -879,6 +879,7 @@
     "Импорт отчёта Benchmark": "Import Benchmark report",
     "Проверить бюджеты": "Check budgets",
     "Копировать инструкцию": "Copy instructions",
-    "Максимальный бюджет": "Maximum budget"
+    "Максимальный бюджет": "Maximum budget",
+    "Модель или backend изменились. Обнови профиль.": "Model or backend changed. Reload the profile."
   }
 }

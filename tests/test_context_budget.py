@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -44,17 +45,20 @@ class ContextBudgetTests(unittest.TestCase):
 
     def test_evidence_does_not_shrink_default(self):
         p = profile("architect")
-        name = cb.tb.role_tasks(p, 1)[0][0]
+        name, prompt, expected = cb.tb.role_tasks(p, 1)[0]
         report = {"format": cb.tb.FORMAT, "team": "Team", "alias": "qwen4",
                   "server": {"backend": "strata-cli", "context": 32768},
                   "status": "complete", "cases": 1, "output_cap": 1024,
                   "include_skills": False, "role_hashes": {"architect": cb.ab.hash_text(cb.tb.system_prompt(p, {}))},
+                  "task_hashes": {"architect": {name: cb.ab.hash_text(prompt + json.dumps(expected, sort_keys=True))}},
                   "rows": [{"role": "architect", "task": name, "level": "compact", "status": "OK",
-                            "score": {"exact": True}, "run": {"prompt_tokens": 500}}]}
+                            "score": {"exact": True}, "run": {"answer": json.dumps(expected), "prompt_tokens": 500}}]}
         evidence = cb.report_evidence(report, server(), "Team", [p])
         row = cb.build_plan("Team", [p], server(), evidence=evidence)["roles"][0]
         self.assertEqual(row["synthetic_floor"], 4596)
         self.assertEqual(row["total"], 32768)
+        report["rows"][0]["run"]["answer"] = "{}"
+        self.assertNotIn("architect", cb.report_evidence(report, server(), "Team", [p]))
         report["include_skills"] = True
         self.assertEqual(cb.report_evidence(report, server(), "Team", [p])["architect"]["status"],
                          "skill_hash_unverified")

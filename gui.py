@@ -1870,6 +1870,7 @@ class ContextBudgetDialog(QDialog):
         self.snapshot, self.team, self.profiles = snapshot, team, profiles
         self.plan = None
         self.saved, self.evidence = {}, {}
+        self.report = None
         self.setWindowTitle('Context Budget Manager · ' + team["name"])
         self.resize(1100, 720)
         layout = QVBoxLayout(self)
@@ -1907,6 +1908,7 @@ class ContextBudgetDialog(QDialog):
     def reload(self, *_):
         self.plan = None
         self.evidence = {}
+        self.report = None
         self.saved = {}
         self.table.setRowCount(0)
         self.preview.clear()
@@ -1948,7 +1950,12 @@ class ContextBudgetDialog(QDialog):
     def check(self):
         try:
             edits = self.edits()
-            self.server = context_budget.server_info(self.model.currentData())
+            server = context_budget.server_info(self.model.currentData())
+            if (server["alias"], server["backend"]) != (self.server["alias"], self.server["backend"]):
+                raise RuntimeError(T('Модель или backend изменились. Обнови профиль.'))
+            if self.report is not None:
+                self.evidence = context_budget.report_evidence(self.report, server, self.team["name"], self.profiles)
+            self.server = server
             self.render(context_budget.build_plan(self.team["name"], self.profiles, self.server,
                                                   self.saved, self.evidence, edits))
             return True
@@ -1964,9 +1971,9 @@ class ContextBudgetDialog(QDialog):
         if not path:
             return
         try:
-            evidence = context_budget.report_evidence(context_budget.read_report(path),
-                self.server, self.team["name"], self.profiles)
-            self.evidence = evidence
+            report = context_budget.read_report(path)
+            evidence = context_budget.report_evidence(report, self.server, self.team["name"], self.profiles)
+            self.report, self.evidence = report, evidence
             self.check()
         except Exception as exc:
             self.status.setText(str(exc))

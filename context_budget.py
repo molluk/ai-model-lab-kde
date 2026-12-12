@@ -147,10 +147,11 @@ def report_evidence(report, server, team, profiles):
     if report.get("status") != "complete":
         raise ValueError("Select a completed Team Benchmark report")
     cases, output = report.get("cases"), report.get("output_cap")
-    rows, hashes = report.get("rows"), report.get("role_hashes")
+    rows, hashes, task_hashes = report.get("rows"), report.get("role_hashes"), report.get("task_hashes")
     if (type(cases) is not int or not 1 <= cases <= 3 or
             type(output) is not int or not 256 <= output <= 4096 or
-            not isinstance(rows, list) or len(rows) > 360 or not isinstance(hashes, dict)):
+            not isinstance(rows, list) or len(rows) > 360 or not isinstance(hashes, dict) or
+            not isinstance(task_hashes, dict)):
         raise ValueError("Invalid benchmark evidence")
     evidence = {}
     # Recompute evidence from actual rows; never trust imported recommendation fields.
@@ -164,8 +165,12 @@ def report_evidence(report, server, team, profiles):
         if hashes.get(key) != ab.hash_text(tb.system_prompt(p, {})):
             evidence[key] = {"status": "role_changed"}
             continue
-        expected = {name for name, _, _ in tb.role_tasks(p, cases)}
-        if len(expected) != cases:
+        tasks = {name: (prompt, expected) for name, prompt, expected in tb.role_tasks(p, cases)}
+        expected = set(tasks)
+        current_hashes = {name: ab.hash_text(prompt + json.dumps(wanted, sort_keys=True))
+                          for name, (prompt, wanted) in tasks.items()}
+        if len(expected) != cases or task_hashes.get(key) != current_hashes:
+            evidence[key] = {"status": "benchmark_tasks_changed"}
             continue
         for level, _ in tb.LEVELS:
             group = [r for r in rows if isinstance(r, dict) and
@@ -176,7 +181,8 @@ def report_evidence(report, server, team, profiles):
             for r in group:
                 result = r.get("run")
                 if (r.get("status") != "OK" or not isinstance(result, dict) or
-                        not isinstance(r.get("score"), dict) or r["score"].get("exact") is not True or
+                        not isinstance(result.get("answer"), str) or
+                        not ab.score(result["answer"], tasks[r["task"]][1])["exact"] or
                         not _positive(result.get("prompt_tokens"))):
                     break
                 usage.append(result["prompt_tokens"])
@@ -207,8 +213,10 @@ def build_plan(team, profiles, server, saved=None, evidence=None, edits=None):
             else:
                 warnings.append("saved_role_changed")
         if key in edits:
-            total, output = _valid_budget(*edits[key])
-            source = "manual"
+            edited = _valid_budget(*edits[key])
+            if edited != (total, output):
+                total, output = edited
+                source = "manual"
         ev = evidence.get(key, {})
         # Only use measured synthetic tokens as an advisory floor; never shrink defaults.
         floor = None
