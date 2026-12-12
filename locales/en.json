@@ -632,6 +632,9 @@
     "Скрыть агента": "Hide agent",
     "Сохранить набор Skills? Проверь новые навыки перед наймом агента.": "Save Skill selection? Review new Skills before hiring the agent.",
     "Включить файлы Skills? Проверь их на приватные данные. Нет — только профили и ссылки на Skills.": "Include Skill files? Check them for private data. No exports profiles and Skill references only.",
-    "Импортировать профили и вложенные Skills? Существующие агенты не заменяются. Проверь инструкции и файлы перед наймом.": "Import profiles and bundled Skills? Existing agents are not replaced. Review instructions and files before hiring."
+    "Импортировать профили и вложенные Skills? Существующие агенты не заменяются. Проверь инструкции и файлы перед наймом.": "Import profiles and bundled Skills? Existing agents are not replaced. Review instructions and files before hiring.",
+    "Агент в OpenCode": "Agent to OpenCode",
+    "Профиль в Pi": "Profile to Pi",
+    "Экспортировать профиль и Markdown Skills в глобальный каталог клиента? Проверь содержимое. Существующие файлы не заменяются.": "Export the profile and Markdown Skills to the global client directory? Review contents. Existing files are not overwritten."
   }
 }

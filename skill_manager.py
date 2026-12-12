@@ -605,7 +605,7 @@ def _profile(record):
     name = record.get("name")
     _role_key(name)
     description = _role_text(record.get("description", ""))
-    if not description.strip():
+    if not description.strip() and record.get("hidden") is not True:
         raise ValueError("Agent description is required")
     instructions = _role_text(record.get("instructions", ""))
     skills = record.get("skills", [])
@@ -837,7 +837,7 @@ def import_agent_bundle(bundle):
     missing = sorted(refs - installed - bundled.keys())
     if missing:
         raise RuntimeError("Install required Skills first: " + ", ".join(missing))
-    upload = sorted(refs & bundled.keys() - installed)
+    upload = sorted((refs & bundled.keys()) - installed)
     if upload:
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -854,3 +854,63 @@ def import_agent_bundle(bundle):
     if new:
         _commit_roles(snapshot, list(snapshot["entries"]) + new)
     return {"created": [r["name"] for r in new], "skipped": skipped, "imported_skills": upload}
+
+
+def export_agent_client(snapshot, key, root, client, slug):
+    """Publish role and required Markdown-only Skills, without changing client configs."""
+    import shutil
+    slug = skill_name(slug)
+    profile = next((p for p in agent_profiles(snapshot) if p["key"] == key), None)
+    if profile is None:
+        raise ValueError("Unknown agent")
+    if client == "opencode":
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or core.HOME / ".config") / "opencode"
+        target = base / "agents" / (slug + ".md")
+    elif client == "pi":
+        base = core.HOME / ".pi/agent"
+        target = base / "prompts" / (slug + ".md")
+    else:
+        raise ValueError("Unknown agent client")
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(str(target))
+    # Preflight all referenced files and conflicts before publishing anything.
+    pending = []
+    for name in profile["skills"]:
+        files = _skill_files(root, name)
+        if any(Path(p).suffix.lower() != ".md" for p in files):
+            raise ValueError("Non-Markdown Skill needs manual installation: " + name)
+        destination = base / "skills" / name
+        if destination.exists() or destination.is_symlink():
+            if _skill_files(base / "skills", name) != files:
+                raise RuntimeError("Existing client Skill differs: " + name)
+        else:
+            pending.append(name)
+    desc = profile["description"] or profile["display_name"]
+    text = "---\ndescription: " + json.dumps(desc, ensure_ascii=False) + "\n"
+    if client == "opencode":
+        text += "mode: subagent\n"
+    text += "---\n\n" + profile["description"] + "\n\n" + profile["instructions"]
+    if profile["skills"]:
+        text += "\n\nUse the following installed Skills when relevant; read their SKILL.md before use:\n"
+        text += "\n".join("- " + name for name in profile["skills"])
+    if client == "pi":
+        text += "\n\nCurrent task: $ARGUMENTS"
+    text += "\n"
+    created = []
+    try:
+        for name in pending:
+            created.append(Path(export_markdown(root, name, client)))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(text)
+        except BaseException:
+            target.unlink()
+            raise
+    except BaseException:
+        for path in reversed(created):
+            shutil.rmtree(path)
+        raise
+    return {"profile": str(target), "skills_exported": pending,
+            "kind": "subagent" if client == "opencode" else "prompt-template"}

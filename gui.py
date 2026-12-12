@@ -689,7 +689,9 @@ class AgentCatalogDialog(QDialog):
         for specs in [
             [(T('Обновить'), self.refresh), (T('Создать агента'), lambda: self.edit(False)),
              (T('Редактировать агента'), lambda: self.edit(True)), (T('Настроить Skills агента'), self.edit_skills)],
-            [(T('Экспорт агентов'), self.export_agents), (T('Импорт агентов'), self.import_agents),
+            [(T('Экспорт агентов'), self.export_agents), (T('Импорт агентов'), self.import_agents)],
+            [(T('Агент в OpenCode'), lambda: self.export_client('opencode')),
+             (T('Профиль в Pi'), lambda: self.export_client('pi')),
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
         ]:
             row = QHBoxLayout()
@@ -834,6 +836,22 @@ class AgentCatalogDialog(QDialog):
         snapshot, language = self.snapshot, get_language()
         self.run_job(lambda: skill_manager.write_agent_bundle(path, skill_manager.make_agent_bundle(
             snapshot, selected, language=language, root=root)), lambda result: self.preview.setPlainText(result))
+
+    def export_client(self, client):
+        p = self.selected()
+        if not p:
+            return
+        if self.lib.get("container") or self.lib.get("sandbox"):
+            QMessageBox.warning(self, 'Agents', T('Локальная библиотека недоступна. Используй DreamTeam WebUI.'))
+            return
+        slug, ok = QInputDialog.getText(self, T('Экспорт агентов'), 'ID (a-z, 0-9, -)', text='studio-agent')
+        if not ok or not slug:
+            return
+        if not self.confirmed(T('Экспортировать профиль и Markdown Skills в глобальный каталог клиента? Проверь содержимое. Существующие файлы не заменяются.')):
+            return
+        snapshot, root = self.snapshot, self.lib["library_dir"]
+        self.run_job(lambda: skill_manager.export_agent_client(snapshot, p["key"], root, client, slug),
+                     lambda report: self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2)))
 
     def import_agents(self):
         path, _ = QFileDialog.getOpenFileName(self, T('Импорт агентов'), str(Path.home()), 'Agent bundle (*.json)')

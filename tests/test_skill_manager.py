@@ -209,6 +209,31 @@ class SkillManagerTests(unittest.TestCase):
             sm.upgrade_hr()
             req.assert_not_called()
 
+    def test_export_native_clients_without_model_or_overwrite(self):
+        snapshot = {"entries": [], "catalog": [
+            {"key": "hr", "name": {"ru": "HR", "en": "HR"}, "description": {"ru": "Career", "en": "Career"},
+             "instructions": "review evidence", "skills": ["audit"], "model": "private-model"}]}
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(sm.core, "HOME", Path(td)), \
+             mock.patch.dict(sm.os.environ, {"XDG_CONFIG_HOME": str(Path(td) / "config")}):
+            root = Path(td) / "library"
+            folder = root / "audit"
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text("audit")
+            report = sm.export_agent_client(snapshot, "hr", root, "opencode", "studio-hr")
+            text = Path(report["profile"]).read_text()
+            self.assertIn("mode: subagent", text)
+            self.assertIn("review evidence", text)
+            self.assertNotIn("private-model", text)
+            self.assertTrue((Path(td) / "config/opencode/skills/audit/SKILL.md").is_file())
+            with self.assertRaises(FileExistsError):
+                sm.export_agent_client(snapshot, "hr", root, "opencode", "studio-hr")
+            pi = sm.export_agent_client(snapshot, "hr", root, "pi", "studio-hr")
+            self.assertIn("$ARGUMENTS", Path(pi["profile"]).read_text())
+            (folder / "script.py").write_text("print(1)")
+            with self.assertRaises(ValueError):
+                sm.export_agent_client(snapshot, "hr", root, "pi", "other")
+            self.assertFalse((Path(td) / ".pi/agent/prompts/other.md").exists())
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")
