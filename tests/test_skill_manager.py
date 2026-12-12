@@ -234,6 +234,69 @@ class SkillManagerTests(unittest.TestCase):
                 sm.export_agent_client(snapshot, "hr", root, "pi", "other")
             self.assertFalse((Path(td) / ".pi/agent/prompts/other.md").exists())
 
+    def team_fixture(self):
+        return {"entries": [], "teams": [{"name": "Other", "roles": ["dev"]}],
+                "catalog": [{"key": "dev", "builtin": True, "name": {"ru": "Разработчик", "en": "Dev"},
+                             "description": {"ru": "Code", "en": "Code"}, "skills": ["audit"], "model": "local"},
+                            {"key": "hr", "name": {"ru": "HR", "en": "HR"},
+                             "description": {"ru": "Career", "en": "Career"}, "skills": ["career"]}]}
+
+    def test_team_save_order_duplicates_and_stale_guard(self):
+        snap = self.team_fixture()
+        with mock.patch.object(sm, "team_snapshot", return_value=snap), mock.patch.object(sm, "request") as req:
+            result = sm.save_team(snap, "New", ["Разработчик", "HR", "dev"])
+            self.assertEqual(result["roles"], ["dev", "HR", "dev"])
+            self.assertEqual(req.call_args.args[2]["settings"]["teams"][0], snap["teams"][0])
+            self.assertEqual(set(req.call_args.args[2]["settings"]), {"teams"})
+            with self.assertRaises(ValueError):
+                sm.save_team(snap, "Other", ["dev"])
+            with self.assertRaises(ValueError):
+                sm.save_team(snap, "Missing", ["absent"])
+            status = sm.team_status(snap, result, {"audit"})
+            self.assertEqual(status["members"], 3)
+            self.assertEqual(status["missing_skills"], ["career"])
+            self.assertEqual(status["models"], {"local": 2, "default": 1})
+        with mock.patch.object(sm, "team_snapshot", return_value={}), mock.patch.object(sm, "request") as req:
+            with self.assertRaises(RuntimeError):
+                sm.delete_team(snap, "Other")
+            req.assert_not_called()
+
+    def test_team_bundle_roundtrip_preserves_order(self):
+        snap = self.team_fixture()
+        record = {"name": "New", "roles": ["dev", "HR", "dev"]}
+        data = sm.make_team_bundle(snap, record)
+        self.assertEqual(data["team"], record)
+        self.assertEqual(len(data["bundle"]["agents"]), 2)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "team.json"
+            sm.write_team_bundle(p, data)
+            self.assertEqual(sm.read_team_bundle(p), data)
+            with self.assertRaises(FileExistsError):
+                sm.write_team_bundle(p, data)
+        data["team"]["roles"].append("missing")
+        with self.assertRaises(ValueError):
+            sm.validate_team_bundle(data)
+
+    def test_team_import_conflict_has_no_side_effect(self):
+        snap = self.team_fixture()
+        data = sm.make_team_bundle(snap, snap["teams"][0])
+        with mock.patch.object(sm, "team_snapshot", return_value=snap), mock.patch.object(sm, "import_agent_bundle") as importer:
+            with self.assertRaises(ValueError):
+                sm.import_team_bundle(data)
+            importer.assert_not_called()
+
+    def test_agent_memory_separate_preserved_and_hr_reuses_career(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(sm.core, "HOME", Path(td)):
+            first = sm.agent_memory_workspace("developer")
+            second = sm.agent_memory_workspace("reviewer")
+            self.assertNotEqual(first["directory"], second["directory"])
+            path = Path(first["directory"]) / first["file"]
+            path.write_text("keep me")
+            self.assertEqual(sm.agent_memory_workspace("Developer"), first)
+            self.assertEqual(path.read_text(), "keep me")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sm.agent_memory_workspace("HR / Career Agent")["directory"], sm.career_workspace())
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

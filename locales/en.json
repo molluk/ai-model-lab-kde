@@ -635,6 +635,25 @@
     "Импортировать профили и вложенные Skills? Существующие агенты не заменяются. Проверь инструкции и файлы перед наймом.": "Import profiles and bundled Skills? Existing agents are not replaced. Review instructions and files before hiring.",
     "Агент в OpenCode": "Agent to OpenCode",
     "Профиль в Pi": "Profile to Pi",
-    "Экспортировать профиль и Markdown Skills в глобальный каталог клиента? Проверь содержимое. Существующие файлы не заменяются.": "Export the profile and Markdown Skills to the global client directory? Review contents. Existing files are not overwritten."
+    "Экспортировать профиль и Markdown Skills в глобальный каталог клиента? Проверь содержимое. Существующие файлы не заменяются.": "Export the profile and Markdown Skills to the global client directory? Review contents. Existing files are not overwritten.",
+    "Память агента": "Agent memory",
+    "Конструктор команд": "Team builder",
+    "Создать или открыть приватную память выбранной роли? Для работы с ней выбери этот каталог как отдельный постоянный workspace.": "Create or open private memory for this role? Use this directory as a separate persistent workspace.",
+    "Поиск команд": "Search teams",
+    "Агенты": "Agents",
+    "Отсутствует": "Missing",
+    "Создать команду": "Create team",
+    "Редактировать команду": "Edit team",
+    "Удалить команду": "Delete team",
+    "Пресеты студии": "Studio presets",
+    "Экспорт команды": "Export team",
+    "Импорт команды": "Import team",
+    "Копировать имя команды": "Copy team name",
+    "Выше": "Move up",
+    "Ниже": "Move down",
+    "Удалить только пресет команды? Агенты и Skills сохранятся.": "Delete only the team preset? Agents and Skills are preserved.",
+    "Добавить готовые команды студии без замены существующих?": "Add studio presets without replacing existing teams?",
+    "Имя команды скопировано": "Team name copied",
+    "Импортировать команду и ее профили? Существующие данные не заменяются. Проверь пакет перед наймом.": "Import team and profiles? Existing data is not overwritten. Review the bundle before hiring."
   }
 }

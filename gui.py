@@ -689,7 +689,8 @@ class AgentCatalogDialog(QDialog):
         for specs in [
             [(T('Обновить'), self.refresh), (T('Создать агента'), lambda: self.edit(False)),
              (T('Редактировать агента'), lambda: self.edit(True)), (T('Настроить Skills агента'), self.edit_skills)],
-            [(T('Экспорт агентов'), self.export_agents), (T('Импорт агентов'), self.import_agents)],
+            [(T('Экспорт агентов'), self.export_agents), (T('Импорт агентов'), self.import_agents),
+             (T('Память агента'), self.memory), (T('Конструктор команд'), self.open_teams)],
             [(T('Агент в OpenCode'), lambda: self.export_client('opencode')),
              (T('Профиль в Pi'), lambda: self.export_client('pi')),
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
@@ -813,6 +814,21 @@ class AgentCatalogDialog(QDialog):
         if self.confirmed(T('Добавить правило оценки AI-assisted вклада в существующий профиль HR без сброса его настроек?')):
             self.run_job(skill_manager.upgrade_hr, self.refresh)
 
+    def memory(self):
+        p = self.selected()
+        if not p:
+            return
+        if not self.confirmed(T('Создать или открыть приватную память выбранной роли? Для работы с ней выбери этот каталог как отдельный постоянный workspace.')):
+            return
+        def done(data):
+            self.preview.setPlainText(str(Path(data["directory"]) / data["file"]))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(data["directory"]))
+        self.run_job(lambda: skill_manager.agent_memory_workspace(p["key"]), done)
+
+    def open_teams(self):
+        TeamBuilderDialog(self).exec()
+        self.refresh()
+
     def export_agents(self):
         if self.snapshot is None or not self.profiles:
             return
@@ -863,6 +879,217 @@ class AgentCatalogDialog(QDialog):
                               + "\n\n" + summary):
                 self.run_job(lambda: skill_manager.import_agent_bundle(data), self.refresh)
         self.run_job(lambda: skill_manager.read_agent_bundle(path), loaded)
+
+
+class TeamBuilderDialog(QDialog):
+    """Native DreamTeam saved teams, ordered member list, portable bundles."""
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+    run_job = SkillManagerDialog.run_job
+    capture_result = SkillManagerDialog.capture_result
+    capture_error = SkillManagerDialog.capture_error
+    finish_job = SkillManagerDialog.finish_job
+    confirmed = SkillManagerDialog.confirmed
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(T('Конструктор команд'))
+        self.resize(980, 700)
+        self.job = None
+        self.after = None
+        self.snapshot = None
+        self.lib = {}
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(T('Поиск команд'))
+        layout.addWidget(self.search)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels([T('Название'), T('Агенты'), 'Skills', T('Отсутствует')])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 2)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 3)
+        self.actions = QWidget()
+        buttons = QVBoxLayout(self.actions)
+        for specs in [
+            [(T('Обновить'), self.refresh), (T('Создать команду'), lambda: self.edit(False)),
+             (T('Редактировать команду'), lambda: self.edit(True)), (T('Удалить команду'), self.delete)],
+            [(T('Пресеты студии'), self.presets), (T('Экспорт команды'), self.export_team),
+             (T('Импорт команды'), self.import_team), (T('Открыть DreamTeam'), self.open_hub)],
+            [(T('Копировать имя команды'), self.copy_name), (T('Закрыть'), self.reject)],
+        ]:
+            row = QHBoxLayout()
+            for title, action in specs:
+                row.addWidget(slim_btn(title, action))
+            buttons.addLayout(row)
+        layout.addWidget(self.actions)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.search.textChanged.connect(self.render)
+        self.table.currentItemChanged.connect(lambda *_: self.details())
+        QTimer.singleShot(0, self.refresh)
+
+    def refresh(self, report=None):
+        def load():
+            return {"snapshot": skill_manager.team_snapshot(), "library": skill_manager.library()}
+        def done(data):
+            self.snapshot = data["snapshot"]
+            self.lib = data["library"]
+            self.installed = {e["name"] for e in self.lib["library"] if not e.get("error")}
+            self.render()
+            if report is not None:
+                self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
+        self.run_job(load, done)
+
+    def selected(self):
+        if self.snapshot is None:
+            return None
+        item = self.table.item(self.table.currentRow(), 0)
+        name = item.text() if item else None
+        return next((t for t in self.snapshot["teams"] if t["name"] == name), None)
+
+    def render(self, *_):
+        if self.snapshot is None:
+            return
+        previous = self.selected()
+        query = self.search.text().casefold()
+        self.table.setRowCount(0)
+        for team in self.snapshot["teams"]:
+            if query not in json.dumps(team, ensure_ascii=False).casefold():
+                continue
+            status = skill_manager.team_status(self.snapshot, team, self.installed)
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            missing = len(status["missing_roles"]) + len(status["hidden_roles"]) + len(status["missing_skills"])
+            for col, value in enumerate((team["name"], str(status["members"]), str(len(status["skills"])), str(missing))):
+                self.table.setItem(row, col, QTableWidgetItem(value))
+            if previous and previous["name"] == team["name"]:
+                self.table.selectRow(row)
+        if self.table.currentRow() < 0 and self.table.rowCount():
+            self.table.selectRow(0)
+        self.details()
+
+    def details(self):
+        team = self.selected()
+        if not team:
+            self.preview.clear()
+            return
+        status = skill_manager.team_status(self.snapshot, team, self.installed)
+        self.preview.setPlainText(team["name"] + "\n\n" + "\n".join(
+            f"{i+1}. {n}" for i, n in enumerate(team["roles"])) +
+            "\n\n" + json.dumps(status, ensure_ascii=False, indent=2))
+
+    def edit(self, existing):
+        if self.snapshot is None:
+            return
+        team = self.selected() if existing else None
+        if existing and team is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Редактировать команду') if existing else T('Создать команду'))
+        dialog.resize(740, 560)
+        layout = QVBoxLayout(dialog)
+        name = QLineEdit(team["name"] if team else "")
+        name.setPlaceholderText(T('Название'))
+        layout.addWidget(name)
+        available = QComboBox()
+        for p in skill_manager.agent_profiles(self.snapshot, get_language()):
+            if not p["hidden"]:
+                available.addItem(p["display_name"], p["name"])
+        layout.addWidget(available)
+        members = QListWidget()
+        for role in team["roles"] if team else []:
+            members.addItem(role)
+        layout.addWidget(members)
+        def add():
+            role = available.currentData()
+            if role and members.count() < 200:
+                members.addItem(role)
+                members.setCurrentRow(members.count()-1)
+        def remove():
+            i = members.currentRow()
+            if i >= 0:
+                members.takeItem(i)
+        def move(delta):
+            i = members.currentRow()
+            j = i + delta
+            if i >= 0 and 0 <= j < members.count():
+                item = members.takeItem(i)
+                members.insertItem(j, item)
+                members.setCurrentRow(j)
+        row = QHBoxLayout()
+        for title, action in [(T('Добавить'), add), (T('Удалить'), remove),
+                              (T('Выше'), lambda: move(-1)), (T('Ниже'), lambda: move(1))]:
+            row.addWidget(slim_btn(title, action))
+        layout.addLayout(row)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        layout.addWidget(buttons)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = [members.item(i).text() for i in range(members.count())]
+        snapshot, title = self.snapshot, name.text()
+        previous = team["name"] if team else None
+        self.run_job(lambda: skill_manager.save_team(snapshot, title, values, previous=previous), self.refresh)
+
+    def delete(self):
+        team = self.selected()
+        if team and self.confirmed(T('Удалить только пресет команды? Агенты и Skills сохранятся.') + '\n' + team["name"]):
+            snapshot = self.snapshot
+            self.run_job(lambda: skill_manager.delete_team(snapshot, team["name"]), self.refresh)
+
+    def presets(self):
+        if self.confirmed(T('Добавить готовые команды студии без замены существующих?')):
+            self.run_job(skill_manager.install_team_presets, self.refresh)
+
+    def copy_name(self):
+        team = self.selected()
+        if team:
+            QApplication.clipboard().setText(team["name"])
+            self.status.setText(T('Имя команды скопировано'))
+
+    def open_hub(self):
+        QDesktopServices.openUrl(QUrl(skill_manager.BASE))
+
+    def export_team(self):
+        team = self.selected()
+        if not team:
+            return
+        with_files = self.confirmed(T('Включить файлы Skills? Проверь их на приватные данные. Нет — только профили и ссылки на Skills.'))
+        if with_files and (self.lib.get("container") or self.lib.get("sandbox")):
+            QMessageBox.warning(self, 'Teams', T('Локальная библиотека недоступна. Используй DreamTeam WebUI.'))
+            return
+        root = self.lib["library_dir"] if with_files else None
+        path, _ = QFileDialog.getSaveFileName(self, T('Экспорт команды'), str(Path.home() / "studio.team.json"), 'Team bundle (*.json)')
+        if path:
+            snapshot, language = self.snapshot, get_language()
+            self.run_job(lambda: skill_manager.write_team_bundle(path, skill_manager.make_team_bundle(
+                snapshot, team, root=root, language=language)), lambda result: self.preview.setPlainText(result))
+
+    def import_team(self):
+        path, _ = QFileDialog.getOpenFileName(self, T('Импорт команды'), str(Path.home()), 'Team bundle (*.json)')
+        if not path:
+            return
+        def loaded(data):
+            team = data["team"]
+            summary = team["name"] + "\n" + "\n".join(team["roles"])
+            if self.confirmed(T('Импортировать команду и ее профили? Существующие данные не заменяются. Проверь пакет перед наймом.') + "\n\n" + summary):
+                self.run_job(lambda: skill_manager.import_team_bundle(data), self.refresh)
+        self.run_job(lambda: skill_manager.read_team_bundle(path), loaded)
 
 
 class SettingsWheelGuard(QObject):
@@ -2598,10 +2825,14 @@ class Window(QMainWindow):
         row.addWidget(btn(T('OCR: проверить LLM'), lambda: self.run_ocr(False)))
         row.addWidget(btn(T('OCR: ревью Git diff'), lambda: self.run_ocr(True)))
         layout.addLayout(row)
+        layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
         layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         self.refresh_agent_tools()
         return group
+
+    def open_team_builder(self):
+        TeamBuilderDialog(self).exec()
 
     def open_agent_catalog(self):
         AgentCatalogDialog(self).exec()

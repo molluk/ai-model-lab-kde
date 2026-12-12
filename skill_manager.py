@@ -914,3 +914,232 @@ def export_agent_client(snapshot, key, root, client, slug):
         raise
     return {"profile": str(target), "skills_exported": pending,
             "kind": "subagent" if client == "opencode" else "prompt-template"}
+
+
+# Saved teams use DreamTeam's native settings API. The studio doesn't start
+# sessions implicitly or change the globally configured starting team.
+TEAM_FORMAT = "ai-model-lab/team-v1"
+TEAM_PRESETS = (
+    ("Studio Android", ("architect", "developer", "reviewer", "tester")),
+    ("Studio Bugfix", ("Инженер диагностики", "developer", "tester")),
+    ("Studio Research", ("researcher", "analyst", "writer")),
+    ("Studio AI Lab", ("Инженер ИИ", "Инженер производительности", "reviewer")),
+    ("Studio Career", ("HR / Career Agent",)),
+)
+
+
+def team_snapshot():
+    data = request("GET", "/api/settings")
+    settings = data.get("settings", {})
+    teams, entries, catalog = settings.get("teams"), settings.get("roles"), data.get("role_catalog")
+    if not all(isinstance(v, list) for v in (teams, entries, catalog)):
+        raise RuntimeError("DreamTeam does not expose the saved teams API")
+    return {"teams": teams, "entries": entries, "catalog": catalog}
+
+
+def _team_name(name):
+    key = _role_key(name)
+    if key in ("-", "default", "reset", "сброс") or name.strip().startswith("-"):
+        raise ValueError("Reserved team name")
+    if any(ord(c) < 32 for c in name):
+        raise ValueError("Invalid team name")
+    return " ".join(name.split())
+
+
+def _team_record(name, members):
+    name = _team_name(name)
+    if not isinstance(members, list) or not 1 <= len(members) <= 200:
+        raise ValueError("A team must have 1 to 200 agents")
+    for member in members:
+        _role_key(member)
+    return {"name": name, "roles": [" ".join(member.split()) for member in members]}
+
+
+def resolve_team(snapshot, record, *, require_visible=True):
+    record = _team_record(record["name"], record["roles"])
+    aliases = {}
+    for r in snapshot["catalog"]:
+        aliases[_role_key(r["key"])] = r
+        for alias in r["name"].values():
+            aliases[_role_key(alias)] = r
+    resolved, missing, hidden = [], [], []
+    for name in record["roles"]:
+        role = aliases.get(_role_key(name))
+        if role is None:
+            missing.append(name)
+        elif require_visible and role.get("hidden"):
+            hidden.append(name)
+        else:
+            resolved.append(role)
+    return {"roles": resolved, "missing": list(dict.fromkeys(missing)),
+            "hidden": list(dict.fromkeys(hidden))}
+
+
+def team_status(snapshot, record, installed):
+    resolved = resolve_team(snapshot, record)
+    skills = sorted({s for r in resolved["roles"] for s in r.get("skills", [])})
+    models = {}
+    for r in resolved["roles"]:
+        alias = r.get("model") or "default"
+        models[alias] = models.get(alias, 0) + 1
+    return {"members": len(record["roles"]), "skills": skills,
+            "missing_skills": sorted(set(skills) - set(installed)),
+            "missing_roles": resolved["missing"], "hidden_roles": resolved["hidden"], "models": models}
+
+
+def _commit_teams(snapshot, entries):
+    if team_snapshot() != snapshot:
+        raise RuntimeError("DreamTeam teams or roles changed; refresh and retry")
+    if entries != snapshot["teams"]:
+        request("PUT", "/api/settings", {"settings": {"teams": entries}})
+
+
+def save_team(snapshot, name, members, *, previous=None):
+    record = _team_record(name, members)
+    result = resolve_team(snapshot, record)
+    if result["missing"] or result["hidden"]:
+        raise ValueError("Unavailable roles: " + ", ".join(result["missing"] + result["hidden"]))
+    # Store builtin IDs and canonical custom names, preserving order and duplicates.
+    record["roles"] = [r["key"] if r.get("builtin") else r["name"]["ru"] for r in result["roles"]]
+    entries = list(snapshot["teams"])
+    key = _role_key(name)
+    old = _role_key(previous) if previous is not None else None
+    if any(_role_key(t["name"]) == key and key != old for t in entries):
+        raise ValueError("Team already exists")
+    if old is None:
+        if len(entries) >= 100:
+            raise ValueError("At most 100 saved teams")
+        entries.append(record)
+    else:
+        indices = [i for i, t in enumerate(entries) if _role_key(t["name"]) == old]
+        if len(indices) != 1:
+            raise ValueError("Team not found")
+        entries[indices[0]] = record
+    _commit_teams(snapshot, entries)
+    return record
+
+
+def delete_team(snapshot, name):
+    key = _role_key(name)
+    entries = [t for t in snapshot["teams"] if _role_key(t["name"]) != key]
+    if len(entries) == len(snapshot["teams"]):
+        raise ValueError("Team not found")
+    _commit_teams(snapshot, entries)
+    return name
+
+
+def install_team_presets():
+    snapshot = team_snapshot()
+    entries = list(snapshot["teams"])
+    names = {_role_key(t["name"]) for t in entries}
+    report = {"created": [], "skipped": [], "unavailable": {}}
+    for name, members in TEAM_PRESETS:
+        if _role_key(name) in names:
+            report["skipped"].append(name)
+            continue
+        record = _team_record(name, list(members))
+        resolved = resolve_team(snapshot, record)
+        unavailable = resolved["missing"] + resolved["hidden"]
+        if unavailable:
+            report["unavailable"][name] = unavailable
+            continue
+        entries.append(record)
+        report["created"].append(name)
+    if len(entries) > 100:
+        raise ValueError("At most 100 saved teams")
+    _commit_teams(snapshot, entries)
+    return report
+
+
+def make_team_bundle(snapshot, record, *, root=None, language="ru"):
+    record = _team_record(record["name"], record["roles"])
+    resolved = resolve_team(snapshot, record)
+    if resolved["missing"] or resolved["hidden"]:
+        raise ValueError("Team has unavailable roles")
+    keys = [r["key"] for r in resolved["roles"]]
+    record["roles"] = [r["key"] if r.get("builtin") else r["name"]["ru"] for r in resolved["roles"]]
+    return {"format": TEAM_FORMAT, "team": record,
+            "bundle": make_agent_bundle(snapshot, keys, language=language, root=root)}
+
+
+def validate_team_bundle(data):
+    if not isinstance(data, dict) or data.get("format") != TEAM_FORMAT:
+        raise ValueError("Unsupported team bundle")
+    raw = data.get("team")
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid team")
+    team = _team_record(raw.get("name"), raw.get("roles"))
+    bundle = validate_agent_bundle(data.get("bundle"))
+    if {_role_key(n) for n in team["roles"]} != {_role_key(r["name"]) for r in bundle["agents"]}:
+        raise ValueError("Team members and agent profiles do not match")
+    return {"format": TEAM_FORMAT, "team": team, "bundle": bundle}
+
+
+def write_team_bundle(path, data):
+    raw = json.dumps(validate_team_bundle(data), ensure_ascii=False, indent=2).encode("utf-8")
+    if len(raw) > MAX_AGENT_BUNDLE:
+        raise ValueError("Team bundle too large")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+    return str(path)
+
+
+def read_team_bundle(path):
+    with Path(path).open("rb") as stream:
+        raw = stream.read(MAX_AGENT_BUNDLE + 1)
+    if len(raw) > MAX_AGENT_BUNDLE:
+        raise ValueError("Team bundle too large")
+    return validate_team_bundle(json.loads(raw))
+
+
+def import_team_bundle(data):
+    data = validate_team_bundle(data)
+    team = data["team"]
+    before = team_snapshot()
+    if any(_role_key(t["name"]) == _role_key(team["name"]) for t in before["teams"]):
+        raise ValueError("Team already exists; import does not overwrite")
+    # Existing roles are reused, never overwritten. Compare effective behavior
+    # before writing anything; don't silently substitute different instructions.
+    current = {_role_key(p["name"]): p for p in agent_profiles(before)}
+    for incoming in data["bundle"]["agents"]:
+        present = current.get(_role_key(incoming["name"]))
+        if present and (not present["builtin"] or present["customized"]):
+            if _profile(present) != incoming:
+                raise ValueError("Existing agent differs: " + incoming["name"])
+    result = import_agent_bundle(data["bundle"])
+    record = save_team(team_snapshot(), team["name"], team["roles"])
+    return {"team": record, "agents": result}
+
+
+def agent_memory_workspace(key):
+    """Private durable workspace per role, not a shared live-session injection."""
+    import hashlib
+    key = _role_key(key)
+    if key == "hr / career agent":
+        return {"directory": career_workspace(), "file": "career-memory.md"}
+    # Stable safe identifier even for a localized role name.
+    slug = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+    base = core.HOME / ".local/share/ai-model-lab/agent-memory"
+    root = base / slug
+    for parent in (base.parent.parent.parent, base.parent.parent, base.parent, base, root):
+        if parent.is_symlink():
+            raise RuntimeError("Agent memory path contains a symlink")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.mkdir(mode=0o700, exist_ok=True)
+    for directory in (base, root):
+        if directory.is_symlink() or not directory.is_dir() or directory.stat().st_mode & 0o077:
+            raise RuntimeError("Agent memory directory must be private (0700)")
+    path = root / "agent-memory.md"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+            raise RuntimeError("Agent memory must be a private regular file (0600)")
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write("# Agent memory\n\nRole: " + key +
+                         "\n\n## Verified decisions\n\n## Lessons and evidence\n\n"
+                         "## Open questions\n\n## History\n\n"
+                         "Do not store secrets or private project code. Record sources and dates.\n")
+    return {"directory": str(root), "file": path.name}
