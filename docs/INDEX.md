@@ -26,6 +26,7 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 
 **Project maintenance / Поддержка проекта**
 
+- [GUI_CLI_PARITY_RU.md](GUI_CLI_PARITY_RU.md) — статическая матрица действий GUI и CLI.
 - [ROADMAP_RU.md](ROADMAP_RU.md) — единый актуальный план разработки, статус проверок и точка продолжения.
 
 - [NATIVE_PLATFORM_RU.md](NATIVE_PLATFORM_RU.md) — roadmap собственного ядра AI-платформы.

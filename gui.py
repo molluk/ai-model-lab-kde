@@ -1564,6 +1564,8 @@ class AgentAnalyticsDialog(QDialog):
         self.load_button = slim_btn(T('Анализировать'), self.load)
         row.addWidget(self.refresh_button)
         row.addWidget(self.load_button)
+        self.browse_button = slim_btn(T('Открыть сохранённый отчёт'), self.browse_report)
+        row.addWidget(self.browse_button)
         layout.addLayout(row)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -1609,6 +1611,7 @@ class AgentAnalyticsDialog(QDialog):
         self.source.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self.load_button.setEnabled(False)
+        self.browse_button.setEnabled(False)
         self.copy_button.setEnabled(False)
         self.status.setText(T('Выполняется операция…'))
         self.job = Worker(lambda: json.dumps(fn(), ensure_ascii=False), self)
@@ -1629,6 +1632,7 @@ class AgentAnalyticsDialog(QDialog):
         self.source.setEnabled(True)
         self.refresh_button.setEnabled(True)
         self.load_button.setEnabled(True)
+        self.browse_button.setEnabled(True)
         if self.error:
             self.status.setText(self.error)
             return
@@ -1647,6 +1651,31 @@ class AgentAnalyticsDialog(QDialog):
             self.source.addItem(r["kind"] + " · " + r["name"], r)
         self.status.setText(T('Отчёты') + ": " + str(len(result["reports"])) +
                             " · " + T('Не показано') + ": " + str(result["omitted"]))
+
+    def browse_report(self):
+        if self.job is not None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, T('Открыть сохранённый отчёт'),
+            str(core.REPORTS), 'JSON (*.json)')
+        if not path:
+            return
+        try:
+            selected = Path(path)
+            if selected.is_symlink() or not agent_analytics.NAME.fullmatch(selected.name):
+                raise ValueError(T('Выбери отчёт Agent, Team или Delivery Benchmark.'))
+            matches = [kind for kind in agent_analytics.FORMATS
+                       if selected.parent.resolve() == agent_analytics._directory(core.REPORTS, kind).resolve()]
+            if len(matches) != 1:
+                raise ValueError(T('Выбери отчёт Agent, Team или Delivery Benchmark.'))
+            ref = {"kind": matches[0], "name": selected.name}
+            i = next((i for i in range(self.source.count()) if self.source.itemData(i) == ref), -1)
+            if i < 0:
+                self.source.addItem(ref["kind"] + " · " + ref["name"], ref)
+                i = self.source.count() - 1
+            self.source.setCurrentIndex(i)
+            self.load()
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.status.setText(str(exc))
 
     def load(self):
         ref = self.source.currentData()
@@ -1906,6 +1935,10 @@ class SkillOptimizationDialog(QDialog):
                 row.addWidget(slim_btn(title, action))
             buttons.addLayout(row)
         layout.addWidget(self.actions)
+        draft_row = QHBoxLayout()
+        self.import_button = slim_btn(T('Загрузить кандидат из файла'), self.import_draft)
+        draft_row.addWidget(self.import_button)
+        layout.addLayout(draft_row)
         self.cancel_button = slim_btn(T('Отменить Benchmark'), self.cancel_test)
         self.cancel_button.setEnabled(False)
         layout.addWidget(self.cancel_button)
@@ -1939,10 +1972,12 @@ class SkillOptimizationDialog(QDialog):
         if self.job is not None:
             return
         self.draft.setEnabled(False)
+        self.import_button.setEnabled(False)
         SkillManagerDialog.run_job(self, fn, after)
 
     def finish_job(self):
         self.draft.setEnabled(True)
+        self.import_button.setEnabled(True)
         SkillManagerDialog.finish_job(self)
 
     def selection(self):
@@ -1964,6 +1999,29 @@ class SkillOptimizationDialog(QDialog):
         self.draft.setPlainText(text)
         self.saved_text = self.draft.toPlainText()
         self.reason.clear()
+
+    def import_draft(self):
+        if self.job is not None:
+            return
+        if not self.base_hash or self.selection() != self.loaded_selection:
+            self.status.setText(T('Сначала загрузи Skill выбранной роли.'))
+            return
+        if not self.allow_replace():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, T('Загрузить кандидат из файла'),
+            str(core.HOME), 'Markdown (*.md);;Text (*.txt)')
+        if not path:
+            return
+        try:
+            selected = Path(path)
+            if not selected.is_file():
+                raise ValueError(T('Выбери обычный файл Skill.'))
+            with selected.open("rb") as stream:
+                text = stream.read(skill_optimization.MAX_TEXT + 1).decode("utf-8")
+            self.draft.setPlainText(skill_optimization.check_text(self.skill.currentData(), text))
+            self.status.setText(T('Черновик загружен; проверь содержимое перед сохранением.'))
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
 
     def pick_evidence(self):
         path, _ = QFileDialog.getOpenFileName(self, T('Выбрать отчёт Benchmark'),
@@ -2058,6 +2116,7 @@ class SkillOptimizationDialog(QDialog):
         self.actions.setEnabled(False)
         self.search.setEnabled(False)
         self.draft.setEnabled(False)
+        self.import_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.job = SkillOptimizationWorker(ident, alias, self.suite.currentData(), self.repeats.value(), self)
         self.job.progress.connect(self.status.setText)
@@ -2082,6 +2141,7 @@ class SkillOptimizationDialog(QDialog):
         self.actions.setEnabled(True)
         self.search.setEnabled(True)
         self.draft.setEnabled(True)
+        self.import_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
 
     def cancel_test(self):
@@ -2838,6 +2898,7 @@ class ContextBudgetDialog(QDialog):
                               (T('Закрыть'), self.reject)]:
             row.addWidget(slim_btn(title, action))
         layout.addLayout(row)
+        layout.addWidget(slim_btn(T('Копировать JSON-план'), self.copy_json))
         self.model.currentIndexChanged.connect(self.reload)
         QTimer.singleShot(0, self.reload)
 
@@ -2923,6 +2984,10 @@ class ContextBudgetDialog(QDialog):
             self.status.setText(T('Сохранено') + ' · ' + str(path))
         except Exception as exc:
             self.status.setText(str(exc))
+
+    def copy_json(self):
+        if self.check():
+            QApplication.clipboard().setText(json.dumps(self.plan, ensure_ascii=False, indent=2))
 
     def copy_policy(self):
         if self.check():
@@ -3288,7 +3353,11 @@ class ContextHandoffDialog(QDialog):
         try:
             card = checked["card"]
             profile = self.selected()
-            result = skill_selector.recommend(profile, card, self.library)
+            limit, ok = QInputDialog.getInt(self, 'Dynamic Skill Selector',
+                T('Максимум дополнительных рекомендуемых Skills'), 4, 0, 20, 1)
+            if not ok:
+                return
+            result = skill_selector.recommend(profile, card, self.library, limit=limit)
             dialog = QDialog(self)
             dialog.setWindowTitle('Dynamic Skill Selector')
             dialog.resize(780, 560)

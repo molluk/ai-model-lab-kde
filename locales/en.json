@@ -985,6 +985,13 @@
     "Выбрать отчёт Benchmark": "Choose Benchmark report",
     "Выбери отчёт из каталога Agent Benchmark.": "Choose a report from the Agent Benchmark directory.",
     "Редактировать сохранённый кандидат": "Edit saved candidate",
-    "Открыть отчёт A/B": "Open A/B report"
+    "Открыть отчёт A/B": "Open A/B report",
+    "Максимум дополнительных рекомендуемых Skills": "Maximum additional recommended Skills",
+    "Копировать JSON-план": "Copy JSON plan",
+    "Открыть сохранённый отчёт": "Open saved report",
+    "Выбери отчёт Agent, Team или Delivery Benchmark.": "Choose an Agent, Team or Delivery Benchmark report.",
+    "Загрузить кандидат из файла": "Load candidate from file",
+    "Выбери обычный файл Skill.": "Choose a regular Skill file.",
+    "Черновик загружен; проверь содержимое перед сохранением.": "Draft loaded; review the contents before saving."
   }
 }
