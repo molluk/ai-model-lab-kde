@@ -1322,6 +1322,157 @@ class AgentBenchmarkDialog(QDialog):
             super().closeEvent(event)
 
 
+class AgentDashboardDialog(QDialog):
+    """Read-only, actual DreamTeam session state rather than inferred scheduling."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(T('Agent Dashboard'))
+        self.resize(1160, 760)
+        self.job = None
+        self.after = None
+        layout = QVBoxLayout(self)
+        self.status = QLabel(T('Выбери работающую сессию DreamTeam.'))
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        controls = QHBoxLayout()
+        self.session = QComboBox()
+        controls.addWidget(self.session, 1)
+        self.auto = QCheckBox(T('Автообновление (5 с)'))
+        controls.addWidget(self.auto)
+        self.reload = slim_btn(T('Обновить сессии'), self.load_sessions)
+        controls.addWidget(self.reload)
+        self.refresh_button = slim_btn(T('Обновить'), self.refresh)
+        controls.addWidget(self.refresh_button)
+        controls.addWidget(slim_btn(T('Открыть DreamTeam'), self.open_session))
+        layout.addLayout(controls)
+        self.agents = QTableWidget(0, 10)
+        self.agents.setHorizontalHeaderLabels([T('Агент'), T('Роль'), T('Статус'), T('Модель'),
+            T('Назначено'), T('Открытые задачи'), T('Завершено'), T('Ожидают ревью'),
+            T('Токены вход'), T('Токены выход')])
+        self.tasks = QTableWidget(0, 6)
+        self.tasks.setHorizontalHeaderLabels(['ID', T('Название'), T('Статус'), T('Исполнитель'),
+                                              T('Ревьюер'), T('Зависимости')])
+        for table in (self.agents, self.tasks):
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            layout.addWidget(table, 1)
+        self.timer = QTimer(self)
+        self.timer.setInterval(5000)
+        self.timer.timeout.connect(self.refresh)
+        self.auto.toggled.connect(lambda checked: self.timer.start() if checked else self.timer.stop())
+        self.session.currentIndexChanged.connect(lambda *_: self.refresh())
+        QTimer.singleShot(0, self.load_sessions)
+
+    def submit(self, fn, after):
+        if self.job is not None:
+            return
+        self.session.setEnabled(False)
+        self.reload.setEnabled(False)
+        self.refresh_button.setEnabled(False)
+        self.job = Worker(lambda: json.dumps(fn(), ensure_ascii=False), self)
+        self.after = after
+        self.result = None
+        self.error = None
+        self.job.done.connect(self.capture)
+        self.job.failed.connect(self.capture_error)
+        self.job.finished.connect(self.finished)
+        self.job.start()
+
+    def capture(self, text):
+        self.result = json.loads(text)
+
+    def capture_error(self, text):
+        self.error = text
+
+    def finished(self):
+        job, self.job = self.job, None
+        job.deleteLater()
+        self.session.setEnabled(True)
+        self.reload.setEnabled(True)
+        self.refresh_button.setEnabled(True)
+        if self.error:
+            self.agents.setRowCount(0)
+            self.tasks.setRowCount(0)
+            self.status.setText(self.error)
+            return
+        try:
+            self.after(self.result)
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def load_sessions(self):
+        self.submit(skill_manager.dashboard_sessions, self.show_sessions)
+
+    def show_sessions(self, rows):
+        selected = self.session.currentData()
+        self.session.blockSignals(True)
+        self.session.clear()
+        for row in rows:
+            if row["status"] == "running":
+                self.session.addItem(row["title"] + " · " + row["id"], row["id"])
+        index = self.session.findData(selected)
+        if index >= 0:
+            self.session.setCurrentIndex(index)
+        self.session.blockSignals(False)
+        if self.session.count():
+            self.refresh()
+        else:
+            self.agents.setRowCount(0)
+            self.tasks.setRowCount(0)
+            self.status.setText(T('Нет работающих сессий DreamTeam.'))
+
+    def refresh(self):
+        sid = self.session.currentData()
+        if sid:
+            self.submit(lambda: skill_manager.session_dashboard(sid), self.show_state)
+
+    @staticmethod
+    def fill(table, values):
+        table.setSortingEnabled(False)
+        table.setRowCount(len(values))
+        for i, row in enumerate(values):
+            for j, value in enumerate(row):
+                text = "—" if value is None else (", ".join(map(str, value)) if isinstance(value, list) else str(value))
+                cell = QTableWidgetItem(text)
+                cell.setToolTip(text)
+                table.setItem(i, j, cell)
+
+    def show_state(self, state):
+        self.fill(self.agents, [[a[k] for k in ("name", "role", "status", "model", "assigned_total",
+            "open_tasks", "done", "reviews_waiting", "tokens_in", "tokens_out")] for a in state["agents"]])
+        self.fill(self.tasks, [[t[k] for k in ("id", "title", "status", "assignee", "reviewer", "depends_on")]
+                               for t in state["tasks"]])
+        text = T('Агенты: ') + str(len(state["agents"])) + " · " + T('Задачи: ') + str(len(state["tasks"]))
+        text += " · " + T('Ревью пользователя: ') + str(len(state["user_reviews"]))
+        if state["paused"]:
+            text += " · " + T('Пауза')
+        if state["auto_reply"]:
+            text += "\n" + T('Включены автоответы: техническая приёмка не гарантирует реальное подтверждение.')
+        if state["mode"] == "thread":
+            text += "\n" + T('Режим обсуждения: граф задач недоступен.')
+        self.status.setText(text)
+
+    def open_session(self):
+        sid = self.session.currentData()
+        if sid:
+            QDesktopServices.openUrl(QUrl(skill_manager.BASE + "/s/" + sid + "/"))
+
+    def reject(self):
+        if self.job is None:
+            self.timer.stop()
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            self.timer.stop()
+            super().closeEvent(event)
+
+
 class TeamBuilderDialog(QDialog):
     """Native DreamTeam saved teams, ordered member list, portable bundles."""
     def reject(self):
@@ -3324,6 +3475,7 @@ class Window(QMainWindow):
         layout.addLayout(row)
         layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
+        layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
         layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
         layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         self.refresh_agent_tools()
@@ -3334,6 +3486,9 @@ class Window(QMainWindow):
 
     def open_agent_catalog(self):
         AgentCatalogDialog(self).exec()
+
+    def open_agent_dashboard(self):
+        AgentDashboardDialog(self).exec()
 
     def configure_career_sources(self):
         if self.career_job is not None:

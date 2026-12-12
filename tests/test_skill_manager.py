@@ -635,6 +635,41 @@ class SkillManagerTests(unittest.TestCase):
         self.assertIn("UX/UI-инженер", design["roles"])
         self.assertEqual(next(stage for stage in stages if stage["id"] == "career")["depends_on"], ["accept"])
 
+    def test_dashboard_view_distinguishes_idle_and_assignment(self):
+        state = {"swarm": {"mode": "board", "auto_reply": True},
+                 "agents": [{"name": "Dev", "role": "Developer", "status": "working",
+                             "tokens_in": 500, "tokens_out": 40, "open_tasks": [1]},
+                            {"name": "UX", "role": "UX/UI", "status": "idle", "open_tasks": []}],
+                 "tasks": [{"id": 1, "status": "in_progress", "assignee": "Dev"},
+                           {"id": 2, "status": "review", "assignee": "Dev", "reviewer": "user"},
+                           {"id": 3, "status": "done", "assignee": "Dev", "reviewer": "user"}]}
+        result = sm.dashboard_view(state)
+        self.assertEqual(result["user_reviews"], [2])
+        self.assertTrue(result["auto_reply"])
+        self.assertEqual(result["agents"][0]["done"], 1)
+        self.assertEqual(result["agents"][0]["tokens_in"], 500)
+        self.assertEqual(result["agents"][1]["assigned_total"], 0)
+        self.assertEqual(result["agents"][1]["status"], "idle")
+        self.assertIsNone(result["agents"][1]["tokens_in"])
+
+    def test_dashboard_reads_only_running_session(self):
+        sessions = {"sessions": [{"id": "active-1", "status": "running"}, {"id": "stopped", "status": "stopped"}]}
+        state = {"agents": [], "tasks": [], "swarm": {}}
+        with mock.patch.object(sm, "request", side_effect=[sessions, state]) as req:
+            sm.session_dashboard("active-1")
+            self.assertEqual(req.call_args_list, [mock.call("GET", "/api/sessions"),
+                mock.call("GET", "/s/active-1/api/state")])
+        with mock.patch.object(sm, "request", return_value=sessions) as req:
+            with self.assertRaises(RuntimeError):
+                sm.session_dashboard("stopped")
+            req.assert_called_once_with("GET", "/api/sessions")
+        with self.assertRaises(ValueError):
+            sm.session_dashboard("../api")
+
+    def test_external_developer_recommendations_preserved(self):
+        self.assertIn("receiving-code-review", sm.EXTERNAL_ROLE_SKILLS["developer"])
+        self.assertIn("context-engineering", sm.EXTERNAL_ROLE_SKILLS["developer"])
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

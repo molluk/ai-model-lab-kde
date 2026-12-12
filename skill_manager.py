@@ -35,7 +35,9 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def request(method, path, payload=None, *, timeout=15):
-    if not path.startswith("/api/") or path.startswith("//"):
+    session_state = method == "GET" and payload is None and re.fullmatch(
+        r"/s/[a-z0-9][a-z0-9-]{0,63}/api/state", path)
+    if not path.startswith("/api/") and not session_state:
         raise ValueError("Invalid DreamTeam API path")
     headers = {"Accept": "application/json"}
     token = os.environ.get("DREAMTEAM_HUB_TOKEN")
@@ -2439,14 +2441,13 @@ EXTERNAL_ROLE_SKILLS = {
 }
 for _key, _extra in {
     "оркестратор": ("dispatching-parallel-agents",),
-    "developer": ("receiving-code-review", "api-and-interface-design"),
+    "developer": ("receiving-code-review", "api-and-interface-design", "context-engineering", "code-simplification"),
     "architect": ("api-and-interface-design",),
     "android-инженер": ("android-intent-security", "android-permissions-security"),
     "безопасник": ("android-intent-security", "android-permissions-security"),
     "инженер производительности": ("android-profiler",),
     "инженер диагностики": ("android-profiler", "observability-and-instrumentation"),
     "generalist": ("context-engineering",),
-    "developer": ("context-engineering", "code-simplification"),
     "reviewer": ("code-simplification",),
     "ux/ui-инженер": ("accessibility-engineering",),
     "инженер релизов": ("git-workflow-and-versioning",),
@@ -2672,3 +2673,70 @@ def workflow_text(snapshot, record):
                  "For a question-only goal, use only the necessary analytical roles; no fake code task or HR card.")
     lines.append(CAREER_AUDIT_GOAL)
     return "\n".join(lines)
+
+
+# Read-only dashboard: no model calls, no task mutation, no reading raw logs.
+# Use only verified launcher routes and expose a small subset of snapshot data.
+def dashboard_sessions():
+    response = request("GET", "/api/sessions")
+    sessions = response.get("sessions")
+    if not isinstance(sessions, list):
+        raise RuntimeError("DreamTeam session list unavailable")
+    rows = []
+    for item in sessions:
+        if not isinstance(item, dict):
+            continue
+        sid = item.get("id")
+        if not isinstance(sid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", sid):
+            continue
+        rows.append({"id": sid, "title": str(item.get("title") or sid),
+                     "status": str(item.get("status") or "unknown"),
+                     "mode": str(item.get("mode") or "unknown")})
+    return rows
+
+
+def _dashboard_int(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def dashboard_view(data):
+    members, tasks, swarm = data.get("agents"), data.get("tasks"), data.get("swarm")
+    if not isinstance(members, list) or not isinstance(tasks, list) or not isinstance(swarm, dict):
+        raise RuntimeError("DreamTeam session state schema unavailable")
+    rows = []
+    for t in tasks:
+        if not isinstance(t, dict):
+            continue
+        rows.append({key: t.get(key) for key in ("id", "title", "status", "assignee", "reviewer", "depends_on")})
+    agents = []
+    for m in members:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("name") or "")
+        owned = [t for t in rows if t["assignee"] == name]
+        reviews = [t["id"] for t in rows if t["reviewer"] == name and t["status"] == "review"]
+        agents.append({
+            "name": name, "role": str(m.get("role") or ""), "kind": str(m.get("kind") or ""),
+            "status": str(m.get("status") or "unknown"), "model": m.get("model"),
+            "tokens_in": _dashboard_int(m.get("tokens_in")), "tokens_out": _dashboard_int(m.get("tokens_out")),
+            "context_tokens": _dashboard_int(m.get("context_tokens")),
+            "open_tasks": m.get("open_tasks") if isinstance(m.get("open_tasks"), list) else None,
+            "assigned_total": len(owned), "done": sum(t["status"] == "done" for t in owned),
+            "reviews_waiting": reviews,
+        })
+    return {"agents": agents, "tasks": rows,
+            "mode": swarm.get("mode"), "paused": swarm.get("paused"),
+            "auto_reply": swarm.get("auto_reply"), "independent_review": swarm.get("independent_review"),
+            "clarify": swarm.get("clarify"),
+            "user_reviews": [t["id"] for t in rows if t["status"] == "review"
+                             and str(t["reviewer"] or "").casefold() == "user"]}
+
+
+def session_dashboard(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", sid):
+        raise ValueError("Invalid session ID")
+    sessions = dashboard_sessions()
+    session = next((row for row in sessions if row["id"] == sid), None)
+    if session is None or session["status"] != "running":
+        raise RuntimeError("Select a running DreamTeam session")
+    return dashboard_view(request("GET", "/s/" + sid + "/api/state"))

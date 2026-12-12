@@ -782,6 +782,25 @@
     "Порядок работы скопирован": "Workflow copied",
     "Полный состав разработки": "Full development roster",
     "Добавить все 19 штатных ролей во все команды разработки? Оркестратор будет первым, остальные получат задачи только по необходимости. Пользовательские роли сохранятся.": "Add all 19 standard roles to all development teams? The orchestrator comes first; tasks are assigned only as needed. Custom roles are preserved.",
-    "При сохранении команды разработки добавляются все 19 штатных ролей. Оркестратор первый; задачи распределяются по необходимости.": "Saving a development team adds all 19 standard roles. Orchestrator first; tasks assigned as needed."
+    "При сохранении команды разработки добавляются все 19 штатных ролей. Оркестратор первый; задачи распределяются по необходимости.": "Saving a development team adds all 19 standard roles. Orchestrator first; tasks assigned as needed.",
+    "Agent Dashboard": "Agent Dashboard",
+    "Выбери работающую сессию DreamTeam.": "Select a running DreamTeam session.",
+    "Автообновление (5 с)": "Auto refresh (5 s)",
+    "Обновить сессии": "Refresh sessions",
+    "Назначено": "Assigned",
+    "Открытые задачи": "Open tasks",
+    "Завершено": "Done",
+    "Ожидают ревью": "Reviews waiting",
+    "Токены вход": "Input tokens",
+    "Токены выход": "Output tokens",
+    "Исполнитель": "Assignee",
+    "Ревьюер": "Reviewer",
+    "Зависимости": "Dependencies",
+    "Нет работающих сессий DreamTeam.": "No running DreamTeam sessions.",
+    "Агенты: ": "Agents: ",
+    "Задачи: ": "Tasks: ",
+    "Ревью пользователя: ": "User reviews: ",
+    "Включены автоответы: техническая приёмка не гарантирует реальное подтверждение.": "Auto replies are active: technical acceptance does not prove human approval.",
+    "Режим обсуждения: граф задач недоступен.": "Discussion mode: no task board."
   }
 }
