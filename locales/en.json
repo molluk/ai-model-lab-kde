@@ -924,6 +924,19 @@
     "Модель уже запущена; повторный запуск не нужен.": "Model is already running; reuse it.",
     "Запустить выбранную модель после повторной проверки? Другие серверы не будут остановлены.": "Launch selected model after rechecking? Other servers will not be stopped.",
     "Контекст агента": "Agent context",
-    "Сравнение одиночного разработчика и цепочки ролей на двух одинаковых синтетических задачах. Проверка исправлений без исполнения кода; реальная сессия DreamTeam не создаётся.": "Compare a solo developer and role chain on two identical synthetic tasks. Edits are checked without executing code; no live DreamTeam session is created."
+    "Сравнение одиночного разработчика и цепочки ролей на двух одинаковых синтетических задачах. Проверка исправлений без исполнения кода; реальная сессия DreamTeam не создаётся.": "Compare a solo developer and role chain on two identical synthetic tasks. Edits are checked without executing code; no live DreamTeam session is created.",
+    "Сравнение только сопоставимых задач внутри одного отчёта. Синтетические результаты не определяют качество специалиста в реальном проекте.": "Compare only matched tasks within a single report. Synthetic results do not establish real-project agent quality.",
+    "Анализировать": "Analyze",
+    "Попытки": "Attempts",
+    "Точные": "Exact",
+    "Обрезанные": "Truncated",
+    "Базовый вариант": "Baseline",
+    "Сравниваемый вариант": "Candidate",
+    "Парные задачи": "Matched tasks",
+    "Улучшения": "Improvements",
+    "Регрессии": "Regressions",
+    "Без изменений": "Unchanged",
+    "Копировать аналитику": "Copy analytics",
+    "Не показано": "Not shown"
   }
 }

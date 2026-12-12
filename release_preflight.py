@@ -7,7 +7,7 @@ import sys
 
 
 def check_source(root):
-    for name in ('gui.py', 'core.py', 'multi.py', 'backend_manager.py', 'model_catalog.py', 'model_maintenance.py', 'model_folders.py', 'model_dashboard.py', 'model_inventory.py', 'offline_client.py', 'artifact_cleanup.py', 'cache_scheduler.py', 'version_info.py', 'bench.py', 'benchmark_v2.py', 'client_launcher.py', 'pi_bridge_manager.py', 'custom_services.py', 'shutdown_manager.py', 'service_browser.py', 'agent_tools.py', 'skill_manager.py', 'agent_tools_mcp.py', 'image_tools.py', 'agent_benchmark.py', 'team_benchmark.py', 'context_budget.py', 'context_handoff.py', 'skill_selector.py', 'agent_memory.py', 'context_compaction.py', 'resource_scheduler.py', 'team_delivery_benchmark.py'):
+    for name in ('gui.py', 'core.py', 'multi.py', 'backend_manager.py', 'model_catalog.py', 'model_maintenance.py', 'model_folders.py', 'model_dashboard.py', 'model_inventory.py', 'offline_client.py', 'artifact_cleanup.py', 'cache_scheduler.py', 'version_info.py', 'bench.py', 'benchmark_v2.py', 'client_launcher.py', 'pi_bridge_manager.py', 'custom_services.py', 'shutdown_manager.py', 'service_browser.py', 'agent_tools.py', 'skill_manager.py', 'agent_tools_mcp.py', 'image_tools.py', 'agent_benchmark.py', 'team_benchmark.py', 'context_budget.py', 'context_handoff.py', 'skill_selector.py', 'agent_memory.py', 'context_compaction.py', 'resource_scheduler.py', 'team_delivery_benchmark.py', 'agent_analytics.py'):
         path = root / name
         compile(path.read_text(encoding='utf-8'), str(path), 'exec')
 

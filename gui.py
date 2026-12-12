@@ -55,6 +55,7 @@ import image_tools
 import agent_benchmark
 import team_benchmark
 import team_delivery_benchmark
+import agent_analytics
 import context_budget
 import context_handoff
 import skill_selector
@@ -1540,6 +1541,147 @@ class TeamDeliveryBenchmarkDialog(TeamBenchmarkDialog):
         self.job.start()
 
 
+class AgentAnalyticsDialog(QDialog):
+    """Read-only analytics of saved synthetic benchmark reports."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle('Agent Performance Analytics')
+        self.resize(1120, 780)
+        self.job = None
+        self.report = None
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Сравнение только сопоставимых задач внутри одного отчёта. Синтетические результаты не определяют качество специалиста в реальном проекте.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        row = QHBoxLayout()
+        self.source = QComboBox()
+        row.addWidget(self.source, 1)
+        self.refresh_button = slim_btn(T('Обновить'), self.refresh)
+        self.load_button = slim_btn(T('Анализировать'), self.load)
+        row.addWidget(self.refresh_button)
+        row.addWidget(self.load_button)
+        layout.addLayout(row)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels([T('Роль'), T('Вариант'), T('Попытки'), T('Точные'), T('Ошибки'),
+                                              T('Обрезанные'), T('Токены вход'), T('Токены выход'), T('Время, с')])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.table, 2)
+        self.pairs = QTableWidget(0, 7)
+        self.pairs.setHorizontalHeaderLabels([T('Роль'), T('Базовый вариант'), T('Сравниваемый вариант'),
+                                              T('Парные задачи'), T('Улучшения'), T('Регрессии'), T('Без изменений')])
+        self.pairs.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.pairs.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.pairs, 2)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 1)
+        row = QHBoxLayout()
+        self.copy_button = slim_btn(T('Копировать аналитику'), self.copy)
+        self.copy_button.setEnabled(False)
+        row.addWidget(self.copy_button)
+        row.addWidget(slim_btn(T('Закрыть'), self.reject))
+        layout.addLayout(row)
+        self.source.currentIndexChanged.connect(self.clear_report)
+        QTimer.singleShot(0, self.refresh)
+
+    def clear_report(self, *_):
+        self.report = None
+        self.copy_button.setEnabled(False)
+        self.table.setRowCount(0)
+        self.pairs.setRowCount(0)
+        self.preview.clear()
+
+    def submit(self, fn, after):
+        if self.job is not None:
+            return
+        self.after = after
+        self.result = None
+        self.error = None
+        self.source.setEnabled(False)
+        self.refresh_button.setEnabled(False)
+        self.load_button.setEnabled(False)
+        self.copy_button.setEnabled(False)
+        self.status.setText(T('Выполняется операция…'))
+        self.job = Worker(lambda: json.dumps(fn(), ensure_ascii=False), self)
+        self.job.done.connect(self.capture)
+        self.job.failed.connect(self.capture_error)
+        self.job.finished.connect(self.finish)
+        self.job.start()
+
+    def capture(self, text):
+        self.result = json.loads(text)
+
+    def capture_error(self, text):
+        self.error = text
+
+    def finish(self):
+        job, self.job = self.job, None
+        job.deleteLater()
+        self.source.setEnabled(True)
+        self.refresh_button.setEnabled(True)
+        self.load_button.setEnabled(True)
+        if self.error:
+            self.status.setText(self.error)
+            return
+        try:
+            self.after(self.result)
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def refresh(self):
+        self.clear_report()
+        self.submit(agent_analytics.list_reports, self.show_reports)
+
+    def show_reports(self, result):
+        self.source.clear()
+        for r in result["reports"]:
+            self.source.addItem(r["kind"] + " · " + r["name"], r)
+        self.status.setText(T('Отчёты') + ": " + str(len(result["reports"])) +
+                            " · " + T('Не показано') + ": " + str(result["omitted"]))
+
+    def load(self):
+        ref = self.source.currentData()
+        if not ref:
+            return
+        self.clear_report()
+        self.submit(lambda: agent_analytics.read_report(ref["kind"], ref["name"]), self.show_report)
+
+    def show_report(self, report):
+        self.report = report
+        self.copy_button.setEnabled(True)
+        self.status.setText(f"{report['alias']} · {report['backend']} · {report['status']} · {report['rows']}")
+        for table, rows, keys in (
+            (self.table, report["groups"], ("role", "variant", "attempts", "exact", "errors", "truncated",
+                                           "input_tokens", "output_tokens", "elapsed_s")),
+            (self.pairs, report["comparisons"], ("role", "baseline", "candidate", "paired", "improved",
+                                               "regressed", "unchanged")),
+        ):
+            table.setRowCount(len(rows))
+            for i, row in enumerate(rows):
+                for j, key in enumerate(keys):
+                    table.setItem(i, j, cell(row.get(key)))
+        self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
+
+    def copy(self):
+        if self.report is not None:
+            QApplication.clipboard().setText(json.dumps(self.report, ensure_ascii=False, indent=2))
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
 class CareerDashboardDialog(QDialog):
     """Local career acceptance, memory review, fact and disclosure decisions."""
     run_job = SkillManagerDialog.run_job
@@ -2671,7 +2813,7 @@ class TeamBuilderDialog(QDialog):
              (T('Полный состав разработки'), self.full_roster)],
             [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget),
              ('Context Handoff', self.open_context_handoff), ('Agent Memory Manager', self.open_agent_memory)],
-            [('End-to-End Team Benchmark', self.open_delivery_benchmark)],
+            [('End-to-End Team Benchmark', self.open_delivery_benchmark), ('Agent Performance Analytics', self.open_agent_analytics)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -2861,6 +3003,9 @@ class TeamBuilderDialog(QDialog):
             ContextBudgetDialog(self, self.snapshot, team, profiles).exec()
         except (ValueError, KeyError, RuntimeError) as exc:
             QMessageBox.warning(self, 'Context Budget Manager', str(exc))
+
+    def open_agent_analytics(self):
+        AgentAnalyticsDialog(self).exec()
 
     def open_delivery_benchmark(self):
         team = self.selected()
