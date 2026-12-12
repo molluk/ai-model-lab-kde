@@ -364,6 +364,7 @@ class SkillManagerDialog(QDialog):
              (T('Импорт локальных Skills'), self.import_local_skills)],
             [(T('Skills студии'), self.import_studio), (T('Роли студии'), self.create_studio_roles),
              (T('Карьерная память'), self.open_career_workspace)],
+            [(T('Каталог агентов'), self.open_agents), (T('Обновить правила HR'), self.upgrade_hr)],
             [(T('Показать SKILL.md'), self.show_skill), (T('Проверить SkillSpector'), self.scan),
              (T('Назначить ролям'), self.assign), (T('Удалить из библиотеки'), self.delete_skill)],
             [(T('Экспорт в OpenCode'), lambda: self.export_client('opencode')),
@@ -509,6 +510,14 @@ class SkillManagerDialog(QDialog):
             self.run_job(skill_manager.register_studio_roles,
                          lambda result: self.preview.setPlainText(json.dumps(result, ensure_ascii=False, indent=2)))
 
+    def open_agents(self):
+        AgentCatalogDialog(self).exec()
+        self.refresh()
+
+    def upgrade_hr(self):
+        if self.confirmed(T('Добавить правило оценки AI-assisted вклада в существующий профиль HR без сброса его настроек?')):
+            self.run_job(skill_manager.upgrade_hr, lambda msg: self.status.setText(msg))
+
     def open_career_workspace(self):
         if self.confirmed(T('Создать или открыть приватную карьерную папку? Выбери ее как отдельный workspace HR в DreamTeam. Не публикуй память.')):
             def done(path):
@@ -629,6 +638,213 @@ class SkillManagerDialog(QDialog):
             root = self.root
             self.run_job(lambda: skill_manager.export_markdown(root, name, client),
                          lambda msg: self.preview.setPlainText(msg))
+
+
+class AgentCatalogDialog(QDialog):
+    """DreamTeam role catalog and portable agent profiles."""
+    # Reuse the same Worker lifecycle and checkbox dialog as the Skills manager.
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+    run_job = SkillManagerDialog.run_job
+    capture_result = SkillManagerDialog.capture_result
+    capture_error = SkillManagerDialog.capture_error
+    finish_job = SkillManagerDialog.finish_job
+    choose = SkillManagerDialog.choose
+    confirmed = SkillManagerDialog.confirmed
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(T('Каталог агентов'))
+        self.resize(1050, 740)
+        self.job = None
+        self.after = None
+        self.snapshot = None
+        self.profiles = []
+        self.available = {}
+        self.lib = {}
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(T('Поиск агентов'))
+        layout.addWidget(self.search)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels([T('Агент'), T('Описание'), T('Модель'), 'Skills'])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 2)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 3)
+        self.actions = QWidget()
+        buttons = QVBoxLayout(self.actions)
+        for specs in [
+            [(T('Обновить'), self.refresh), (T('Создать агента'), lambda: self.edit(False)),
+             (T('Редактировать агента'), lambda: self.edit(True)), (T('Настроить Skills агента'), self.edit_skills)],
+            [(T('Экспорт агентов'), self.export_agents), (T('Импорт агентов'), self.import_agents),
+             (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
+        ]:
+            row = QHBoxLayout()
+            for title, action in specs:
+                row.addWidget(slim_btn(title, action))
+            buttons.addLayout(row)
+        layout.addWidget(self.actions)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.search.textChanged.connect(self.render)
+        self.table.currentItemChanged.connect(lambda *_: self.details())
+        QTimer.singleShot(0, self.refresh)
+
+    def refresh(self, report=None):
+        def load():
+            return {"roles": skill_manager.roles(), "library": skill_manager.library()}
+        def done(data):
+            self.snapshot = data["roles"]
+            self.lib = data["library"]
+            self.available = {e["name"]: e for e in self.lib["library"] if not e.get("error")}
+            self.profiles = skill_manager.agent_profiles(self.snapshot, get_language())
+            self.render()
+            if report is not None:
+                self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
+        self.run_job(load, done)
+
+    def selected(self):
+        item = self.table.item(self.table.currentRow(), 0)
+        key = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return next((p for p in self.profiles if p["key"] == key), None)
+
+    def render(self, *_):
+        selected = self.selected()
+        query = self.search.text().casefold()
+        self.table.setRowCount(0)
+        for p in self.profiles:
+            if query not in json.dumps(p, ensure_ascii=False).casefold():
+                continue
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            missing = len(set(p["skills"]) - self.available.keys())
+            label = p["display_name"] + (" [hidden]" if p["hidden"] else "")
+            for col, value in enumerate((label, p["description"], p["model"] or "default",
+                                         str(len(p["skills"])) + (f" · missing {missing}" if missing else ""))):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                item.setData(Qt.ItemDataRole.UserRole, p["key"])
+                self.table.setItem(row, col, item)
+            if selected and selected["key"] == p["key"]:
+                self.table.selectRow(row)
+        if self.table.currentRow() < 0 and self.table.rowCount():
+            self.table.selectRow(0)
+        self.details()
+
+    def details(self):
+        p = self.selected()
+        if not p:
+            self.preview.clear()
+            return
+        skills = [n + " — " + str(self.available[n].get("description", "")) if n in self.available
+                  else n + " [missing]" for n in p["skills"]]
+        self.preview.setPlainText(p["display_name"] + "\n\n" + p["description"] + "\n\n"
+                                  + p["instructions"] + "\n\nSkills:\n" + "\n".join(skills))
+
+    def edit(self, existing):
+        if self.snapshot is None:
+            return
+        p = self.selected() if existing else None
+        if existing and p is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Редактировать агента') if existing else T('Создать агента'))
+        dialog.resize(760, 600)
+        form = QFormLayout(dialog)
+        name = QLineEdit(p["name"] if p else "")
+        name.setReadOnly(existing)
+        description = QPlainTextEdit(p["description"] if p else "")
+        instructions = QPlainTextEdit(p["instructions"] if p else "")
+        model = QLineEdit((p["model"] or "") if p else "")
+        hidden = QCheckBox()
+        hidden.setChecked(p["hidden"] if p else False)
+        form.addRow(T('Название'), name)
+        form.addRow(T('Описание'), description)
+        form.addRow(T('Инструкции агента'), instructions)
+        form.addRow(T('Модель') + ' (alias / default)', model)
+        form.addRow(T('Скрыть агента'), hidden)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        form.addRow(buttons)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        data = {"name": name.text(), "description": description.toPlainText(),
+                "instructions": instructions.toPlainText(), "hidden": hidden.isChecked(),
+                "skills": p["skills"] if p else []}
+        snapshot = self.snapshot
+        key = p["key"] if p else None
+        model_alias = model.text().strip()
+        self.run_job(lambda: skill_manager.save_agent(snapshot, data, key=key, model=model_alias),
+                     self.refresh)
+
+    def edit_skills(self):
+        p = self.selected()
+        if not p:
+            return
+        names = sorted(set(self.available) | set(p["skills"]))
+        rows = [(n, n + " · " + str(self.available.get(n, {}).get("description", "[missing]")),
+                 n in p["skills"]) for n in names]
+        selected = self.choose(T('Настроить Skills агента') + ': ' + p["display_name"], rows)
+        if selected is None:
+            return
+        if not self.confirmed(T('Сохранить набор Skills? Проверь новые навыки перед наймом агента.')):
+            return
+        snapshot = self.snapshot
+        self.run_job(lambda: skill_manager.set_agent_skills(snapshot, p["key"], selected), self.refresh)
+
+    def upgrade_hr(self):
+        if self.confirmed(T('Добавить правило оценки AI-assisted вклада в существующий профиль HR без сброса его настроек?')):
+            self.run_job(skill_manager.upgrade_hr, self.refresh)
+
+    def export_agents(self):
+        if self.snapshot is None or not self.profiles:
+            return
+        p = self.selected()
+        selected = self.choose(T('Экспорт агентов'),
+                               [(r["key"], r["display_name"], p is not None and p["key"] == r["key"])
+                                for r in self.profiles])
+        if not selected:
+            return
+        with_files = self.confirmed(T('Включить файлы Skills? Проверь их на приватные данные. Нет — только профили и ссылки на Skills.'))
+        root = None
+        if with_files:
+            if self.lib.get("container") or self.lib.get("sandbox"):
+                QMessageBox.warning(self, 'Agents', T('Локальная библиотека недоступна. Используй DreamTeam WebUI.'))
+                return
+            root = self.lib["library_dir"]
+        path, _ = QFileDialog.getSaveFileName(self, T('Экспорт агентов'), str(Path.home() / "agents.agent.json"),
+                                              'Agent bundle (*.json)')
+        if not path:
+            return
+        snapshot, language = self.snapshot, get_language()
+        self.run_job(lambda: skill_manager.write_agent_bundle(path, skill_manager.make_agent_bundle(
+            snapshot, selected, language=language, root=root)), lambda result: self.preview.setPlainText(result))
+
+    def import_agents(self):
+        path, _ = QFileDialog.getOpenFileName(self, T('Импорт агентов'), str(Path.home()), 'Agent bundle (*.json)')
+        if not path:
+            return
+        def loaded(data):
+            summary = "\n".join(r["name"] + ": " + ", ".join(r["skills"]) for r in data["agents"])
+            if self.confirmed(T('Импортировать профили и вложенные Skills? Существующие агенты не заменяются. Проверь инструкции и файлы перед наймом.')
+                              + "\n\n" + summary):
+                self.run_job(lambda: skill_manager.import_agent_bundle(data), self.refresh)
+        self.run_job(lambda: skill_manager.read_agent_bundle(path), loaded)
 
 
 class SettingsWheelGuard(QObject):
@@ -2364,9 +2580,13 @@ class Window(QMainWindow):
         row.addWidget(btn(T('OCR: проверить LLM'), lambda: self.run_ocr(False)))
         row.addWidget(btn(T('OCR: ревью Git diff'), lambda: self.run_ocr(True)))
         layout.addLayout(row)
+        layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
         layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         self.refresh_agent_tools()
         return group
+
+    def open_agent_catalog(self):
+        AgentCatalogDialog(self).exec()
 
     def open_skill_manager(self):
         SkillManagerDialog(self).exec()

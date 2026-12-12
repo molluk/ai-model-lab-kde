@@ -617,6 +617,21 @@
     "Импортировать выбранные локальные Skills без замены?": "Import selected local Skills without replacement?",
     "Импортировать собственные Markdown Skills студии без замены?": "Import first-party studio Markdown Skills without replacement?",
     "Создать недостающие роли студии? Существующие роли не меняются. Сначала импортируй Skills студии.": "Create missing studio roles? Existing roles are unchanged. Import studio Skills first.",
-    "Создать или открыть приватную карьерную папку? Выбери ее как отдельный workspace HR в DreamTeam. Не публикуй память.": "Create or open a private career folder? Choose it as a separate HR workspace in DreamTeam. Do not publish the memory."
+    "Создать или открыть приватную карьерную папку? Выбери ее как отдельный workspace HR в DreamTeam. Не публикуй память.": "Create or open a private career folder? Choose it as a separate HR workspace in DreamTeam. Do not publish the memory.",
+    "Каталог агентов": "Agent catalog",
+    "Обновить правила HR": "Update HR rules",
+    "Добавить правило оценки AI-assisted вклада в существующий профиль HR без сброса его настроек?": "Add the AI-assisted contribution rule to the existing HR profile without resetting its settings?",
+    "Поиск агентов": "Search agents",
+    "Агент": "Agent",
+    "Создать агента": "Create agent",
+    "Редактировать агента": "Edit agent",
+    "Настроить Skills агента": "Configure agent Skills",
+    "Экспорт агентов": "Export agents",
+    "Импорт агентов": "Import agents",
+    "Инструкции агента": "Agent instructions",
+    "Скрыть агента": "Hide agent",
+    "Сохранить набор Skills? Проверь новые навыки перед наймом агента.": "Save Skill selection? Review new Skills before hiring the agent.",
+    "Включить файлы Skills? Проверь их на приватные данные. Нет — только профили и ссылки на Skills.": "Include Skill files? Check them for private data. No exports profiles and Skill references only.",
+    "Импортировать профили и вложенные Skills? Существующие агенты не заменяются. Проверь инструкции и файлы перед наймом.": "Import profiles and bundled Skills? Existing agents are not replaced. Review instructions and files before hiring."
   }
 }

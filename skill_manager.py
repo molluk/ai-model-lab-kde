@@ -379,12 +379,38 @@ Ask before running binaries or modifying devices; do not disclose proprietary ma
 """),
 }
 
+HR_CONTRIBUTION_RULE = (
+    "Правило оценки инженерного вклада (AI-assisted engineering): использование ИИ не обнуляет опыт пользователя. "
+    "Учитывай постановку задач, декомпозицию, технические решения, проектирование, анализ ошибок, code review, "
+    "проверку и интеграцию результата, ответственность за продукт и управление агентами, если они подтверждены. "
+    "Не измеряй опыт процентом вручную написанных строк. Описывай реальные достижения выгодно и конкретно. "
+    "Различай самостоятельное владение навыком, применение с ИИ и делегирование без проверки; "
+    "не приписывай неподтвержденную экспертизу. Не превращай каждое достижение в упоминание ИИ, "
+    "но не скрывай существенную информацию при прямом вопросе."
+)
+
+STUDIO_SKILLS["studio-career-contribution"] = (
+    "Recognize real engineering ownership and AI-assisted accomplishments without inventing expertise.",
+    """Assess demonstrated engineering contributions, not the percentage of manually typed code.
+Credit requirements, decomposition, architecture, decisions, debugging, review, validation,
+integration, delivery ownership and agent orchestration when supported by evidence.
+AI assistance is a tool and can itself demonstrate AI-assisted engineering competency.
+Distinguish independent skill, assisted implementation, supervised delegation, and unverified claims.
+Record what the user decided, understood, checked, integrated or owned, and the result.
+Do not equate an agent's code output with zero user experience or with automatic mastery.
+Use strong accurate accomplishment language; do not claim personally coding every line.
+Mention AI assistance when relevant or explicitly asked, not as a disclaimer on every bullet.
+Keep candidate/confirmed and disclosure rules from career-memory; never invent metrics or experience.
+""",
+)
+
 STUDIO_ROLES = (
     ("HR / Career Agent", "Личный карьерный менеджер: опыт, вакансии, ATS-резюме и письма.",
      "Работай только в отдельном приватном карьерном workspace с career-memory.md. "
      "Начинай с чтения памяти. Только подтвержденный и разрешенный к раскрытию опыт в резюме. "
-     "Новые факты сначала кандидаты; подтверждает пользователь. Никаких отправок, публикаций и облачных сервисов без разрешения.",
-     ("studio-career-memory", "studio-ats-resume", "studio-career-vacancy", "studio-career-cover-letter")),
+     "Новые факты сначала кандидаты; подтверждает пользователь. Никаких отправок, публикаций и облачных сервисов без разрешения. "
+     + HR_CONTRIBUTION_RULE,
+     ("studio-career-memory", "studio-ats-resume", "studio-career-vacancy", "studio-career-cover-letter", "studio-career-contribution")),
     ("Инженер диагностики", "Диагностика ошибок и анализ первопричин.",
      "Сначала доказательства и воспроизведение; не изменяй код без задачи.", ("studio-log-diagnostics", "studio-android-tv")),
     ("Инженер производительности", "Профилирование Android и локальных моделей.",
@@ -547,3 +573,284 @@ def register_studio_roles():
             raise RuntimeError("DreamTeam roles changed; retry")
         request("PUT", "/api/settings", {"settings": {"roles": entries + new}})
     return {"created": [r["name"] for r in new], "skipped": skipped}
+
+
+# Portable agent catalog. JSON contains role instructions and optionally skill files;
+# never includes model credentials, sessions, workspace paths or career memory.
+AGENT_FORMAT = "ai-model-lab/agents-v1"
+MAX_AGENT_BUNDLE = 48 * 1024 * 1024
+MAX_AGENT_DATA = 30 * 1024 * 1024
+MAX_AGENT_FILES = 2000
+
+
+def _role_key(name):
+    if not isinstance(name, str):
+        raise ValueError("Agent name must be text")
+    name = " ".join(name.split())
+    if not name or len(name) > 60 or "," in name or "*" in name:
+        raise ValueError("Invalid agent name")
+    return name.casefold()
+
+
+def _role_text(value, limit=4000):
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError("Invalid agent text")
+    return value
+
+
+def _profile(record):
+    """Validate portable fields; drop all runtime fields deliberately."""
+    if not isinstance(record, dict):
+        raise ValueError("Invalid agent record")
+    name = record.get("name")
+    _role_key(name)
+    description = _role_text(record.get("description", ""))
+    if not description.strip():
+        raise ValueError("Agent description is required")
+    instructions = _role_text(record.get("instructions", ""))
+    skills = record.get("skills", [])
+    if not isinstance(skills, list) or len(skills) > 20:
+        raise ValueError("At most 20 Skills per agent")
+    skills = list(dict.fromkeys(skill_name(n) for n in skills))
+    hidden = record.get("hidden", False)
+    if not isinstance(hidden, bool):
+        raise ValueError("Invalid hidden flag")
+    return {"name": " ".join(name.split()), "description": description,
+            "instructions": instructions, "skills": skills, "hidden": hidden}
+
+
+def agent_profiles(snapshot, language="ru"):
+    """Effective catalog, including defaults, without model credentials."""
+    out = []
+    for role in snapshot["catalog"]:
+        name = role["key"] if role.get("builtin") else role["name"].get(language, role["key"])
+        out.append(dict(_profile({"name": name, "description": role["description"].get(language, ""),
+                                  "instructions": role.get("instructions", ""), "skills": role.get("skills", []),
+                                  "hidden": bool(role.get("hidden"))}),
+                        key=role["key"], display_name=role["name"].get(language, name),
+                        model=role.get("model"), builtin=bool(role.get("builtin")),
+                        customized=bool(role.get("customized"))))
+    return out
+
+
+def _commit_roles(snapshot, entries):
+    if roles() != snapshot:
+        raise RuntimeError("DreamTeam roles changed; refresh and retry")
+    if entries != snapshot["entries"]:
+        request("PUT", "/api/settings", {"settings": {"roles": entries}})
+
+
+def save_agent(snapshot, record, *, key=None, model=None):
+    """Create or edit a role; preserve untouched entries and local model binding."""
+    profile = _profile(record)
+    entries = [dict(e) for e in snapshot["entries"]]
+    catalog = {r["key"]: r for r in snapshot["catalog"]}
+    if key is None:
+        if _role_key(profile["name"]) in catalog or any(
+                _role_key(profile["name"]) == _role_key(v)
+                for r in catalog.values() for v in r["name"].values()):
+            raise ValueError("Agent already exists")
+        if model:
+            profile["model"] = _role_text(model, 200)
+        entries.append(profile)
+    else:
+        if key not in catalog:
+            raise ValueError("Unknown agent")
+        current = catalog[key]
+        expected = key if current.get("builtin") else current["name"]["ru"]
+        if _role_key(profile["name"]) != _role_key(expected):
+            raise ValueError("Renaming an existing agent is not supported")
+        profile["name"] = expected
+        index = next((i for i, e in enumerate(entries) if _role_key(e["name"]) == key), None)
+        if model is not None:
+            profile["model"] = _role_text(model, 200) or None
+        elif index is not None and "model" in entries[index]:
+            profile["model"] = entries[index]["model"]
+        if index is None:
+            entries.append(profile)
+        else:
+            entries[index] = {**entries[index], **profile}
+    _commit_roles(snapshot, entries)
+    return "Agent saved"
+
+
+def set_agent_skills(snapshot, key, names):
+    """Change only skill assignment, including removal. Do not rewrite builtin prompts."""
+    selected = list(dict.fromkeys(skill_name(n) for n in names))
+    if len(selected) > 20:
+        raise ValueError("At most 20 Skills per agent")
+    role = next((r for r in snapshot["catalog"] if r["key"] == key), None)
+    if role is None:
+        raise ValueError("Unknown agent")
+    entries = [dict(e) for e in snapshot["entries"]]
+    index = next((i for i, e in enumerate(entries) if _role_key(e["name"]) == key), None)
+    if index is None:
+        if not role.get("builtin"):
+            raise RuntimeError("Agent settings not found")
+        entries.append({"name": key, "skills": selected})
+    else:
+        entries[index]["skills"] = selected
+    _commit_roles(snapshot, entries)
+    return "Agent Skills saved"
+
+
+def upgrade_hr():
+    """Non-destructive update for existing HR roles; do not reset custom instructions."""
+    name = "studio-career-contribution"
+    result = import_skill(studio_bundle(), pick=[name])
+    if result.get("exists") or show(name).get("skill_md", "").strip() != studio_skill_text(name).strip():
+        raise RuntimeError("HR contribution Skill differs; review before replacement")
+    snapshot = roles()
+    key = "hr / career agent"
+    entry = next((e for e in snapshot["entries"] if _role_key(e["name"]) == key), None)
+    if entry is None:
+        raise RuntimeError("Create HR / Career Agent using Studio roles first")
+    updated = dict(entry)
+    instructions = updated.get("instructions") or ""
+    if HR_CONTRIBUTION_RULE not in instructions:
+        updated["instructions"] = _role_text((instructions + "\n\n" + HR_CONTRIBUTION_RULE).strip())
+    names = list(dict.fromkeys([*(updated.get("skills") or []), name]))
+    if len(names) > 20:
+        raise ValueError("Free one HR Skill slot before upgrading")
+    updated["skills"] = names
+    entries = [updated if e is entry else e for e in snapshot["entries"]]
+    _commit_roles(snapshot, entries)
+    return "HR contribution rule saved"
+
+
+def _skill_files(root, name):
+    source = source_dir(root, name)
+    files = {}
+    for path in sorted(source.rglob("*")):
+        if path.is_file() and path.name != ".dreamteam.json":
+            files[path.relative_to(source).as_posix()] = base64.b64encode(path.read_bytes()).decode("ascii")
+    return files
+
+
+def _decode_skill_files(files):
+    """Reject path traversal, ambiguous paths, metadata and oversized contents."""
+    if not isinstance(files, dict) or "SKILL.md" not in files or len(files) > 200:
+        raise ValueError("Invalid bundled Skill")
+    decoded = {}
+    total = 0
+    for path, encoded in files.items():
+        if (not isinstance(path, str) or len(path) > 512 or "\\" in path or ":" in path
+                or any(p in ("", ".", "..", ".dreamteam.json") for p in path.split("/"))
+                or any(ord(c) < 32 for c in path) or not isinstance(encoded, str)):
+            raise ValueError("Invalid Skill file path or data")
+        raw = base64.b64decode(encoded, validate=True)
+        total += len(raw)
+        if total > 10 * 1024 * 1024:
+            raise ValueError("Skill exceeds 10 MiB")
+        decoded[path] = raw
+    # A file may not also be a parent directory.
+    for path in decoded:
+        parts = path.split("/")
+        if any("/".join(parts[:i]) in decoded for i in range(1, len(parts))):
+            raise ValueError("Conflicting Skill paths")
+    return decoded
+
+
+def validate_agent_bundle(data):
+    if not isinstance(data, dict) or data.get("format") != AGENT_FORMAT:
+        raise ValueError("Unsupported agent bundle")
+    records = data.get("agents")
+    files = data.get("skills", {})
+    if not isinstance(records, list) or not 1 <= len(records) <= 100 or not isinstance(files, dict):
+        raise ValueError("Invalid agent bundle")
+    agents = [_profile(r) for r in records]
+    if len({_role_key(r["name"]) for r in agents}) != len(agents):
+        raise ValueError("Duplicate agents")
+    refs = {n for role in agents for n in role["skills"]}
+    if not files.keys() <= refs:
+        raise ValueError("Unreferenced bundled Skills")
+    total = count = 0
+    for name, contents in files.items():
+        skill_name(name)
+        decoded = _decode_skill_files(contents)
+        total += sum(map(len, decoded.values()))
+        count += len(decoded)
+        if total > MAX_AGENT_DATA or count > MAX_AGENT_FILES:
+            raise ValueError("Agent bundle too large")
+    return {"format": AGENT_FORMAT, "agents": agents, "skills": files}
+
+
+def make_agent_bundle(snapshot, keys, *, language="ru", root=None):
+    profiles = agent_profiles(snapshot, language)
+    wanted = set(keys)
+    agents = [_profile(p) for p in profiles if p["key"] in wanted]
+    if len(agents) != len(wanted):
+        raise ValueError("Unknown agent selection")
+    names = sorted({n for role in agents for n in role["skills"]})
+    files = {}
+    if root is not None:
+        for name in names:
+            files[name] = _skill_files(root, name)
+    return validate_agent_bundle({"format": AGENT_FORMAT, "agents": agents, "skills": files})
+
+
+def write_agent_bundle(path, bundle):
+    data = json.dumps(validate_agent_bundle(bundle), ensure_ascii=False, indent=2).encode("utf-8")
+    if len(data) > MAX_AGENT_BUNDLE:
+        raise ValueError("Agent bundle too large")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+    return str(path)
+
+
+def read_agent_bundle(path):
+    with Path(path).open("rb") as stream:
+        raw = stream.read(MAX_AGENT_BUNDLE + 1)
+    if len(raw) > MAX_AGENT_BUNDLE:
+        raise ValueError("Agent bundle too large")
+    return validate_agent_bundle(json.loads(raw))
+
+
+def import_agent_bundle(bundle):
+    """Import missing skill files, then create missing roles. No overwrite or execution."""
+    import io
+    import zipfile
+    data = validate_agent_bundle(bundle)
+    snapshot = roles()
+    catalog = {r["key"]: r for r in snapshot["catalog"]}
+    aliases = {_role_key(v): r["key"] for r in catalog.values() for v in r["name"].values()}
+    existing = {_role_key(e["name"]) for e in snapshot["entries"]}
+    new, skipped = [], []
+    for p in data["agents"]:
+        key = _role_key(p["name"])
+        if key in existing or (key in catalog and not catalog[key].get("builtin")) or (
+                key in aliases and aliases[key] != key):
+            skipped.append(p["name"])
+        else:
+            new.append(p)
+    refs = {n for p in new for n in p["skills"]}
+    lib = library()
+    installed = {e["name"] for e in lib["library"] if not e.get("error")}
+    bundled = data["skills"]
+    # Don't silently bind imported profiles to different same-name bundled content.
+    for name in sorted(refs & installed & bundled.keys()):
+        if lib.get("container") or lib.get("sandbox"):
+            raise RuntimeError("Cannot compare existing remote Skill: " + name)
+        if _skill_files(lib["library_dir"], name) != bundled[name]:
+            raise RuntimeError("Existing Skill differs; resolve manually: " + name)
+    missing = sorted(refs - installed - bundled.keys())
+    if missing:
+        raise RuntimeError("Install required Skills first: " + ", ".join(missing))
+    upload = sorted(refs & bundled.keys() - installed)
+    if upload:
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in upload:
+                for path, raw in _decode_skill_files(bundled[name]).items():
+                    archive.writestr(name + "/" + path, raw)
+        result = import_skill({"zip": base64.b64encode(stream.getvalue()).decode("ascii"),
+                               "filename": "agent-skills.zip"}, pick=upload)
+        if result.get("exists") or result.get("need_pick"):
+            raise RuntimeError("Skill import conflict; roles unchanged")
+        actual = {e["name"] for e in library()["library"] if not e.get("error")}
+        if not refs <= actual:
+            raise RuntimeError("Incomplete Skill import; roles unchanged")
+    if new:
+        _commit_roles(snapshot, list(snapshot["entries"]) + new)
+    return {"created": [r["name"] for r in new], "skipped": skipped, "imported_skills": upload}

@@ -141,6 +141,74 @@ class SkillManagerTests(unittest.TestCase):
             self.assertEqual(report[2]["result"]["imported"][0]["name"], "later")
             self.assertTrue(all("replace" not in c.kwargs for c in importer.call_args_list))
 
+    def test_agent_bundle_roundtrip_and_no_runtime_secrets(self):
+        snapshot = {"entries": [], "catalog": [
+            {"key": "hr", "name": {"ru": "HR", "en": "HR"}, "description": {"ru": "Career", "en": "Career"},
+             "instructions": "review experience", "skills": ["audit"], "model": "private-model",
+             "api_key": "secret", "hidden": False}]}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            skill = root / "audit"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text("test")
+            (skill / ".dreamteam.json").write_text("private metadata")
+            bundle = sm.make_agent_bundle(snapshot, ["hr"], root=root)
+            self.assertNotIn("private-model", json.dumps(bundle))
+            self.assertNotIn("secret", json.dumps(bundle))
+            self.assertEqual(set(bundle["skills"]["audit"]), {"SKILL.md"})
+            path = root / "agents.json"
+            sm.write_agent_bundle(path, bundle)
+            self.assertEqual(sm.read_agent_bundle(path), bundle)
+            with self.assertRaises(FileExistsError):
+                sm.write_agent_bundle(path, bundle)
+            bundle["skills"]["audit"]["../escape"] = "YQ=="
+            with self.assertRaises(ValueError):
+                sm.validate_agent_bundle(bundle)
+
+    def test_agent_skill_assignment_preserves_role_and_model(self):
+        snapshot = self.snapshot()
+        with mock.patch.object(sm, "roles", return_value=snapshot), mock.patch.object(sm, "request") as req:
+            sm.set_agent_skills(snapshot, "developer", ["new"])
+            entries = req.call_args.args[2]["settings"]["roles"]
+            self.assertEqual(entries[0], {"name": "developer", "model": "ultra", "skills": ["new"]})
+            self.assertEqual(entries[1], snapshot["entries"][1])
+
+    def test_agent_import_does_not_overwrite_and_requires_skills(self):
+        snapshot = {"entries": [{"name": "HR", "description": "custom"}],
+                    "catalog": [{"key": "hr", "name": {"ru": "HR", "en": "HR"}}]}
+        bundle = {"format": sm.AGENT_FORMAT, "agents": [
+            {"name": "HR", "description": "incoming", "skills": []},
+            {"name": "New", "description": "new", "skills": ["audit"]}], "skills": {}}
+        with mock.patch.object(sm, "roles", return_value=snapshot), \
+             mock.patch.object(sm, "library", return_value={"library": []}), mock.patch.object(sm, "request") as req:
+            with self.assertRaises(RuntimeError):
+                sm.import_agent_bundle(bundle)
+            req.assert_not_called()
+        with mock.patch.object(sm, "roles", return_value=snapshot), \
+             mock.patch.object(sm, "library", return_value={"library": [{"name": "audit"}]}), mock.patch.object(sm, "request") as req:
+            report = sm.import_agent_bundle(bundle)
+            self.assertEqual(report["skipped"], ["HR"])
+            self.assertEqual(report["created"], ["New"])
+            self.assertEqual(req.call_args.args[2]["settings"]["roles"][0], snapshot["entries"][0])
+
+    def test_hr_upgrade_keeps_custom_configuration_and_is_idempotent(self):
+        name = "studio-career-contribution"
+        snapshot = {"entries": [{"name": "HR / Career Agent", "instructions": "custom",
+                                 "skills": ["keep"], "model": "local"}], "catalog": []}
+        with mock.patch.object(sm, "import_skill", return_value={}), \
+             mock.patch.object(sm, "show", return_value={"skill_md": sm.studio_skill_text(name)}), \
+             mock.patch.object(sm, "roles", return_value=snapshot), mock.patch.object(sm, "request") as req:
+            sm.upgrade_hr()
+            entry = req.call_args.args[2]["settings"]["roles"][0]
+            self.assertTrue(entry["instructions"].startswith("custom"))
+            self.assertIn(sm.HR_CONTRIBUTION_RULE, entry["instructions"])
+            self.assertEqual(entry["model"], "local")
+            self.assertEqual(entry["skills"], ["keep", name])
+            snapshot["entries"] = [entry]
+            req.reset_mock()
+            sm.upgrade_hr()
+            req.assert_not_called()
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")
