@@ -1213,7 +1213,7 @@ class AgentBenchmarkDialog(QDialog):
         self.job = None
         self.report_path = None
         layout = QVBoxLayout(self)
-        note = QLabel(T('Текстовый тест: baseline, роль, роль + каждый Skill, роль + все Skills. Только работающая локальная модель, без инструментов и исполнения кода.'))
+        note = QLabel(T('Benchmark: baseline, роль, роль + каждый Skill, роль + все Skills. Набор code-repair проверяет точные исправления синтетического кода без его исполнения. Только работающая локальная модель.'))
         note.setWordWrap(True)
         layout.addWidget(note)
         self.model = QComboBox()
@@ -1290,8 +1290,9 @@ class AgentBenchmarkDialog(QDialog):
         self.report_path = report["report_path"]
         self.open.setEnabled(True)
         self.status.setText(report["status"] + ' · ' + self.report_path)
-        self.preview.setPlainText(json.dumps({"summary": report["summary"], "error": report.get("error")},
-                                             ensure_ascii=False, indent=2))
+        self.preview.setPlainText(json.dumps({"summary": report["summary"], "error": report.get("error"),
+            "evaluation": report.get("evaluation"), "resource_start": report.get("resource_start"),
+            "resource_end": report.get("resource_end")}, ensure_ascii=False, indent=2))
 
     def finish(self):
         job, self.job = self.job, None

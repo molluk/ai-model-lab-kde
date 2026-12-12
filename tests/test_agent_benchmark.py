@@ -14,7 +14,7 @@ class AgentBenchmarkTests(unittest.TestCase):
 
     def test_variants_and_strict_score(self):
         rows = ab.variants(self.profile(), {"audit": "Audit", "docs": "Docs"})
-        self.assertEqual([r[0] for r in rows], ["baseline", "role", "role+audit", "role+docs", "role+all"])
+        self.assertEqual([r[0] for r in rows], ["baseline", "role", "role+skill:audit", "role+skill:docs", "role+all-skills"])
         self.assertNotIn("Review", rows[0][1])
         self.assertNotIn("Docs", rows[2][1])
         self.assertTrue(ab.score('{"x":1}', {"x": 1})["exact"])
@@ -30,7 +30,7 @@ class AgentBenchmarkTests(unittest.TestCase):
              mock.patch.object(ab, "_identity", return_value={"port": 8091}), \
              mock.patch.object(ab, "_chat", side_effect=OSError("offline")):
             r = ab.run("model", self.profile(), {}, "android")
-            self.assertEqual(r["status"], "complete")
+            self.assertEqual(r["status"], "failed")
             self.assertEqual(r["summary"]["baseline"]["errors"], 3)
             self.assertIsNone(r["summary"]["baseline"]["prompt_tokens"])
             stop = threading.Event()
@@ -38,6 +38,23 @@ class AgentBenchmarkTests(unittest.TestCase):
             r = ab.run("model", self.profile(), {}, "android", cancel=stop)
             self.assertEqual(r["status"], "cancelled")
             self.assertEqual(json.loads(Path(r["report_path"]).read_text())["rows"], [])
+
+    def test_patch_score_is_in_memory_and_rejects_extra_files(self):
+        _, before, after, _ = ab.PATCH_FIXTURES[0]
+        name = next(iter(before))
+        expected = {"__patch__": {"before": before, "after": after}}
+        edit = {"file": name, "old": "fun error() { }", "new": "fun error() { locked = false }"}
+        self.assertTrue(ab.score(json.dumps({"edits": [edit]}), expected)["exact"])
+        self.assertFalse(ab.score(json.dumps({"edits": [dict(edit, file="../outside")]}), expected)["exact"])
+        self.assertFalse(ab.score(json.dumps({"edits": [dict(edit, old="locked")]}), expected)["exact"])
+        self.assertFalse(ab.score(json.dumps({"edits": [dict(edit, new="fun error() { locked = true }")]}), expected)["exact"])
+        self.assertFalse(ab.score(json.dumps({"edits": [edit], "command": "anything"}), expected)["exact"])
+        self.assertEqual(ab.suite_output("code-repair"), 768)
+        self.assertEqual(ab.suite_output("android"), 256)
+
+    def test_variant_names_do_not_collide_with_all_skill(self):
+        names = [name for name, _ in ab.variants(self.profile(), {"all": "Skill", "other": "Other"})]
+        self.assertEqual(len(names), len(set(names)))
 
     def test_only_managed_running_server(self):
         with mock.patch.object(ab.multi, "inspect", return_value={"managed": False, "alive": True, "state": "running"}):

@@ -863,6 +863,7 @@
     "Макс. контекст": "Largest context",
     "Выход": "Output",
     "Рекомендуемый контекст": "Recommended context",
-    "Предупреждения": "Warnings"
+    "Предупреждения": "Warnings",
+    "Benchmark: baseline, роль, роль + каждый Skill, роль + все Skills. Набор code-repair проверяет точные исправления синтетического кода без его исполнения. Только работающая локальная модель.": "Benchmark: baseline, role, role + each Skill, role + all Skills. Code-repair checks exact synthetic code changes without executing code. Running local model only."
   }
 }

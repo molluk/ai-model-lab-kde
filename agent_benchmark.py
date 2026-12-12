@@ -20,7 +20,7 @@ import core
 import multi
 import skill_manager
 
-FORMAT = "ai-model-lab/agent-benchmark-v1"
+FORMAT = "ai-model-lab/agent-benchmark-v2"
 MAX_SYSTEM_BYTES = 64000
 MAX_SKILLS = 5
 MAX_RESPONSE = 2 * 1024 * 1024
@@ -72,7 +72,125 @@ Return only JSON with keys metric, layout, sending.""",
          {"metric": "omit-number", "layout": "single-column", "sending": "draft"}),
     ),
 }
+# Each patch fixture declares exact allowed files and a deterministic target.
+# The model supplies JSON edits, never commands. Generated code is NEVER executed.
+PATCH_FIXTURES = (
+    ("seek-terminal", {"SeekState.kt": """class SeekState {
+    var locked = false
+    var pending: Long? = null
+    fun complete() { locked = false }
+    fun error() { }
+}
+"""}, {"SeekState.kt": """class SeekState {
+    var locked = false
+    var pending: Long? = null
+    fun complete() { locked = false }
+    fun error() { locked = false }
+}
+"""}, "Release the seek lock on error as on successful completion; preserve pending seek and all other behavior."),
+    ("analytics-id", {"Tracker.java": """class Tracker {
+    void onFilm(int id, String title) {
+        analytics.setFilm(id, title);
+    }
+}
+"""}, {"Tracker.java": """class Tracker {
+    void onFilm(int id, String title) {
+        if (id != 0) {
+            analytics.setFilm(id, title);
+        }
+    }
+}
+"""}, "Wrap the existing call in an if (id != 0) block, using braces. Preserve behavior for nonzero IDs."),
+    ("http-range", {"RangeClient.kt": """fun acceptsRange(status: Int, start: Long, contentRangeStart: Long?): Boolean {
+    return status == 200 || status == 206
+}
+"""}, {"RangeClient.kt": """fun acceptsRange(status: Int, start: Long, contentRangeStart: Long?): Boolean {
+    return status == 206 && contentRangeStart == start
+}
+"""}, "Only accept HTTP 206 with matching contentRangeStart == start. Use a single boolean return expression in the order stated."),
+    ("lifecycle-guard", {"Callback.kt": """class Callback {
+    var destroyed = false
+    fun onResult(value: String) {
+        render(value)
+    }
+}
+"""}, {"Callback.kt": """class Callback {
+    var destroyed = false
+    fun onResult(value: String) {
+        if (destroyed) return
+        render(value)
+    }
+}
+"""}, "Add an early return if destroyed before render. Keep the existing call and all other lines."),
+)
+
+
+def patch_task(name, before, after, requirement):
+    prompt = ("Synthetic code repair. " + requirement + "\n"
+              "Return only JSON with exactly one key edits: an array of objects with exactly file, old, new strings. "
+              "Each old substring must occur exactly once in the specified original/current file. "
+              "Use literal source text (JSON escaped). Do not edit unrelated lines, create files or use commands.\n"
+              "Files:\n" + json.dumps(before, ensure_ascii=False, indent=2))
+    return name, prompt, {"__patch__": {"before": before, "after": after}}
+
+
+TASKS["code-repair"] = tuple(patch_task(*fixture) for fixture in PATCH_FIXTURES)
 BASE_PROMPT = "Solve the supplied synthetic evaluation task. Return the requested exact JSON only. No tools or external data are available."
+DEFAULT_OUTPUT = 256
+PATCH_OUTPUT = 768
+
+
+def suite_output(suite):
+    return PATCH_OUTPUT if suite == "code-repair" else DEFAULT_OUTPUT
+
+
+def _unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _patch_score(answer, fixture):
+    checks = {"schema": False, "allowed_files": False, "applicable": False,
+              "expected_change": False}
+    try:
+        doc = json.loads(answer, object_pairs_hook=_unique_pairs)
+        if not isinstance(doc, dict) or set(doc) != {"edits"} or not isinstance(doc["edits"], list):
+            raise ValueError("Expected edits array")
+        edits = doc["edits"]
+        if not 1 <= len(edits) <= 8:
+            raise ValueError("Invalid edit count")
+        if not all(isinstance(e, dict) and set(e) == {"file", "old", "new"} and
+                   all(isinstance(v, str) for v in e.values()) and e["old"] and
+                   len(e["old"]) <= 8192 and len(e["new"]) <= 8192 for e in edits):
+            raise ValueError("Invalid edit shape")
+        checks["schema"] = True
+        files = dict(fixture["before"])
+        if any(e["file"] not in files for e in edits):
+            raise ValueError("File not allowed")
+        checks["allowed_files"] = True
+        for e in edits:
+            old, new, name = e["old"], e["new"], e["file"]
+            if files[name].count(old) != 1 or old == new:
+                raise ValueError("Edit ambiguous, missing or unchanged")
+            files[name] = files[name].replace(old, new, 1)
+            if len(files[name]) > 16384:
+                raise ValueError("Patched file too large")
+        checks["applicable"] = True
+        # Ignore trailing whitespace only. This is an exact target repair
+        # benchmark, not an execution-based correctness proof.
+        def normalize(text):
+            return "\n".join(line.rstrip() for line in text.splitlines()).strip()
+        checks["expected_change"] = all(normalize(files[n]) == normalize(wanted)
+                                        for n, wanted in fixture["after"].items())
+    except (ValueError, TypeError, KeyError):
+        pass
+    return {"checks": checks, "passed": sum(checks.values()), "total": len(checks),
+            "schema": checks["schema"], "exact": all(checks.values())}
+
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -125,15 +243,10 @@ def _chat(port, alias, messages, timeout, max_tokens):
 
 
 def score(answer, expected):
-    def unique_pairs(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("Duplicate JSON key")
-            result[key] = value
-        return result
+    if "__patch__" in expected:
+        return _patch_score(answer, expected["__patch__"])
     try:
-        actual = json.loads(answer, object_pairs_hook=unique_pairs)
+        actual = json.loads(answer, object_pairs_hook=_unique_pairs)
     except (ValueError, TypeError):
         actual = None
     checks = {key: isinstance(actual, dict) and type(actual.get(key)) is type(wanted)
@@ -154,9 +267,9 @@ def variants(profile, skills):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Empty Skill: " + name)
         blocks[name] = "\n\nSkill " + name + ":\n" + text
-        out.append(("role+" + name, role + blocks[name]))
+        out.append(("role+skill:" + name, role + blocks[name]))
     if len(blocks) > 1:
-        out.append(("role+all", role + "".join(blocks.values())))
+        out.append(("role+all-skills", role + "".join(blocks.values())))
     if any(len(prompt.encode("utf-8")) > MAX_SYSTEM_BYTES for _, prompt in out):
         raise ValueError("Prompt exceeds 64 KB; select fewer or shorter Skills")
     return out
@@ -193,10 +306,21 @@ def summarize(rows, planned):
     return result
 
 
-def run(alias, profile, skills, suite, *, repeats=1, timeout=60, max_tokens=256,
+def resource_snapshot():
+    # Snapshot only, not peak or per-process usage; never stop or launch models.
+    try:
+        return {"gpus": [{k: g.get(k) for k in ("index", "name", "vram", "vram_total")}
+                         for g in core.all_gpu_metrics()],
+                "ram": core.ram_metrics()}
+    except (OSError, ValueError, RuntimeError):
+        return {"gpus": [], "ram": {}}
+
+
+def run(alias, profile, skills, suite, *, repeats=1, timeout=60, max_tokens=None,
         cancel=None, progress=None):
     if suite not in TASKS or type(repeats) is not int or not 1 <= repeats <= 3:
         raise ValueError("Invalid suite or repeats")
+    max_tokens = suite_output(suite) if max_tokens is None else max_tokens
     if not 5 <= timeout <= 180 or not 64 <= max_tokens <= 1024:
         raise ValueError("Invalid benchmark limits")
     cancel = cancel or threading.Event()
@@ -218,7 +342,9 @@ def run(alias, profile, skills, suite, *, repeats=1, timeout=60, max_tokens=256,
               "prompt_hashes": {name: hash_text(text) for name, text in settings},
               "skill_hashes": {name: hash_text(text) for name, text in skills.items()},
               "task_hashes": {name: hash_text(prompt + json.dumps(expected, sort_keys=True)) for name, prompt, expected in tasks},
-              "rows": [], "planned": planned, "report_path": str(path)}
+              "rows": [], "planned": planned, "report_path": str(path),
+              "evaluation": "exact synthetic patch target; no code execution" if suite == "code-repair" else "exact JSON",
+              "resource_start": resource_snapshot()}
     core.atomic_json(path, report)
     try:
         # Interleave variants per task and rotate order per repeat to reduce order bias.
@@ -244,7 +370,9 @@ def run(alias, profile, skills, suite, *, repeats=1, timeout=60, max_tokens=256,
                     report["rows"].append(row)
                     report["summary"] = summarize(report["rows"], planned)
                     core.atomic_json(path, report)
-        report["status"] = "complete"
+        errors = sum(row["status"] != "OK" for row in report["rows"])
+        report["status"] = ("failed" if errors == len(report["rows"]) else
+                            "complete_with_errors" if errors else "complete")
         return report
     except Exception as exc:
         report["status"] = "error"
@@ -252,6 +380,7 @@ def run(alias, profile, skills, suite, *, repeats=1, timeout=60, max_tokens=256,
         return report
     finally:
         report["summary"] = summarize(report["rows"], planned)
+        report["resource_end"] = resource_snapshot()
         core.atomic_json(path, report)
 
 
