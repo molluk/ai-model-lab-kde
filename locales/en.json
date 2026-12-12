@@ -854,6 +854,15 @@
     "Сначала необходимы техническая приёмка и проверка записи памяти.": "Technical acceptance and memory review are required first.",
     "Разрешить использовать именно эту подтверждённую формулировку в резюме? Это не отправляет и не публикует резюме.": "Authorize this confirmed wording for a resume? This does not send or publish a resume.",
     "Подтвердить достоверность этого факта без разрешения на раскрытие? Если раскрытие было разрешено, оно будет отозвано.": "Confirm this fact without disclosure permission? Existing disclosure permission will be revoked.",
-    "Изменить статус карьерного факта? Уже сохранённое резюме автоматически не изменится.": "Change fact status? An existing resume will not be rewritten."
+    "Изменить статус карьерного факта? Уже сохранённое резюме автоматически не изменится.": "Change fact status? An existing resume will not be rewritten.",
+    "Память и контекст": "Memory and context",
+    "Показатели всей системы. Контекст агента не равен объёму VRAM. Не меняет модель, KV-cache или настройки.": "Host-wide metrics. Agent context is not VRAM usage. Does not alter model, KV cache or settings.",
+    "Работающие сессии: ": "Running sessions: ",
+    "Контекст слота": "Slot context",
+    "Лимит агента": "Agent limit",
+    "Макс. контекст": "Largest context",
+    "Выход": "Output",
+    "Рекомендуемый контекст": "Recommended context",
+    "Предупреждения": "Warnings"
   }
 }

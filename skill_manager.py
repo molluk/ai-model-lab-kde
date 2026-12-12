@@ -3203,3 +3203,119 @@ def career_resume_candidates():
              "category": row["category"], "resume_candidate": row["audit"]["resume_candidate"]}
             for row in career_dashboard()["rows"] if row["eligible"] and
             row["fact"] == "confirmed_disclosable"]
+
+
+# Resource monitor: observe a single session and its managed local endpoints.
+# A context count is a token count, not a GPU allocation or a reservation.
+def _positive_int(value):
+    return value if type(value) is int and value > 0 else None
+
+
+def _loopback_port(url):
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url or "")
+        if (parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1")
+                or parts.username or parts.password or parts.query or parts.fragment):
+            return None
+        return parts.port or 80
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _llama_slot_properties(port):
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid local server port")
+    req = Request(f"http://127.0.0.1:{port}/props", headers={"Accept": "application/json"})
+    with build_opener(ProxyHandler({}), _NoRedirect()).open(req, timeout=3) as response:
+        raw = response.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("Model properties too large")
+    props = json.loads(raw)
+    if not isinstance(props, dict):
+        raise ValueError("Invalid model properties")
+    default = props.get("default_generation_settings")
+    # llama.cpp reports per-slot n_ctx inside default_generation_settings.
+    # Do not infer per-slot capacity from a requested profile's total context.
+    return {"slot_context": _positive_int(default.get("n_ctx")) if isinstance(default, dict) else None,
+            "slots": _positive_int(props.get("total_slots"))}
+
+
+def resource_budget_view(config, members, servers):
+    """Match effective DreamTeam profiles to local managed endpoint ports."""
+    agent_settings = config.get("agents", {})
+    profiles = config.get("models", {})
+    if not isinstance(profiles, dict) or not isinstance(agent_settings, dict):
+        raise ValueError("Invalid DreamTeam model settings")
+    default = _positive_int(agent_settings.get("context_tokens"))
+    models = []
+    for name in dict.fromkeys(m.get("model") for m in members if m.get("kind") != "human" and
+                              isinstance(m.get("model"), str) and m.get("model")):
+        profile = profiles.get(name)
+        if not isinstance(profile, dict):
+            models.append({"profile": name, "status": "unknown_profile"})
+            continue
+        port = _loopback_port(profile.get("base_url"))
+        matching = [server for server in servers if server.get("port") == port]
+        server = matching[0] if len(matching) == 1 else {}
+        capacity = _positive_int(server.get("slot_context"))
+        limit = _positive_int(profile.get("context_tokens")) or default
+        output = _positive_int(profile.get("max_tokens"))
+        seen = [m["context_tokens"] for m in members if m.get("model") == name and
+                type(m.get("context_tokens")) is int and m["context_tokens"] >= 0]
+        largest = max(seen) if seen else None
+        # Advisory conservative target; DreamTeam reserves some output itself.
+        # Never add the histories of all members as if all were simultaneously in VRAM.
+        recommended = min(limit, capacity) if limit and capacity else None
+        warnings = []
+        if port is None:
+            warnings.append("nonlocal_or_unknown_endpoint")
+        elif not capacity:
+            warnings.append("slot_context_unverified")
+        if capacity and limit and limit > capacity:
+            warnings.append("configured_context_exceeds_slot")
+        if capacity and largest is not None and largest >= capacity:
+            warnings.append("observed_context_at_or_over_slot")
+        if capacity and output and output > capacity // 4:
+            warnings.append("large_output_budget")
+        models.append({"profile": name, "alias": server.get("alias"), "port": port,
+                       "slot_context": capacity, "slots": server.get("slots"),
+                       "configured_context": limit, "max_output": output,
+                       "largest_agent_context": largest, "recommended_context": recommended,
+                       "members": sum(m.get("model") == name for m in members),
+                       "status": "warning" if warnings else "observed", "warnings": warnings})
+    return models
+
+
+def session_resource_report(sid):
+    import multi
+    state = session_dashboard(sid)
+    config = _session_config(sid)
+    servers = []
+    for alias, server in multi.active_instances().items():
+        if server.get("state") != "running":
+            continue
+        port = _positive_int(server.get("port"))
+        row = {"alias": alias, "port": port, "backend": server.get("backend_id"),
+               "configured_context": _positive_int(server.get("context"))}
+        # Never probe non-llama backends as if their context schema were identical.
+        if port and (server.get("backend_kind") == "llama" or server.get("backend_id") == "llama"):
+            try:
+                row.update(_llama_slot_properties(port))
+            except (OSError, ValueError, RuntimeError) as exc:
+                row["probe_error"] = type(exc).__name__
+        servers.append(row)
+    gpus = []
+    for gpu in core.all_gpu_metrics():
+        used, total = gpu.get("vram"), gpu.get("vram_total")
+        if isinstance(used, (int, float)) and isinstance(total, (int, float)) and 0 <= used <= total:
+            gpus.append({"index": gpu.get("index"), "name": gpu.get("name"),
+                         "used_mib": used, "total_mib": total, "free_mib": total - used})
+    ram = core.ram_metrics()
+    memory = {key: ram[key] for key in ("ram", "ram_total", "swap") if key in ram}
+    if "ram" in memory and "ram_total" in memory:
+        memory["available_gib"] = max(0, memory["ram_total"] - memory["ram"])
+    return {"models": resource_budget_view(config, state["agents"], servers), "servers": servers,
+            "gpus": gpus, "ram": memory, "session_limit": _execution_value(config),
+            "running_sessions": sum(row["status"] == "running" for row in dashboard_sessions()),
+            "note": "Host-wide measurements, not per-agent allocations; no automatic offload or server restart."}

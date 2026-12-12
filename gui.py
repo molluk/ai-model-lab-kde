@@ -1511,6 +1511,8 @@ class AgentDashboardDialog(QDialog):
         controls.addWidget(self.refresh_button)
         self.trace_button = slim_btn(T('Трассировка агентов'), self.trace_report)
         controls.addWidget(self.trace_button)
+        self.resources_button = slim_btn(T('Память и контекст'), self.resource_report)
+        controls.addWidget(self.resources_button)
         controls.addWidget(slim_btn(T('Открыть DreamTeam'), self.open_session))
         layout.addLayout(controls)
         self.agents = QTableWidget(0, 10)
@@ -1540,6 +1542,7 @@ class AgentDashboardDialog(QDialog):
         self.reload.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self.trace_button.setEnabled(False)
+        self.resources_button.setEnabled(False)
         self.job = Worker(lambda: json.dumps(fn(), ensure_ascii=False), self)
         self.after = after
         self.result = None
@@ -1562,6 +1565,7 @@ class AgentDashboardDialog(QDialog):
         self.reload.setEnabled(True)
         self.refresh_button.setEnabled(True)
         self.trace_button.setEnabled(True)
+        self.resources_button.setEnabled(True)
         if self.error:
             self.agents.setRowCount(0)
             self.tasks.setRowCount(0)
@@ -1597,6 +1601,51 @@ class AgentDashboardDialog(QDialog):
         sid = self.session.currentData()
         if sid:
             self.submit(lambda: skill_manager.session_dashboard_extended(sid), self.show_state)
+
+    def resource_report(self):
+        sid = self.session.currentData()
+        if sid:
+            self.submit(lambda: skill_manager.session_resource_report(sid), self.show_resources)
+
+    def show_resources(self, report):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Память и контекст'))
+        dialog.resize(1060, 650)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(T('Показатели всей системы. Контекст агента не равен объёму VRAM. Не меняет модель, KV-cache или настройки.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        for gpu in report["gpus"]:
+            label = QLabel(f"GPU {gpu['index']} · {gpu['name']} · {gpu['used_mib']/1024:.2f}/{gpu['total_mib']/1024:.2f} GiB · free {gpu['free_mib']/1024:.2f} GiB")
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(label)
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(round(100 * gpu["used_mib"] / gpu["total_mib"]) if gpu["total_mib"] else 0)
+            layout.addWidget(bar)
+        ram = report["ram"]
+        if "available_gib" in ram:
+            layout.addWidget(QLabel(f"RAM · {ram['ram']:.2f}/{ram['ram_total']:.2f} GiB · available {ram['available_gib']:.2f} GiB · swap {ram.get('swap', 0):.2f} GiB"))
+        layout.addWidget(QLabel(T('Лимит LLM сессии: ') + str(report["session_limit"]) +
+                                " · " + T('Работающие сессии: ') + str(report["running_sessions"])))
+        table = QTableWidget(0, 8)
+        table.setHorizontalHeaderLabels([T('Модель'), T('Сервер'), T('Контекст слота'), T('Лимит агента'),
+                                         T('Макс. контекст'), T('Выход'), T('Рекомендуемый контекст'), T('Предупреждения')])
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.fill(table, [[row.get(k) for k in ("profile", "alias", "slot_context", "configured_context",
+                  "largest_agent_context", "max_output", "recommended_context", "warnings")] for row in report["models"]])
+        layout.addWidget(table, 1)
+        preview = QPlainTextEdit(json.dumps(report, ensure_ascii=False, indent=2))
+        preview.setReadOnly(True)
+        layout.addWidget(preview, 1)
+        layout.addWidget(slim_btn(T('Закрыть'), dialog.accept))
+        self.timer.stop()
+        try:
+            dialog.exec()
+        finally:
+            if self.auto.isChecked():
+                self.timer.start()
 
     def trace_report(self):
         sid = self.session.currentData()

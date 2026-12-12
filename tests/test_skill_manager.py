@@ -786,6 +786,23 @@ class SkillManagerTests(unittest.TestCase):
         self.assertIn("confirmed_disclosable", text)
         self.assertIn("Never write or modify decision files", text)
 
+    def test_resource_budget_matches_slot_not_sum_of_agent_histories(self):
+        config = {"agents": {"context_tokens": 120000}, "models": {
+            "local": {"base_url": "http://127.0.0.1:8091/v1", "context_tokens": 65536, "max_tokens": 8192},
+            "remote": {"base_url": "https://example.org/v1"}}}
+        members = [{"model": "local", "context_tokens": 20000},
+                   {"model": "local", "context_tokens": 25000},
+                   {"model": "remote", "context_tokens": 5}]
+        servers = [{"alias": "test", "port": 8091, "slot_context": 32768, "slots": 1}]
+        local, remote = sm.resource_budget_view(config, members, servers)
+        self.assertEqual(local["largest_agent_context"], 25000)
+        self.assertEqual(local["recommended_context"], 32768)
+        self.assertIn("configured_context_exceeds_slot", local["warnings"])
+        self.assertIsNone(remote["slot_context"])
+        self.assertIn("nonlocal_or_unknown_endpoint", remote["warnings"])
+        self.assertIsNone(sm._loopback_port("http://localhost.evil:8091/v1"))
+        self.assertIsNone(sm._loopback_port("http://user@localhost:8091/v1"))
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")
