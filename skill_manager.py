@@ -628,6 +628,17 @@ ORCHESTRATOR_RULE = ORCHESTRATOR_RULE_V1.replace(
     "Для обычного bugfix или рефакторинга исследователь условен. Остальные специалисты подключаются по показаниям. "
     "Внутри сессии один одновременный LLM-запрос; не запускай несколько модельных серверов для агентов.")
  
+ORCHESTRATOR_RULE_V2 = ORCHESTRATOR_RULE
+ORCHESTRATOR_RULE = ORCHESTRATOR_RULE_V2.replace(
+    "[AI Model Lab full roster v2]", "[AI Model Lab full roster v3]").replace(
+    "Для обычного bugfix или рефакторинга исследователь условен.",
+    "При сложной, повторяющейся или неясной проблеме, проблемах конкурентности, потоков, "
+    "производительности, сети, памяти или архитектуры обязательно назначь исследователя "
+    "после первичной диагностики и до выбора решения. Он сравнивает альтернативы, "
+    "включая минимальное исправление, и проверяет совместимость и риски. "
+    "Для очевидного локального исправления без альтернатив исследование условно. "
+    "Не внедряй новое решение без доказанного преимущества; при необходимости поручай отдельный эксперимент.")
+
 STUDIO_ROLES = (
     (HR_NAME, "Карьерный аудитор разработки и личный карьерный менеджер: опыт, вакансии, ATS-резюме.",
      HR_MODE_RULE + "\n\n" + HR_CONTRIBUTION_RULE,
@@ -885,14 +896,74 @@ STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys((*skills, *{
     "UX/UI-инженер": ("studio-feature-spec",),
 }.get(name, ()))))) for name, desc, instructions, skills in STUDIO_ROLES)
 
+STUDIO_SKILLS.update({
+    "studio-problem-research": (
+        "Compare evidence-backed solution options for complex technical problems.",
+        """Start from the diagnostic evidence, reproduction and existing architecture. For unclear,
+recurring, concurrent, performance, memory, networking, playback or architectural problems,
+compare a minimal correction, a viable alternative and keeping the current approach where useful.
+For each record the mechanism, assumptions, compatibility, risks, cost, rollback and expected
+benefit. Inspect official docs and upstream code if authorized; otherwise use local evidence and
+state limits. Distinguish proven root cause from hypotheses. Do not replace a working subsystem
+merely because a new library exists. Recommend one approach and a discriminating experiment;
+hand off to architect. Revisit if verification disproves the hypothesis. No implementation task
+for the researcher unless explicitly assigned separately.
+"""),
+    "studio-concurrency-lifecycle": (
+        "Analyze thread ownership, cancellation and state transitions on Android and desktop.",
+        """Map thread/dispatcher ownership, callback ordering, shared state, lifecycle and cancellation.
+Inspect existing executors, Handler/Looper, coroutines, locks and event loops before changes.
+Identify races, stale callbacks, lost wakeups, deadlocks, leaks and main-thread blocking.
+Compare the current minimal fix with structured concurrency or an explicit state machine when
+compatible. Respect supported Android versions and Java/Kotlin interop; no blanket migration.
+Specify deterministic regression tests for cancellation, rapid repeated requests, teardown
+and out-of-order callbacks. Do not infer thread safety from a single successful test.
+"""),
+    "studio-network-resilience": (
+        "Investigate streaming and HTTP failures with evidence and bounded retry policies.",
+        """Separate DNS, connect, TLS, HTTP status, range semantics, server response, read timeout
+and client cancellation. Compare actual traces; redact credentials and private URLs.
+Verify Range/Content-Range, 200 vs 206, redirects, premature EOF, retry and connection ownership.
+Evaluate bounded backoff, cancellation, prefetch and buffer tradeoffs against baseline.
+Avoid duplicate concurrent requests and unbounded retries. Test degraded networks and seeks
+with approved fixtures; do not load production servers or bypass DRM.
+"""),
+    "studio-controlled-experiment": (
+        "Design small reversible experiments to distinguish competing engineering solutions.",
+        """State hypothesis, baseline, controlled variables, workload, metrics and acceptance threshold
+before testing. Change one factor where feasible. Use a separate fixture or authorized isolated
+branch; never alter production or unrelated working tree. Record hardware/software versions,
+sample count, warmup, latency, throughput, memory and failure rates as appropriate.
+Compare like-for-like results; distinguish measurement noise and unknowns. Keep failed
+experiments as technical evidence, not accepted career achievements. Recommend rollback or
+adoption based on evidence, not novelty. Do not fabricate benchmark numbers.
+"""),
+})
+BUILTIN_STUDIO_ASSIGNMENTS = {
+    key: tuple(dict.fromkeys((*skills, *{
+        "researcher": ("studio-problem-research", "studio-controlled-experiment"),
+        "architect": ("studio-problem-research", "studio-concurrency-lifecycle"),
+        "developer": ("studio-concurrency-lifecycle",),
+        "tester": ("studio-controlled-experiment",),
+        "reviewer": ("studio-concurrency-lifecycle",),
+    }.get(key, ())))) for key, skills in BUILTIN_STUDIO_ASSIGNMENTS.items()
+}
+STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys((*skills, *{
+    "Оркестратор": ("studio-problem-research",),
+    "Android-инженер": ("studio-concurrency-lifecycle", "studio-network-resilience"),
+    "Инженер диагностики": ("studio-concurrency-lifecycle", "studio-network-resilience"),
+    "Инженер производительности": ("studio-controlled-experiment", "studio-concurrency-lifecycle"),
+    "Инженер ИИ": ("studio-controlled-experiment",),
+}.get(name, ()))))) for name, desc, instructions, skills in STUDIO_ROLES)
+
 # Names explicitly selected from the upstream SKILL.md trees. No replacement or activation.
 STARTER_SOURCES = (
     ("addyosmani/agent-skills", ("debugging-and-error-recovery", "code-review-and-quality", "planning-and-task-breakdown", "test-driven-development", "api-and-interface-design",
         "context-engineering", "accessibility-engineering", "observability-and-instrumentation",
         "git-workflow-and-versioning", "code-simplification", "documentation-and-adrs",
         "source-driven-development", "spec-driven-development", "incremental-implementation",
-        "doubt-driven-development")),
-    ("pablitoarango/android-skills", ("android-architecture", "android-coroutines", "gradle-build-logic", "gradle-build-performance", "android-testing", "android-emulator")),
+        "doubt-driven-development", "performance-optimization")),
+    ("pablitoarango/android-skills", ("android-architecture", "android-coroutines", "gradle-build-logic", "gradle-build-performance", "android-testing", "android-emulator", "android-data-layer", "migrate-rxjava-to-coroutines")),
     ("petrkindlmann/qa-skills", ("mobile-testing", "api-testing", "bug-reproduction", "risk-based-testing")),
     ("openqa-cn/codexqa", ("codexqa-rootcause-analyzer", "codexqa-change-analysis")),
     ("android/skills", ("anr-audit-and-fix", "r8-analyzer", "android-cli", "android-intent-security", "android-permissions-security", "android-profiler", "testing-setup")),
@@ -2411,7 +2482,8 @@ def studio_profile_plan(snapshot):
         new_instructions = None
         if key == "оркестратор" and existing is not None:
             original_instructions = existing.get("instructions") or ""
-            previous = original_instructions.replace(ORCHESTRATOR_RULE_V1, ORCHESTRATOR_RULE)
+            previous = original_instructions.replace(ORCHESTRATOR_RULE_V1, ORCHESTRATOR_RULE).replace(
+                ORCHESTRATOR_RULE_V2, ORCHESTRATOR_RULE)
             if previous != original_instructions:
                 new_instructions = previous
             if ORCHESTRATOR_RULE not in previous:
@@ -2545,13 +2617,14 @@ for _key, _extra in {
 EXTERNAL_ROLE_SKILLS["оркестратор"] = tuple(
     n for n in EXTERNAL_ROLE_SKILLS["оркестратор"] if n != "dispatching-parallel-agents")
 for _key, _extra in {
-    "researcher": ("source-driven-development",),
+    "researcher": ("source-driven-development", "performance-optimization"),
+    "инженер производительности": ("performance-optimization",),
     "analyst": ("spec-driven-development",),
     "architect": ("spec-driven-development", "source-driven-development"),
     "developer": ("incremental-implementation", "source-driven-development"),
     "reviewer": ("doubt-driven-development",),
     "tester": ("risk-based-testing", "testing-setup", "android-emulator"),
-    "android-инженер": ("source-driven-development", "android-emulator", "testing-setup"),
+    "android-инженер": ("source-driven-development", "android-emulator", "testing-setup", "android-data-layer", "migrate-rxjava-to-coroutines"),
     "оркестратор": ("spec-driven-development", "context-engineering"),
 }.items():
     EXTERNAL_ROLE_SKILLS[_key] = tuple(dict.fromkeys((*EXTERNAL_ROLE_SKILLS[_key], *_extra)))
@@ -2727,7 +2800,7 @@ def development_workflow(snapshot, record):
     definitions = [
         ("plan", (), ("оркестратор",), "plan and explicitly assign only relevant tasks", True, "every development goal"),
         ("requirements", ("plan",), ("analyst",), "acceptance criteria and scope", False, "unclear requirements or business behavior"),
-        ("research", ("plan",), ("researcher",), "verified technical alternatives and source-linked recommendation", False, "REQUIRED for every new feature; otherwise unknown APIs, libraries or facts"),
+        ("research", ("plan", "diagnosis"), ("researcher",), "compare minimal fix and viable alternatives; source-linked recommendation and experiment if needed", False, "REQUIRED for every new feature and complex/recurring/unclear technical problem; otherwise unknown APIs, libraries or facts"),
         ("diagnosis", ("plan",), ("инженер диагностики",), "root cause and reproduction", False, "failure or regression"),
         ("reverse", ("plan",), ("reverse engineer",), "authorized read-only compatibility inspection", False, "opaque component or interoperability question"),
         ("architecture", ("plan", "requirements", "research", "diagnosis", "reverse"), ("architect",),
@@ -2749,7 +2822,7 @@ def development_workflow(snapshot, record):
         ("career", ("accept",), (HR_KEY,), "audit meaningful human-accepted milestones only", True, "after explicit human acceptance"),
     ]
     return [{"id": name, "depends_on": list(deps), "roles": ["user"] if name == "accept" else pick(*keys),
-             "purpose": purpose, "required": required, "required_for": ["feature"] if name == "research" else [],
+             "purpose": purpose, "required": required, "required_for": ["feature", "complex-problem"] if name == "research" else [],
              "when": when,
              "needs_role": required and name != "accept" and not pick(*keys)}
             for name, deps, keys, purpose, required, when in definitions]
@@ -2766,7 +2839,11 @@ def workflow_text(snapshot, record):
         "nodes and their dependencies. Do not wait for idle agents to report no work.",
         "Classify goal as new feature, bugfix, refactor, release or question. Every new feature MUST have "
         "a separate researcher task before architecture and implementation, even if the technology is familiar. "
-        "Its evidence may be local code/docs when network is disabled. Do not omit that node for a feature.",
+        "Its evidence may be local code/docs when network is disabled. Do not omit that node for a feature. "
+        "Complex, recurring or unclear problems (concurrency, playback, memory, networking, performance, architecture) "
+        "also MUST have separate research after initial diagnosis and before design/implementation. "
+        "Compare minimal repair with alternatives, compatibility, risk and rollback; run a controlled experiment "
+        "when evidence cannot distinguish options. Simple obvious local fixes may skip research.",
         "Execute model requests sequentially (agents.max_parallel_llm_calls=1); dependencies may be independent "
         "but do not confuse independent tasks with simultaneous inference.",
         "For an implementation goal, use this dependency plan (not a fixed LLM invocation trace):",
@@ -2776,7 +2853,7 @@ def workflow_text(snapshot, record):
             continue
         assignees = ", ".join(stage["roles"]) or "select an appropriate independent role or report blocked"
         lines.append(stage["id"] + " <- " + (", ".join(stage["depends_on"]) or "start") +
-                     " | " + assignees + " | " + ("required" if stage["required"] else ("required for feature; otherwise conditional" if stage["required_for"] else "conditional")) +
+                     " | " + assignees + " | " + ("required" if stage["required"] else ("required for feature or complex problem; otherwise conditional" if stage["required_for"] else "conditional")) +
                      " | " + stage["when"] + " | " + stage["purpose"])
     lines.append("Technical acceptance additionally depends on every selected security, performance and release "
                  "check. If any review or test fails, return to implementation and reverify the changed revision; "
