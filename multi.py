@@ -110,7 +110,7 @@ def strata_stopped(meta, status):
 
 def launch_reserved(meta):
     # A native launch may outlive its CLI even after an error or timeout.
-    return bool(meta.get("launch_pending") or meta.get("launch_unconfirmed"))
+    return bool(meta.get("launch_pending") or meta.get("launch_unconfirmed") or meta.get("local_launch_pending"))
 
 
 def owned(meta, status=None):
@@ -169,6 +169,15 @@ def inspect(alias):
         return {"state": "invalid_profile", "managed": False, "alive": False,
                 "port": None, "error": "Некорректный ID модели: длина максимум 80 символов"}
     m = metadata(alias)
+    try:
+        intent = core.pending_launch(meta_path(alias))
+    except (OSError, ValueError):
+        intent = {'invalid': True}
+    if intent:
+        profile = profile_by_id(alias) or {}
+        return {**m, 'state': 'error', 'managed': False, 'alive': False,
+                'local_launch_pending': True, 'port': intent.get('port') or profile.get('port') or m.get('port', 8080),
+                'error': 'Неподтверждённый локальный запуск; проверь Runtime Recovery'}
     p = profile_by_id(alias) or {'port': m.get('port', 8080)}
     selected_backend = None
     try:
@@ -289,8 +298,9 @@ def all_states():
     profiles = core.config().get('models', [])
     result = {p['id']: inspect(p['id']) for p in profiles}
     if INSTANCES.exists():
-        for path in INSTANCES.glob('*.json'):
-            alias = path.stem
+        aliases = {path.stem for path in INSTANCES.glob('*.json')}
+        aliases.update(path.name[1:-len('.json.launch')] for path in INSTANCES.glob('.*.json.launch'))
+        for alias in sorted(aliases):
             if alias not in result:
                 result[alias] = inspect(alias)
     return result
@@ -299,6 +309,16 @@ def all_states():
 def active_instances():
     return {k: v for k, v in all_states().items() if v.get('managed') and v.get('alive')}
 
+
+
+def check_local_journals(alias, port):
+    # All launch paths call this while holding the shared instances lock.
+    for journal in INSTANCES.glob('.*.json.launch'):
+        name = journal.name[1:-len('.json.launch')]
+        validate_alias(name)
+        intent = core.pending_launch(meta_path(name))
+        if intent and (name == alias or intent.get('port') in (None, port)):
+            raise RuntimeError(f'{name}: неподтверждённый запуск; проверь Runtime Recovery')
 
 
 def _launch_strata_cli(alias, profile, backend, port, gpu):
@@ -327,7 +347,8 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
 
     core.prepare()
     with locked():
-        prior = metadata(alias)
+        check_local_journals(alias, port)
+        prior = core.runtime_record(meta_path(alias))
         if owned(prior):
             raise RuntimeError("Экземпляр модели уже запущен")
         if launch_reserved(prior):
@@ -418,7 +439,8 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
         verify_gpu_selection(gpu)
     core.prepare()
     with locked():
-        prior = metadata(alias)
+        check_local_journals(alias, port)
+        prior = core.runtime_record(meta_path(alias))
         if owned(prior) or launch_reserved(prior):
             raise RuntimeError("Экземпляр уже запущен, загружается или предыдущий launch не подтверждён; проверь runtime и журнал")
         if core.port_open(port):
@@ -500,7 +522,8 @@ def launch(alias):
     cmd = core.server_command(p, backend=backend)
     core.prepare()
     with locked():
-        prior = metadata(alias)
+        check_local_journals(alias, port)
+        prior = core.runtime_record(meta_path(alias))
         if owned(prior) or launch_reserved(prior) or (core.verified('llama') or {}).get('alias') == alias:
             raise RuntimeError('Экземпляр модели уже запущен')
         if core.port_open(port):
@@ -515,9 +538,15 @@ def launch(alias):
         is_strata = backend.get("kind") == "strata"
         if is_strata:
             env.pop("STRATA_API_KEY", None)
+        path = meta_path(alias)
         with log.open('ab', buffering=0) as stream:
-            child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stream,
-                                     stderr=subprocess.STDOUT, start_new_session=True, env=env)
+            token = core.begin_local_launch(path, port=port)
+            try:
+                child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stream,
+                                         stderr=subprocess.STDOUT, start_new_session=True, env=env)
+            except OSError:
+                core.finish_local_launch(path, token)
+                raise
         ticks = None
         for _ in range(200):
             if child.poll() is not None:
@@ -527,6 +556,8 @@ def launch(alias):
                 break
             time.sleep(.02)
         if child.poll() is not None or ticks is None:
+            if child.poll() is not None:
+                core.finish_local_launch(path, token)
             raise RuntimeError(f'llama-server не запустился. Лог: {log}')
         meta = {'alias': alias, 'pid': child.pid, 'ticks': ticks,
                 'exe': str(Path(f'/proc/{child.pid}/exe').resolve()),
@@ -534,8 +565,10 @@ def launch(alias):
                 'backend_id': backend['id'], 'backend_name': backend['name'],
                 'backend_bin': backend['server_bin'],
                 'backend_kind': backend.get('kind', 'llama'), 'argv': cmd,
-                'log': str(log), 'state': 'starting', 'started_at': dt.datetime.now().isoformat()}
-        core.atomic_json(meta_path(alias), meta)
+                'log': str(log), 'state': 'starting', 'started_at': dt.datetime.now().isoformat(),
+                'launch_id': token}
+        core.atomic_json(path, meta)
+        core.finish_local_launch(path, token)
         _CHILDREN[alias] = child
     for _ in range(180):
         if child.poll() is not None:

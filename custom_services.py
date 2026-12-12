@@ -175,10 +175,16 @@ def _start_locked(ident):
     core.prepare()
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     log = core.LOGS / f'custom_{ident}_{dt.datetime.now():%Y%m%d_%H%M%S_%f}.log'
+    path = meta_path(ident)
     with log.open('ab', buffering=0) as stream:
-        proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
-                                stdout=stream, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+        token = core.begin_local_launch(path)
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
+                                    stdout=stream, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        except OSError:
+            core.finish_local_launch(path, token)
+            raise
     ticks = None
     matched = False
     for _ in range(150):
@@ -193,13 +199,16 @@ def _start_locked(ident):
                 break
         time.sleep(.025)
     if proc.poll() is not None or ticks is None or not matched:
+        if proc.poll() is not None:
+            core.finish_local_launch(path, token)
         raise RuntimeError(f'Service exited or its identity could not be verified on start; see {log}')
     actual = Path(f'/proc/{proc.pid}/exe').resolve()
     cmd = Path(f'/proc/{proc.pid}/cmdline').read_bytes().split(b'\0')
     running_argv = [v.decode(errors='replace') for v in cmd if v]
     metadata = {'pid': proc.pid, 'ticks': ticks, 'exe': str(actual),
                 'argv': running_argv, 'state': 'starting', 'health_url': p['health_url'],
-                'log': str(log), 'started_at': dt.datetime.now().isoformat()}
+                'log': str(log), 'started_at': dt.datetime.now().isoformat(),
+                'launch_id': token}
     try:
         core.atomic_json(meta_path(ident), metadata)
     except Exception:
@@ -210,6 +219,7 @@ def _start_locked(ident):
             except ProcessLookupError:
                 pass
         raise
+    core.finish_local_launch(path, token)
     _CHILDREN[ident] = proc
     ready = not p['health_url']
     if p['health_url']:

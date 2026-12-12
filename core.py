@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+import uuid
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -228,6 +229,55 @@ def runtime_record(path):
     return value
 
 
+def boot_id():
+    try:
+        return str(uuid.UUID(Path('/proc/sys/kernel/random/boot_id').read_text().strip()))
+    except (OSError, ValueError):
+        return None
+
+
+def launch_journal(path):
+    path = Path(path)
+    return path.with_name('.' + path.name + '.launch')
+
+
+def pending_launch(path):
+    """Read-only: an intent is resolved only by matching commit or reboot."""
+    journal = launch_journal(path)
+    intent = runtime_record(journal)
+    if not intent and not journal.exists():
+        return None
+    token = intent.get('launch_id')
+    if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{32}', token):
+        raise ValueError('Invalid local launch journal')
+    record = runtime_record(path)
+    if record.get('launch_id') == token and record.get('pid') and record.get('ticks'):
+        return None
+    current_boot = boot_id()
+    if current_boot and intent.get('boot_id') and current_boot != intent['boot_id']:
+        return None
+    return intent
+
+
+def begin_local_launch(path, *, port=None):
+    """Caller holds lifecycle lock. Record intention before Popen."""
+    if pending_launch(path):
+        raise RuntimeError('Неподтверждённый предыдущий запуск; проверь Runtime Recovery')
+    token = uuid.uuid4().hex
+    atomic_json(launch_journal(path), {
+        'launch_id': token, 'boot_id': boot_id(), 'port': port,
+        'created_at': dt.datetime.now().isoformat(),
+        'launcher_pid': os.getpid(), 'launcher_ticks': start_ticks(os.getpid()),
+    })
+    return token
+
+
+def finish_local_launch(path, token):
+    journal = launch_journal(path)
+    if runtime_record(journal).get('launch_id') == token:
+        journal.unlink(missing_ok=True)
+
+
 def same_process(left, right):
     return bool(left and right and all(left.get(key) is not None and
                 left.get(key) == right.get(key) for key in ('pid', 'ticks', 'exe')))
@@ -282,9 +332,15 @@ def spawn(name, args, cwd=None, **extra):
 
 def _spawn_locked(name, args, cwd=None, **extra):
     log = LOGS / f'{name}_{dt.datetime.now():%Y%m%d_%H%M%S_%f}.log'
+    path = pid_file(name)
     with log.open('ab', buffering=0) as out:
-        p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                             cwd=str(cwd or HOME), start_new_session=True)
+        token = begin_local_launch(path)
+        try:
+            p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                 cwd=str(cwd or HOME), start_new_session=True)
+        except OSError:
+            finish_local_launch(path, token)
+            raise
     ticks=None
     # The child may still be between fork() and execve(): wait until its
     # expected argv actually appears, avoiding a stale /proc/exe identity.
@@ -297,10 +353,13 @@ def _spawn_locked(name, args, cwd=None, **extra):
     else:
         ticks=None
     if ticks is None or p.poll() is not None:
+        if p.poll() is not None:
+            finish_local_launch(path, token)
         raise RuntimeError(f'{name}: процесс завершился или PID недоступен; см. {log}')
     exe = str(Path(f'/proc/{p.pid}/exe').resolve())
     try:
-        atomic_json(pid_file(name), {'service':name,'pid':p.pid,'ticks':ticks,'exe':exe,'log':str(log),**extra})
+        atomic_json(path, {'service':name,'pid':p.pid,'ticks':ticks,'exe':exe,'log':str(log),**extra,
+                           'launch_id': token})
     except Exception:
         # A failed metadata write must not leave this newly created child unmanaged.
         if p.poll() is None:
@@ -310,6 +369,7 @@ def _spawn_locked(name, args, cwd=None, **extra):
             except ProcessLookupError:
                 pass
         raise
+    finish_local_launch(path, token)
     return p, log
 
 
@@ -393,6 +453,8 @@ def _webui_start_locked():
     runtime_record(pid_file('webui'))
     if verified('webui'):
         return 'Open WebUI уже работает как управляемый процесс'
+    if pending_launch(pid_file('webui')):
+        raise RuntimeError('Неподтверждённый предыдущий запуск; проверь Runtime Recovery')
     if port_open(3000):
         return 'Open WebUI уже отвечает на порту 3000 (чужой процесс не перехватывается)'
     service = settings().get('webui_service', 'open-webui.service')
