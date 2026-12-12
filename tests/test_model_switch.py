@@ -38,6 +38,13 @@ class ModelSwitchTests(unittest.TestCase):
             with mock.patch.object(m, "sessions", return_value=records):
                 self.assertEqual(self.plan()["status"], "blocked")
 
+    def test_checked_stop_refuses_changed_identity(self):
+        with mock.patch.object(m.multi, "inspect", return_value=self.source), \
+             mock.patch.object(m.multi.os, "kill") as kill:
+            with self.assertRaises(RuntimeError):
+                m.multi.stop("old", expected_identity={"pid": 999})
+            kill.assert_not_called()
+
     def test_changed_source_fingerprint(self):
         p = self.plan()
         self.source["ticks"] = 999

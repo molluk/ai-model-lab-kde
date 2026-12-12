@@ -55,6 +55,9 @@ def plan(source, target, need_vram, need_ram):
     if (not src.get("managed") or not src.get("alive") or src.get("state") != "running" or
             src.get("legacy") or src.get("backend_id") != sb["id"] or not identity):
         blockers.append("source_not_verified_running")
+    if src.get("backend_kind") != "strata-cli" and not (
+            hasattr(multi.os, "pidfd_open") and hasattr(multi.signal, "pidfd_send_signal")):
+        blockers.append("checked_stop_unavailable")
     if active != [source] or core.verified("llama"):
         blockers.append("not_single_managed_source")
     if any(s.get("launch_pending") or s.get("launch_unconfirmed") or s.get("validation_pending") or

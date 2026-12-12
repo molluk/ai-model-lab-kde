@@ -62,6 +62,7 @@ import skill_selector
 import agent_memory
 import context_compaction
 import resource_scheduler
+import model_switch
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1930,6 +1931,116 @@ class ResourceSchedulerDialog(QDialog):
         self.plan = None
         self.run_job(lambda: resource_scheduler.launch_checked(alias, vram, ram, digest),
                      lambda result: self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2)))
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
+class ModelSwitchDialog(QDialog):
+    """Explicit transition between owned models, never migrates live sessions."""
+    run_job = SkillManagerDialog.run_job
+    capture_result = SkillManagerDialog.capture_result
+    capture_error = SkillManagerDialog.capture_error
+    finish_job = SkillManagerDialog.finish_job
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.job = None
+        self.plan = None
+        self.setWindowTitle(T('Переключение моделей'))
+        self.resize(900, 700)
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Переключение между завершёнными сессиями. KV-cache не переносится. При недостатке памяти после остановки исходной модели новая не запускается; восстановление выполняется вручную.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.search = QWidget()
+        form = QFormLayout(self.search)
+        self.source = QComboBox()
+        self.target = QComboBox()
+        for p in core.config().get('models', []):
+            self.source.addItem(p["id"], p["id"])
+            self.target.addItem(p["id"], p["id"])
+        if self.target.count() > 1:
+            self.target.setCurrentIndex(1)
+        self.vram = QSpinBox()
+        self.ram = QSpinBox()
+        for spin in (self.vram, self.ram):
+            spin.setRange(0, 1048576)
+            spin.setSingleStep(512)
+            spin.setSuffix(' MiB')
+        self.clients = QCheckBox(T('Другие клиенты модели остановлены, задачи и результаты сохранены'))
+        form.addRow(T('Исходная модель'), self.source)
+        form.addRow(T('Целевая модель'), self.target)
+        form.addRow(T('Дополнительная VRAM'), self.vram)
+        form.addRow(T('Дополнительная RAM'), self.ram)
+        form.addRow(self.clients)
+        layout.addWidget(self.search)
+        self.table = QPlainTextEdit()
+        self.table.setReadOnly(True)
+        layout.addWidget(self.table, 1)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.actions = QWidget()
+        buttons = QHBoxLayout(self.actions)
+        buttons.addWidget(slim_btn(T('Проверить переключение'), self.check))
+        buttons.addWidget(slim_btn(T('Переключить после проверки'), self.execute))
+        buttons.addWidget(slim_btn(T('Открыть журнал'), self.open_journal))
+        buttons.addWidget(slim_btn(T('Закрыть'), self.reject))
+        layout.addWidget(self.actions)
+        for signal in (self.source.currentIndexChanged, self.target.currentIndexChanged,
+                       self.vram.valueChanged, self.ram.valueChanged):
+            signal.connect(self.invalidate)
+
+    def inputs(self):
+        return self.source.currentData(), self.target.currentData(), self.vram.value(), self.ram.value()
+
+    def invalidate(self, *_):
+        self.plan = None
+        self.clients.setChecked(False)
+        self.table.clear()
+
+    def check(self):
+        self.invalidate()
+        args = self.inputs()
+        if not args[0] or not args[1]:
+            return
+        self.run_job(lambda: model_switch.plan(*args), self.loaded)
+
+    def loaded(self, plan):
+        self.plan = plan
+        self.table.setPlainText(json.dumps(plan, ensure_ascii=False, indent=2))
+        self.status.setText(plan["status"])
+
+    def execute(self):
+        if not self.plan or self.plan["status"] != "ready_to_stop" or not self.clients.isChecked():
+            QMessageBox.information(self, 'Model Switch', T('Проверь план и подтверди остановку других клиентов.'))
+            return
+        args, digest = self.inputs(), self.plan["fingerprint"]
+        if QMessageBox.question(self, 'Model Switch', T('Остановить исходную модель и проверить запуск целевой? Автоматического отката нет.')) != QMessageBox.StandardButton.Yes:
+            return
+        self.plan = None
+        self.clients.setChecked(False)
+        self.run_job(lambda: model_switch.execute(*args, digest), self.completed)
+
+    def completed(self, result):
+        self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        self.status.setText(result["status"])
+
+    def open_journal(self):
+        try:
+            path = skill_manager._private_dir("model-switches")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        except Exception as exc:
+            self.status.setText(str(exc))
 
     def reject(self):
         if self.job is None:
@@ -4821,6 +4932,7 @@ class Window(QMainWindow):
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
         layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
         layout.addWidget(btn('VRAM/RAM Scheduler', self.open_resource_scheduler))
+        layout.addWidget(btn(T('Переключение моделей'), self.open_model_switch))
         layout.addWidget(btn(T('Career Dashboard'), self.open_career_dashboard))
         layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
         layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
@@ -4840,6 +4952,10 @@ class Window(QMainWindow):
 
     def open_resource_scheduler(self):
         ResourceSchedulerDialog(self).exec()
+        self.refresh_agent_tools()
+
+    def open_model_switch(self):
+        ModelSwitchDialog(self).exec()
         self.refresh_agent_tools()
 
     def open_career_dashboard(self):

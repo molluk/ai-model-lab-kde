@@ -937,6 +937,16 @@
     "Регрессии": "Regressions",
     "Без изменений": "Unchanged",
     "Копировать аналитику": "Copy analytics",
-    "Не показано": "Not shown"
+    "Не показано": "Not shown",
+    "Переключение моделей": "Model switching",
+    "Переключение между завершёнными сессиями. KV-cache не переносится. При недостатке памяти после остановки исходной модели новая не запускается; восстановление выполняется вручную.": "Switch between completed sessions. KV cache is not transferred. If memory is insufficient after stopping the source model, the target will not launch; recovery is manual.",
+    "Другие клиенты модели остановлены, задачи и результаты сохранены": "Other model clients are stopped; tasks and results have been saved",
+    "Исходная модель": "Source model",
+    "Целевая модель": "Target model",
+    "Проверить переключение": "Check switch",
+    "Переключить после проверки": "Switch after checks",
+    "Открыть журнал": "Open journal",
+    "Проверь план и подтверди остановку других клиентов.": "Review the plan and confirm other clients are stopped.",
+    "Остановить исходную модель и проверить запуск целевой? Автоматического отката нет.": "Stop the source model and check target launch? There is no automatic rollback."
   }
 }

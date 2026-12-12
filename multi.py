@@ -617,7 +617,11 @@ def stop(alias, *, expected_identity=None):
         return f'{alias}: процесс уже завершился'
     for _ in range(60):
         if not owned(state):
-            child=_CHILDREN.pop(alias, None)
+            child = _CHILDREN.get(alias)
+            if child is not None and (expected_identity is None or child.pid == pid):
+                _CHILDREN.pop(alias, None)
+            else:
+                child = None
             if child is not None:
                 try: child.wait(timeout=.3)
                 except subprocess.TimeoutExpired: pass
