@@ -514,7 +514,7 @@ class SkillManagerTests(unittest.TestCase):
     def test_studio_assignments_cover_all_roles_and_are_first_party(self):
         assignments = sm.studio_assignments()
         self.assertEqual(len(assignments), 19)
-        self.assertEqual(len(sm.STUDIO_SKILLS), 45)
+        self.assertEqual(len(sm.STUDIO_SKILLS), 46)
         self.assertEqual({n for skills in assignments.values() for n in skills}, set(sm.STUDIO_SKILLS))
         self.assertTrue(all(0 < len(skills) <= 20 for skills in assignments.values()))
 
@@ -722,14 +722,14 @@ class SkillManagerTests(unittest.TestCase):
             role["skills"] = list(sm.studio_assignments()[role["key"]])
         snap["teams"] = [{"name": "Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
         plan = sm.skill_capacity_plan(snap, 40)
-        self.assertEqual(plan["required"], 45)
-        self.assertEqual(plan["target"], 50)
+        self.assertEqual(plan["required"], 46)
+        self.assertEqual(plan["target"], 51)
         self.assertEqual(sm.skill_capacity_plan(snap, 80)["target"], 80)
         settings = {"settings": {"skills": {"max_attached": 40, "install": False}}}
-        updated = {"settings": {"skills": {"max_attached": 50, "install": False}}}
+        updated = {"settings": {"skills": {"max_attached": 51, "install": False}}}
         with mock.patch.object(sm, "team_snapshot", return_value=snap), \
              mock.patch.object(sm, "request", side_effect=[settings, settings, {}, updated]) as req:
-            self.assertEqual(sm.ensure_skill_capacity()["applied"], 50)
+            self.assertEqual(sm.ensure_skill_capacity()["applied"], 51)
             self.assertIn(mock.call("PUT", "/api/settings", updated), req.call_args_list)
 
     def test_complex_problem_research_depends_on_diagnosis(self):
@@ -779,6 +779,12 @@ class SkillManagerTests(unittest.TestCase):
         self.assertFalse(row["eligible"])
         self.assertEqual(row["fact"], "unconfirmed")
         self.assertEqual(sm.career_resume_candidates(), [])
+
+    def test_hr_fact_verification_skill_is_assigned(self):
+        self.assertIn("studio-career-fact-verification", sm.studio_assignments()[sm.HR_KEY])
+        text = sm.studio_skill_text("studio-career-fact-verification")
+        self.assertIn("confirmed_disclosable", text)
+        self.assertIn("Never write or modify decision files", text)
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

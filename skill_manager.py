@@ -956,6 +956,27 @@ STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys((*skills, *{
     "Инженер ИИ": ("studio-controlled-experiment",),
 }.get(name, ()))))) for name, desc, instructions, skills in STUDIO_ROLES)
 
+STUDIO_SKILLS["studio-career-fact-verification"] = (
+    "Respect the Career Dashboard fact confirmation and current disclosure decisions.",
+    """Private career mode only. The Career Dashboard distinguishes technical acceptance,
+memory review, fact confirmation and disclosure. For a structured audit-derived card,
+read its matching memory-cards/<card-id>.json and .decision.json and the latest
+fact-decisions event for that card (ordered by time then id). Memory acceptance alone
+is not confirmation. Only current confirmed_disclosable plus accepted memory permits
+the corresponding wording in an external-facing resume. confirmed_private is private;
+unconfirmed, rejected, missing or conflicting decisions are not publishable.
+Never write or modify decision files, create an approval, or treat an agent's report as
+user consent. Respect later revocation; flag an existing resume that needs updating.
+Legacy manually confirmed experience is separate: require explicit user evidence and
+disclosure permission; do not automatically approve it through this structured process.
+Use only sanitized confirmed details; never send or publish without explicit authorization.
+In project mode do not access the private career workspace or its decision records.
+""",
+)
+STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
+    (*skills, "studio-career-fact-verification") if name == HR_NAME else skills)))
+    for name, desc, instructions, skills in STUDIO_ROLES)
+
 # Names explicitly selected from the upstream SKILL.md trees. No replacement or activation.
 STARTER_SOURCES = (
     ("addyosmani/agent-skills", ("debugging-and-error-recovery", "code-review-and-quality", "planning-and-task-breakdown", "test-driven-development", "api-and-interface-design",
@@ -2213,7 +2234,8 @@ def upgrade_career_audit_role():
         return "created"
     if existing.get("hidden"):
         raise RuntimeError("Unhide HR before enabling career audit")
-    names = list(dict.fromkeys([*(existing.get("skills") or []), "studio-career-contribution", HR_AUDIT_SKILL]))
+    names = list(dict.fromkeys([*(existing.get("skills") or []), "studio-career-contribution", HR_AUDIT_SKILL,
+                                "studio-career-fact-verification"]))
     if len(names) > 20:
         raise ValueError("Free HR Skill slots before enabling career audit")
     instructions = existing.get("instructions") or ""
@@ -2229,7 +2251,7 @@ def upgrade_career_audit_role():
     if HR_CONTRIBUTION_RULE not in instructions:
         instructions = (instructions + "\n\n" + HR_CONTRIBUTION_RULE).strip()
     _role_text(instructions)
-    _ensure_studio_skills(("studio-career-contribution", HR_AUDIT_SKILL))
+    _ensure_studio_skills(("studio-career-contribution", HR_AUDIT_SKILL, "studio-career-fact-verification"))
     updated = dict(existing, instructions=instructions, skills=names)
     if existing.get("description") == "Личный карьерный менеджер: опыт, вакансии, ATS-резюме и письма.":
         updated["description"] = STUDIO_ROLES[0][1]
