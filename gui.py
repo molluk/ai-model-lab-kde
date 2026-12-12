@@ -10,7 +10,7 @@ from pathlib import Path
 from collections import deque
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QPoint, QObject, QEvent
+    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QProcessEnvironment, QPoint, QObject, QEvent
     from PySide6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
@@ -22,7 +22,7 @@ try:
     from PySide6.QtCore import QUrl
 except ImportError:
     try:
-        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QUrl, QPoint, QObject, QEvent
+        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QProcessEnvironment, QUrl, QPoint, QObject, QEvent
         from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
         from PyQt6.QtWidgets import (
             QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
@@ -51,6 +51,7 @@ import agent_tools
 import skill_manager
 import shutdown_manager
 import service_browser
+import image_tools
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1465,6 +1466,8 @@ class Window(QMainWindow):
         # Added after Settings so existing tab indexes and tray actions remain stable.
         self.tab_lab = self.build_lab()
         self.tabs.addTab(self.tab_lab, T('📈 Паспорта моделей'))
+        self.tab_image_tools = self.build_image_tools()
+        self.tabs.addTab(self.tab_image_tools, T('🖼 Инструменты'))
 
         # Persistent build identity, visible even when the selected tab changes.
         footer = QHBoxLayout()
@@ -1498,6 +1501,13 @@ class Window(QMainWindow):
         """Persist locale and rebuild widgets. Detached model servers are unaffected."""
         language = self.language_combo.currentData()
         if not language or language == get_language():
+            return
+        if self.image_tool_running():
+            QMessageBox.information(self, T('Генерация SVG'),
+                                    T('Сначала дождись завершения генерации SVG или останови её.'))
+            self.language_combo.blockSignals(True)
+            self.language_combo.setCurrentIndex(self.language_combo.findData(get_language()))
+            self.language_combo.blockSignals(False)
             return
         running_benchmark = self.proc and self.proc.state() != QProcess.ProcessState.NotRunning
         if running_benchmark or any(job.isRunning() for job in self.jobs):
@@ -2090,6 +2100,10 @@ class Window(QMainWindow):
             QMessageBox.information(self, T('Активный тест'),
                                     T('Сначала останови активное испытание.'))
             self.show_tab_from_tray(2)
+            return
+        if self.image_tool_running():
+            QMessageBox.information(self, T('Генерация SVG'), T('Сначала дождись завершения генерации SVG или останови её.'))
+            self.tabs.setCurrentWidget(self.tab_image_tools)
             return
         if self.editor_dirty and not self.confirm_discard_or_save():
             return
@@ -3927,6 +3941,334 @@ class Window(QMainWindow):
         )
 
 
+    # ---------- Local image tools ----------
+    def build_image_tools(self):
+        config = image_tools.load_config()
+        w = QScrollArea()
+        w.setWidgetResizable(True)
+        content = QWidget()
+        content.setMinimumHeight(900)
+        layout = QVBoxLayout(content)
+        w.setWidget(content)
+
+        intro = QLabel(T('Экспериментальные локальные инструменты обработки изображений. Модели и веса не входят в AI Model Lab.'))
+        intro.setWordWrap(True)
+        intro.setObjectName('Subheader')
+        layout.addWidget(intro)
+
+        group = QGroupBox(T('Unlimited-SVG — изображение → редактируемый SVG'))
+        form = QFormLayout(group)
+
+        self.svg_cli_edit = QLineEdit(str(config.get('cli', '')))
+        self.svg_model_edit = QLineEdit(str(config.get('model', '')))
+        self.svg_mmproj_edit = QLineEdit(str(config.get('mmproj', '')))
+        self.svg_image_edit = QLineEdit(str(config.get('last_image', '')))
+        self.svg_output_edit = QLineEdit(str(config.get('last_output', '')))
+        last_output = Path(str(config.get('last_output', '')).strip()).expanduser()
+        self.svg_output_path = last_output if last_output.is_file() else None
+
+        def path_row(edit, callback):
+            row = QHBoxLayout()
+            row.addWidget(edit, 1)
+            row.addWidget(slim_btn(T('Обзор'), callback))
+            return row
+
+        form.addRow(T('Исполняемый файл llama-mtmd-cli'), path_row(
+            self.svg_cli_edit, self.browse_svg_cli))
+        form.addRow(T('Модель GGUF'), path_row(
+            self.svg_model_edit, self.browse_svg_model))
+        form.addRow(T('Vision projector (mmproj)'), path_row(
+            self.svg_mmproj_edit, self.browse_svg_mmproj))
+        form.addRow(T('Входное изображение'), path_row(
+            self.svg_image_edit, self.browse_svg_image))
+        form.addRow(T('Файл результата SVG'), path_row(
+            self.svg_output_edit, self.browse_svg_output))
+
+        self.svg_prompt_edit = QPlainTextEdit()
+        self.svg_prompt_edit.setPlainText(str(config.get('prompt', 'SVG:')))
+        self.svg_prompt_edit.setMaximumHeight(78)
+        form.addRow(T('Промпт'), self.svg_prompt_edit)
+        layout.addWidget(group)
+
+        params = QGroupBox(T('Параметры генерации'))
+        grid = QGridLayout(params)
+        self.svg_tokens_spin = QSpinBox()
+        self.svg_tokens_spin.setRange(128, 100000)
+        self.svg_tokens_spin.setValue(int(config.get('max_tokens', 30000)))
+        self.svg_context_spin = QSpinBox()
+        self.svg_context_spin.setRange(2048, 262144)
+        self.svg_context_spin.setSingleStep(1024)
+        self.svg_context_spin.setValue(int(config.get('context', 32768)))
+        self.svg_ngl_spin = QSpinBox()
+        self.svg_ngl_spin.setRange(0, 999)
+        self.svg_ngl_spin.setValue(int(config.get('gpu_layers', 99)))
+        self.svg_temp_spin = QDoubleSpinBox()
+        self.svg_temp_spin.setRange(0.0, 2.0)
+        self.svg_temp_spin.setDecimals(2)
+        self.svg_temp_spin.setSingleStep(0.05)
+        self.svg_temp_spin.setValue(float(config.get('temperature', 0.0)))
+
+        grid.addWidget(QLabel(T('Максимум токенов')), 0, 0)
+        grid.addWidget(self.svg_tokens_spin, 0, 1)
+        grid.addWidget(QLabel(T('Контекст')), 0, 2)
+        grid.addWidget(self.svg_context_spin, 0, 3)
+        grid.addWidget(QLabel(T('GPU layers')), 1, 0)
+        grid.addWidget(self.svg_ngl_spin, 1, 1)
+        grid.addWidget(QLabel(T('Temperature')), 1, 2)
+        grid.addWidget(self.svg_temp_spin, 1, 3)
+
+        self.svg_flash_checkbox = QCheckBox(T('Flash Attention'))
+        self.svg_flash_checkbox.setChecked(bool(config.get('flash_attn', True)))
+        self.svg_cpu_mmproj_checkbox = QCheckBox(T('Оставить mmproj на CPU (экономия VRAM)'))
+        self.svg_cpu_mmproj_checkbox.setChecked(bool(config.get('keep_mmproj_on_cpu', True)))
+        grid.addWidget(self.svg_flash_checkbox, 2, 0, 1, 2)
+        grid.addWidget(self.svg_cpu_mmproj_checkbox, 2, 2, 1, 2)
+        layout.addWidget(params)
+
+        warning = QLabel(T('Модель может искажать текст, цифры и мелкие подписи. SVG диаграмм и схем обязательно проверяй вручную.'))
+        warning.setWordWrap(True)
+        warning.setStyleSheet('color:#ffc578;')
+        layout.addWidget(warning)
+
+        self.svg_status_label = QLabel(T('Готово к запуску. Проверь пути к модели и mmproj.'))
+        self.svg_status_label.setObjectName('Subheader')
+        layout.addWidget(self.svg_status_label)
+        self.svg_progress = QProgressBar()
+        self.svg_progress.setRange(0, 0)
+        self.svg_progress.setTextVisible(False)
+        self.svg_progress.setVisible(False)
+        layout.addWidget(self.svg_progress)
+
+        actions = QHBoxLayout()
+        self.svg_generate_button = btn(T('▶ Сгенерировать SVG'), self.start_svg_generation, primary=True)
+        self.svg_cancel_button = btn(T('⏹ Отменить'), self.cancel_svg_generation, danger=True)
+        self.svg_cancel_button.setEnabled(False)
+        self.svg_open_button = btn(T('Открыть результат'), self.open_svg_result)
+        self.svg_open_button.setEnabled(self.svg_output_path is not None)
+        actions.addWidget(self.svg_generate_button)
+        actions.addWidget(self.svg_cancel_button)
+        actions.addWidget(self.svg_open_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+
+        log_group = QGroupBox(T('Журнал выполнения'))
+        log_layout = QVBoxLayout(log_group)
+        self.svg_log = QPlainTextEdit()
+        self.svg_log.setReadOnly(True)
+        self.svg_log.document().setMaximumBlockCount(2500)
+        self.svg_log.setMinimumHeight(180)
+        self.svg_log.setMaximumHeight(300)
+        log_layout.addWidget(self.svg_log)
+        layout.addWidget(log_group)
+        layout.addStretch()
+
+        self.svg_output_buffer = bytearray()
+        self.image_tool_process = QProcess(self)
+        self.image_tool_process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        self.image_tool_process.readyReadStandardOutput.connect(self.read_svg_stdout)
+        self.image_tool_process.readyReadStandardError.connect(self.read_svg_stderr)
+        self.image_tool_process.finished.connect(self.image_tool_finished)
+        self.image_tool_process.errorOccurred.connect(self.image_tool_error)
+        return w
+
+    def image_tool_running(self):
+        process = getattr(self, 'image_tool_process', None)
+        return bool(process and process.state() != QProcess.ProcessState.NotRunning)
+
+    def browse_svg_cli(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, T('Выбери исполняемый файл llama-mtmd-cli'),
+            str(Path(self.svg_cli_edit.text()).expanduser().parent),
+            T('Исполняемые файлы (*)'))
+        if path:
+            self.svg_cli_edit.setText(path)
+
+    def browse_svg_model(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, T('Выбери модель Unlimited-SVG'),
+            str(Path(self.svg_model_edit.text()).expanduser().parent),
+            T('Модели GGUF (*.gguf);;Все файлы (*)'))
+        if path:
+            self.svg_model_edit.setText(path)
+
+    def browse_svg_mmproj(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, T('Выбери vision projector'),
+            str(Path(self.svg_mmproj_edit.text()).expanduser().parent),
+            T('Модели GGUF (*.gguf);;Все файлы (*)'))
+        if path:
+            self.svg_mmproj_edit.setText(path)
+
+    def browse_svg_image(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, T('Выбери изображение'), str(Path.home()),
+            T('Изображения (*.png *.jpg *.jpeg *.webp);;Все файлы (*)'))
+        if path:
+            self.svg_image_edit.setText(path)
+
+    def browse_svg_output(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, T('Выбери файл для сохранения SVG'),
+            str(Path(self.svg_output_edit.text()).expanduser()),
+            T('Файл SVG (*.svg)'))
+        if path:
+            target = Path(path)
+            if target.suffix.lower() != '.svg':
+                target = target.with_suffix('.svg')
+            self.svg_output_edit.setText(str(target))
+
+    def start_svg_generation(self):
+        if self.image_tool_running():
+            return
+        config = {
+            'cli': self.svg_cli_edit.text().strip(),
+            'model': self.svg_model_edit.text().strip(),
+            'mmproj': self.svg_mmproj_edit.text().strip(),
+            'context': self.svg_context_spin.value(),
+            'max_tokens': self.svg_tokens_spin.value(),
+            'gpu_layers': self.svg_ngl_spin.value(),
+            'temperature': self.svg_temp_spin.value(),
+            'flash_attn': self.svg_flash_checkbox.isChecked(),
+            'keep_mmproj_on_cpu': self.svg_cpu_mmproj_checkbox.isChecked(),
+            'prompt': self.svg_prompt_edit.toPlainText(),
+            'last_image': self.svg_image_edit.text().strip(),
+            'last_output': self.svg_output_edit.text().strip(),
+        }
+        image_path = config['last_image']
+        output_path = Path(config['last_output']).expanduser()
+        try:
+            active_models = multi.active_instances()
+        except Exception:
+            active_models = {}
+        if active_models:
+            names = ', '.join(str(alias) for alias in active_models)
+            answer = QMessageBox.question(
+                self, T('Активные модели'),
+                T('Другие модели llama.cpp уже занимают память GPU. Продолжить генерацию Unlimited-SVG?')
+                + '\n' + names)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            command = image_tools.build_command(config, image_path)
+            backend = backend_manager.resolve("upstream")
+            child_environment = backend_manager.build_environment(backend)
+            if output_path.suffix.lower() != '.svg':
+                raise ValueError('Укажи выходной файл с расширением .svg')
+            if not output_path.parent.is_dir():
+                raise FileNotFoundError(f'Каталог результата не существует: {output_path.parent}')
+            if output_path.exists():
+                answer = QMessageBox.question(
+                    self, T('Подтверждение'),
+                    T('Файл результата уже существует. Перезаписать?'))
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+            image_tools.save_config(config)
+        except Exception as exc:
+            QMessageBox.warning(self, T('Unlimited-SVG'), str(exc))
+            return
+
+        self.svg_output_buffer = bytearray()
+        self.svg_cancelled = False
+        self.svg_output_path = output_path
+        self.svg_log.clear()
+        self.svg_log.appendPlainText('Запуск Unlimited-SVG')
+        self.svg_log.appendPlainText('Изображение: ' + str(Path(image_path).expanduser()))
+        self.svg_log.appendPlainText('Модель: ' + config['model'])
+        self.svg_status_label.setText(T('Генерация выполняется…'))
+        self.svg_generate_button.setEnabled(False)
+        self.svg_cancel_button.setEnabled(True)
+        self.svg_open_button.setEnabled(False)
+        self.svg_progress.setVisible(True)
+        self.set_message(T('Генерация Unlimited-SVG…'))
+        self.image_tool_process.setWorkingDirectory(str(Path.home()))
+        process_environment = QProcessEnvironment()
+        for key, value in child_environment.items():
+            process_environment.insert(str(key), str(value))
+        self.image_tool_process.setProcessEnvironment(process_environment)
+        self.image_tool_process.start(command[0], command[1:])
+
+    def read_svg_stdout(self):
+        if not hasattr(self, 'image_tool_process'):
+            return
+        data = bytes(self.image_tool_process.readAllStandardOutput())
+        if not data:
+            return
+        if len(self.svg_output_buffer) + len(data) > 50 * 1024 * 1024:
+            self.svg_log.appendPlainText(T('Ответ превысил лимит 50 MiB; генерация остановлена.'))
+            self.svg_cancelled = True
+            self.image_tool_process.kill()
+            return
+        self.svg_output_buffer.extend(data)
+
+    def read_svg_stderr(self):
+        if not hasattr(self, 'image_tool_process'):
+            return
+        data = bytes(self.image_tool_process.readAllStandardError())
+        if data:
+            text = data.decode('utf-8', errors='replace').strip()
+            if text:
+                self.svg_log.appendPlainText(text)
+
+    def image_tool_error(self, error):
+        message = self.image_tool_process.errorString()
+        self.svg_log.appendPlainText('QProcess: ' + message)
+        if error == QProcess.ProcessError.FailedToStart:
+            self.svg_status_label.setText(T('Не удалось запустить генерацию'))
+            self.svg_generate_button.setEnabled(True)
+            self.svg_cancel_button.setEnabled(False)
+            self.svg_progress.setVisible(False)
+            self.set_message(T('Ошибка запуска Unlimited-SVG'))
+
+    def image_tool_finished(self, exit_code, exit_status):
+        self.read_svg_stdout()
+        self.read_svg_stderr()
+        self.svg_generate_button.setEnabled(True)
+        self.svg_cancel_button.setEnabled(False)
+        self.svg_progress.setVisible(False)
+        if getattr(self, 'svg_cancelled', False):
+            self.svg_status_label.setText(T('Запрошена остановка…'))
+            return
+        if exit_code != 0 or exit_status != QProcess.ExitStatus.NormalExit:
+            self.svg_status_label.setText(T('Генерация завершилась с кодом ') + str(exit_code))
+            self.set_message(T('Ошибка генерации Unlimited-SVG'))
+            self.svg_log.appendPlainText('Process exit code: ' + str(exit_code))
+            return
+        raw = bytes(self.svg_output_buffer)
+        try:
+            saved = image_tools.save_svg(self.svg_output_path, raw)
+        except Exception as exc:
+            raw_path = self.svg_output_path.with_suffix('.raw.txt')
+            try:
+                raw_path.write_bytes(raw)
+                detail = T('Сырой ответ сохранён: ') + str(raw_path)
+            except OSError:
+                detail = ''
+            self.svg_status_label.setText(T('Вывод модели не содержит корректный SVG. ') + detail)
+            self.svg_log.appendPlainText(str(exc))
+            self.set_message(T('SVG не прошёл проверку XML'))
+            return
+        self.svg_status_label.setText(T('SVG сохранён: ') + str(saved))
+        self.svg_open_button.setEnabled(True)
+        self.svg_log.appendPlainText(
+            T('Генерация SVG завершена.') + f" ({saved.stat().st_size} bytes)")
+        self.set_message(T('SVG сохранён: ') + str(saved))
+
+    def cancel_svg_generation(self):
+        if self.image_tool_running():
+            self.svg_status_label.setText(T('Запрошена остановка…'))
+            self.svg_cancel_button.setEnabled(False)
+            self.svg_cancelled = True
+            self.image_tool_process.terminate()
+            QTimer.singleShot(2000, lambda: self.image_tool_process.kill() if self.image_tool_running() and self.svg_cancelled else None)
+
+    def open_svg_result(self):
+        path = self.svg_output_path
+        if not path or not path.is_file():
+            QMessageBox.warning(self, T('Unlimited-SVG'), T('Файл результата не найден.'))
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            QMessageBox.warning(self, T('Unlimited-SVG'), T('Не удалось открыть файл SVG.'))
+
     # ---------- Model passports / visual benchmark history ----------
     def build_lab(self):
         w = QScrollArea()
@@ -5532,6 +5874,9 @@ class Window(QMainWindow):
         self.refresh_benchmark_v2_profiles()
 
     def closeEvent(self,event):
+        if self.image_tool_running():
+            QMessageBox.information(self,T('Генерация SVG'),T('Сначала дождись завершения генерации SVG или останови её.'))
+            self.exit_requested=False; event.ignore(); return
         if self.shutdown_job and self.shutdown_job.isRunning():
             event.ignore()
             return
