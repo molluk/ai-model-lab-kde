@@ -544,8 +544,26 @@ def launch(alias):
     return f'{alias}: сервер ещё загружается; GPU={gpu or "авто"}, порт={port}; лог={log}'
 
 
-def stop(alias):
+def stop_identity(state):
+    """Return a specific owned runtime identity, not an alias-only authorization."""
+    if state.get("legacy") or not state.get("managed") or not state.get("alive"):
+        return None
+    if state.get("backend_kind") == "strata-cli":
+        keys = ("backend_id", "strata_profile", "owner_id", "instance_id", "started_at")
+        if not all(state.get(k) for k in keys):
+            return None
+    else:
+        keys = ("backend_id", "pid", "ticks", "started_at")
+        if not all(state.get(k) for k in keys):
+            return None
+    return {k: state[k] for k in keys}
+
+
+def stop(alias, *, expected_identity=None):
     state = inspect(alias)
+    if expected_identity is not None and (not expected_identity or stop_identity(state) != expected_identity
+                                          or state.get("state") != "running"):
+        raise RuntimeError("Model runtime identity changed; stop cancelled")
     if state.get('legacy'):
         return core.stop('llama')
     if state.get("backend_kind") == "strata-cli":
@@ -578,9 +596,24 @@ def stop(alias):
         return f'{alias}: управляемый запущенный процесс не обнаружен'
     pid = int(state['pid'])
     try:
-        os.kill(pid, signal.SIGTERM)
+        if expected_identity is not None:
+            # pidfd pins the exact kernel process even if a PID is later recycled.
+            if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+                raise RuntimeError("Checked stop requires Linux pidfd support")
+            fd = os.pidfd_open(pid)
+            try:
+                if not owned(state) or stop_identity(inspect(alias)) != expected_identity:
+                    raise RuntimeError("Model runtime identity changed; stop cancelled")
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+            finally:
+                os.close(fd)
+        else:
+            os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        record(alias, state='stopped')
+        if expected_identity is not None:
+            record_if_current(alias, state, state='stopped')
+        else:
+            record(alias, state='stopped')
         return f'{alias}: процесс уже завершился'
     for _ in range(60):
         if not owned(state):
@@ -588,7 +621,10 @@ def stop(alias):
             if child is not None:
                 try: child.wait(timeout=.3)
                 except subprocess.TimeoutExpired: pass
-            record(alias, state='stopped', stopped_at=dt.datetime.now().isoformat())
+            if expected_identity is not None:
+                record_if_current(alias, state, state='stopped', stopped_at=dt.datetime.now().isoformat())
+            else:
+                record(alias, state='stopped', stopped_at=dt.datetime.now().isoformat())
             return f'{alias}: остановлен PID={pid}'
         time.sleep(.2)
     return f'{alias}: отправлен SIGTERM, процесс ещё работает; проверь статус'
