@@ -30,6 +30,56 @@ HTTPServer(('127.0.0.1',a.port),H).serve_forever()
 '''
 
 class TestMulti(unittest.TestCase):
+    def test_late_health_cannot_resurrect_stopped_instance(self):
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
+            root = Path(td)
+            stack.enter_context(mock.patch.object(multi, 'INSTANCES', root))
+            stack.enter_context(mock.patch.object(core, 'prepare'))
+            old = multi.record('one', state='starting', pid=123, ticks=42,
+                               backend_kind='llama', backend_id='upstream', started_at='old')
+            self.assertTrue(multi.record_if_current('one', old, state='stopped'))
+            self.assertFalse(multi.record_if_current(
+                'one', old, require_states=('starting',), state='running'))
+            self.assertEqual(multi.metadata('one')['state'], 'stopped')
+            new = multi.record('one', state='starting', pid=124, ticks=43)
+            self.assertFalse(multi.record_if_current('one', old, state='stopped'))
+            self.assertEqual(multi.metadata('one'), new)
+
+    def test_atomic_json_concurrent_writers_and_failed_serialization(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'):
+            path = Path(td) / 'runtime.json'
+            values = [{'index': i, 'payload': str(i) * 10000} for i in range(12)]
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(lambda value: core.atomic_json(path, value), values))
+            saved = json.loads(path.read_text())
+            self.assertIn(saved, values)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(TypeError):
+                core.atomic_json(path, {'bad': object()})
+            self.assertEqual(json.loads(path.read_text()), saved)
+            self.assertEqual(list(Path(td).iterdir()), [path])
+
+    def test_regular_stop_rejects_replaced_lease(self):
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
+            stack.enter_context(mock.patch.object(multi, 'INSTANCES', Path(td)))
+            stack.enter_context(mock.patch.object(core, 'prepare'))
+            old = multi.record('one', pid=123, ticks=42, state='running',
+                               backend_id='upstream', backend_kind='llama', started_at='old')
+            multi.record('one', pid=124, ticks=43, started_at='new')
+            stack.enter_context(mock.patch.object(multi, 'inspect',
+                                return_value={**old, 'managed': True, 'alive': True}))
+            stack.enter_context(mock.patch.object(multi.os, 'pidfd_open', return_value=99))
+            close = stack.enter_context(mock.patch.object(multi.os, 'close'))
+            send = stack.enter_context(mock.patch.object(multi.signal, 'pidfd_send_signal'))
+            with self.assertRaisesRegex(RuntimeError, 'identity changed'):
+                multi.stop('one')
+            send.assert_not_called()
+            close.assert_called_once_with(99)
+            self.assertEqual(multi.metadata('one')['pid'], 124)
+
     def test_stopped_profile_uses_edited_port_not_stale_metadata(self):
         with tempfile.TemporaryDirectory() as td:
             aliases = {'a': {'id': 'a', 'port': 8089, 'gpu': '', 'context': 32768}}

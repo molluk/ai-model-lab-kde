@@ -11,6 +11,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
 
@@ -40,12 +41,19 @@ def load_json(path, default=None):
 def atomic_json(path, data):
     prepare()
     path = Path(path)
-    temp = path.with_name(path.name + f'.{os.getpid()}.tmp')
-    with temp.open('w', encoding='utf-8') as out:
-        os.chmod(temp, 0o600)
-        json.dump(data, out, ensure_ascii=False, indent=2)
-        out.write('\n')
-    os.replace(temp, path)
+    # A PID-only temporary name collides between GUI worker threads.
+    # mkstemp creates a private, unique file on the destination filesystem.
+    fd, name = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp', dir=path.parent)
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            json.dump(data, out, ensure_ascii=False, indent=2)
+            out.write('\n')
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def config():

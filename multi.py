@@ -79,14 +79,23 @@ def record(alias, **updates):
 
 
 # A delayed status/stop reply must not overwrite metadata for a newer launch.
-_LEASE_KEYS = ("started_at", "strata_profile", "strata_preset", "owner_id",
-               "instance_id", "launch_pending", "launch_unconfirmed")
+_LEASE_KEYS = ("started_at", "backend_id", "backend_kind", "strata_profile",
+               "strata_preset", "owner_id", "instance_id", "launch_pending", "launch_unconfirmed")
 
 
-def record_if_current(alias, expected, **updates):
+def same_lease(prior, expected):
+    keys = _LEASE_KEYS
+    if expected.get("backend_kind") != "strata-cli":
+        keys += ("pid", "ticks")
+    return all(prior.get(key) == expected.get(key) for key in keys)
+
+
+def record_if_current(alias, expected, *, require_states=None, **updates):
     with locked():
         prior = metadata(alias)
-        if any(prior.get(key) != expected.get(key) for key in _LEASE_KEYS):
+        if not same_lease(prior, expected):
+            return False
+        if require_states is not None and prior.get("state") not in require_states:
             return False
         prior.update(updates)
         prior["alias"] = alias
@@ -185,6 +194,7 @@ def inspect(alias):
         launcher_owner = m.get("launch_owner_pid")
         if launcher_owner and core.start_ticks(launcher_owner) != m.get("launch_owner_ticks"):
             if not record_if_current(alias, m, state="error", launch_pending=False,
+                                     launch_unconfirmed=bool(m.get("launch_unconfirmed") or not m.get("strata_preset")),
                                      error="Запуск прерван; runtime не принят без подтверждения владельца"):
                 return inspect(alias)
             m = metadata(alias)
@@ -337,7 +347,7 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
             "gpu": "", "backend_id": backend["id"], "backend_name": backend["name"],
             "backend_bin": backend["server_bin"], "backend_kind": "strata-cli",
             "strata_profile": profile_id, "log": str(log), "state": "starting",
-            "launch_pending": True, "launch_owner_pid": os.getpid(),
+            "launch_pending": True, "launch_unconfirmed": True, "launch_owner_pid": os.getpid(),
             "launch_owner_ticks": core.start_ticks(os.getpid()),
             "started_at": dt.datetime.now().isoformat(),
         }
@@ -357,15 +367,13 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
             error = payload.get("error") or payload.get("message") or "неизвестное состояние"
             raise RuntimeError(f"STRATA не запустила модель: {error}")
         backend_manager.strata_runtime_identity(payload, profile_id, require_instance=(stage == "ready"))
-        meta.update({
-            "owner_id": payload.get("owner_id"),
-            "instance_id": payload.get("instance_id"),
-            "host_pid": payload.get("host_pid"),
-            "launch_pending": False,
-            "state": "running" if stage == "ready" else "starting",
-            "error": "",
-        })
-        core.atomic_json(meta_path(alias), meta)
+        if not record_if_current(
+            alias, meta, owner_id=payload.get("owner_id"),
+            instance_id=payload.get("instance_id"), host_pid=payload.get("host_pid"),
+            launch_pending=False, launch_unconfirmed=False,
+            state="running" if stage == "ready" else "starting", error="",
+        ):
+            raise RuntimeError("STRATA: запись запуска была заменена")
         return (
             f"✅ {alias}: STRATA {stage}, runtime={profile_id}, "
             f"GPU из STRATA profile, порт={port}, лог={log}"
@@ -386,18 +394,17 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
         # Never adopt a runtime that might have been started by somebody else.
         if (stage in ("ready", "starting") and meta.get("owner_id")
                 and status.get("owner_id") == meta["owner_id"]):
-            meta.update({
-                "owner_id": status.get("owner_id"), "instance_id": status.get("instance_id"),
-                "host_pid": status.get("host_pid"), "launch_pending": False,
-                "state": "running" if stage == "ready" else "starting",
-            })
-            core.atomic_json(meta_path(alias), meta)
-            return f"{alias}: STRATA ещё загружает модель; runtime={profile_id}, порт={port}, лог={log}"
-        record(alias, state="error", launch_pending=False,
-               error="Тайм-аут ожидания STRATA runtime start")
+            if record_if_current(
+                alias, meta, owner_id=status.get("owner_id"), instance_id=status.get("instance_id"),
+                host_pid=status.get("host_pid"), launch_pending=False, launch_unconfirmed=False,
+                state="running" if stage == "ready" else "starting",
+            ):
+                return f"{alias}: STRATA ещё загружает модель; runtime={profile_id}, порт={port}, лог={log}"
+        record_if_current(alias, meta, state="error", launch_pending=False,
+                          error="Тайм-аут ожидания STRATA runtime start")
         raise RuntimeError(f"STRATA runtime start: тайм-аут; проверь журнал {log}") from None
     except Exception as exc:
-        record(alias, state="error", launch_pending=False, error=str(exc))
+        record_if_current(alias, meta, state="error", launch_pending=False, error=str(exc))
         raise
 
 
@@ -441,7 +448,9 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
             stream.write("STRATA launch: " + json.dumps(args, ensure_ascii=False) + "\n")
         # Persist the reservation BEFORE invoking the detached launcher. A crash,
         # timeout or malformed reply must not permit a duplicate launch on this port.
-        meta = record(alias, launch_unconfirmed=True)
+        if not record_if_current(alias, meta, launch_unconfirmed=True):
+            raise RuntimeError("STRATA: запись запуска была заменена")
+        meta = {**meta, "launch_unconfirmed": True}
         payload, output, code = backend_manager.strata_cli_call(backend, args, timeout=1830, log_path=log)
         with log.open("a", encoding="utf-8") as stream:
             stream.write(output)
@@ -455,10 +464,13 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
             raise RuntimeError("STRATA: runtime не готов")
         # Persist identity before HTTP/config validation: even if validation fails,
         # the operator can stop only this exact instance using the Control lease.
-        meta = record(alias, owner_id=owner, instance_id=instance,
-                      pid=status.get("child_pid"), host_pid=status.get("host_pid"),
-                      state="starting", launch_pending=False, launch_unconfirmed=False,
-                      validation_pending=True)
+        updates = dict(owner_id=owner, instance_id=instance,
+                       pid=status.get("child_pid"), host_pid=status.get("host_pid"),
+                       state="starting", launch_pending=False, launch_unconfirmed=False,
+                       validation_pending=True)
+        if not record_if_current(alias, meta, **updates):
+            raise RuntimeError("STRATA: запись запуска была заменена")
+        meta = {**meta, **updates}
         engine_log = backend_manager.strata_verify_launch_config(profile, backend, profile_id)
         model_id, _ = backend_manager.strata_api_identity(profile, port)
         if not record_if_current(alias, meta, state="running", validation_pending=False,
@@ -527,20 +539,26 @@ def launch(alias):
         _CHILDREN[alias] = child
     for _ in range(180):
         if child.poll() is not None:
-            record(alias, state='error', error='Процесс завершился при загрузке')
+            record_if_current(alias, meta, require_states=('starting',),
+                              state='error', error='Процесс завершился при загрузке')
             raise RuntimeError(f'{alias}: процесс завершился; см. лог: {log}')
         h = core.json_api(f'http://127.0.0.1:{port}/health', timeout=.8)
         try:
             ready = backend_manager.ready_for_profile(p, backend, h)
         except RuntimeError as exc:
-            record(alias, state='error', error=str(exc))
-            if owned(meta):
+            changed = record_if_current(alias, meta, require_states=('starting',),
+                                        state='error', error=str(exc))
+            if changed and owned(meta):
                 child.terminate()
             raise
         if ready:
-            record(alias, state='running', error='')
+            if not owned(meta) or not record_if_current(
+                    alias, meta, require_states=('starting',), state='running', error=''):
+                raise RuntimeError(f'{alias}: экземпляр остановлен или заменён при загрузке')
             return f'✅ {alias} работает: backend={backend["name"]}, GPU={gpu or "авто"}, порт={port}, лог={log}'
         time.sleep(1)
+    if not owned(meta) or not same_lease(metadata(alias), meta) or metadata(alias).get('state') == 'stopped':
+        raise RuntimeError(f'{alias}: экземпляр остановлен или заменён при загрузке')
     return f'{alias}: сервер ещё загружается; GPU={gpu or "авто"}, порт={port}; лог={log}'
 
 
@@ -596,39 +614,32 @@ def stop(alias, *, expected_identity=None):
         return f'{alias}: управляемый запущенный процесс не обнаружен'
     pid = int(state['pid'])
     try:
-        if expected_identity is not None:
-            # pidfd pins the exact kernel process even if a PID is later recycled.
-            if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
-                raise RuntimeError("Checked stop requires Linux pidfd support")
-            fd = os.pidfd_open(pid)
-            try:
-                if not owned(state) or stop_identity(inspect(alias)) != expected_identity:
+        # Ordinary UI stop must protect the same exact process as checked switch.
+        if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+            raise RuntimeError("Safe stop requires Linux pidfd support")
+        fd = os.pidfd_open(pid)
+        try:
+            with locked():
+                if not same_lease(metadata(alias), state) or not owned(state):
                     raise RuntimeError("Model runtime identity changed; stop cancelled")
                 signal.pidfd_send_signal(fd, signal.SIGTERM)
-            finally:
-                os.close(fd)
-        else:
-            os.kill(pid, signal.SIGTERM)
+        finally:
+            os.close(fd)
     except ProcessLookupError:
-        if expected_identity is not None:
-            record_if_current(alias, state, state='stopped')
-        else:
-            record(alias, state='stopped')
+        record_if_current(alias, state, state='stopped')
         return f'{alias}: процесс уже завершился'
     for _ in range(60):
         if not owned(state):
-            child = _CHILDREN.get(alias)
-            if child is not None and (expected_identity is None or child.pid == pid):
-                _CHILDREN.pop(alias, None)
-            else:
-                child = None
+            with locked():
+                child = _CHILDREN.get(alias)
+                if child is not None and child.pid == pid and same_lease(metadata(alias), state):
+                    _CHILDREN.pop(alias, None)
+                else:
+                    child = None
             if child is not None:
                 try: child.wait(timeout=.3)
                 except subprocess.TimeoutExpired: pass
-            if expected_identity is not None:
-                record_if_current(alias, state, state='stopped', stopped_at=dt.datetime.now().isoformat())
-            else:
-                record(alias, state='stopped', stopped_at=dt.datetime.now().isoformat())
+            record_if_current(alias, state, state='stopped', stopped_at=dt.datetime.now().isoformat())
             return f'{alias}: остановлен PID={pid}'
         time.sleep(.2)
     return f'{alias}: отправлен SIGTERM, процесс ещё работает; проверь статус'
