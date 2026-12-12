@@ -1780,7 +1780,8 @@ class DreamTeamIntegrationDialog(QDialog):
     def show_runs(self, rows, selected=None):
         self.runs.clear()
         for row in rows:
-            self.runs.addItem(row["case"] + " · " + row["id"], row["id"])
+            if row["team"] == self.team:
+                self.runs.addItem(row["case"] + " · " + row["id"], row["id"])
         index = self.runs.findData(selected)
         if index >= 0:
             self.runs.setCurrentIndex(index)

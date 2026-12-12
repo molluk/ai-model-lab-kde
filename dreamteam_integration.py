@@ -140,8 +140,11 @@ def _load(run_id):
 
 def list_runs():
     paths = sorted(_folder().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return [{"id": p.stem, "case": _load(p.stem)["plan"]["case"]}
-            for p in paths[:MAX_RUNS]]
+    rows = []
+    for p in paths[:MAX_RUNS]:
+        r = _load(p.stem)
+        rows.append({"id": p.stem, "case": r["plan"]["case"], "team": r["plan"]["team"]})
+    return rows
 
 
 def start(team, model, case, expected_fingerprint):
@@ -252,7 +255,7 @@ def evaluate(record, session, result, artifact):
             "case": record["plan"]["case"], "team": record["plan"]["team"],
             "alias": record["plan"]["alias"], "state": session.get("state"), "final": final,
             "task_counts": counts, "tasks": len(tasks), "duration_s": result.get("duration_s"),
-            "cost_usd": result.get("cost_usd"), "artifact_present": artifact is not None,
+            "cost_usd": result.get("cost_usd"), "artifact_present": artifact is not None if final else None,
             "exact_target": exact, "human_acceptance": None,
             "qualification": "Exact static patch target only, not executed tests or human approval. "
                              "Session status is not proof of independent review or correct routing."}

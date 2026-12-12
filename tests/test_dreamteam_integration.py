@@ -1,5 +1,7 @@
 import json
 import unittest
+import tempfile
+from pathlib import Path
 from unittest import mock
 
 import dreamteam_integration as d
@@ -40,6 +42,24 @@ class IntegrationTests(unittest.TestCase):
             path.return_value.exists.return_value = False
             with self.assertRaises(RuntimeError):
                 d.resolve_run("a"*32)
+
+    def test_saved_mapping_resolves_exact_session(self):
+        run_id, sid = "a"*32, "b"*32
+        record = {"client_ref": "unique"}
+        summary = {"id": sid, "client_ref": "unique", "state": "done"}
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "mapping.json"
+            d.sm._write_private_json(path, {"id": sid, "client_ref": "unique"})
+            with mock.patch.object(d, "_load", return_value=record), \
+                 mock.patch.object(d, "_session_path", return_value=path), \
+                 mock.patch.object(d, "api", return_value={"session": summary}) as api:
+                self.assertEqual(d.resolve_run(run_id), (record, summary))
+                api.assert_called_once_with("GET", "/sessions/" + sid)
+            with mock.patch.object(d, "_load", return_value=record), \
+                 mock.patch.object(d, "_session_path", return_value=path), \
+                 mock.patch.object(d, "api", return_value={"session": dict(summary, client_ref="other")}):
+                with self.assertRaises(RuntimeError):
+                    d.resolve_run(run_id)
 
     def test_active_session_blocks(self):
         with mock.patch.object(d.sm, "request", return_value={"sessions": [{"status": "running"}]}):
