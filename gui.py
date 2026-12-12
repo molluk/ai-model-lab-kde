@@ -1322,6 +1322,171 @@ class AgentBenchmarkDialog(QDialog):
             super().closeEvent(event)
 
 
+class CareerDashboardDialog(QDialog):
+    """Local career acceptance, memory review, fact and disclosure decisions."""
+    run_job = SkillManagerDialog.run_job
+    capture_result = SkillManagerDialog.capture_result
+    capture_error = SkillManagerDialog.capture_error
+    finish_job = SkillManagerDialog.finish_job
+    confirmed = SkillManagerDialog.confirmed
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(T('Career Dashboard'))
+        self.resize(1200, 820)
+        self.job = None
+        self.report = None
+        self.rows = []
+        layout = QVBoxLayout(self)
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        controls = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(T('Поиск по проекту, достижению или технологии'))
+        controls.addWidget(self.search, 1)
+        self.filter = QComboBox()
+        for name, value in [(T('Все записи'), "all"), (T('Ожидают приёмки'), "technical"),
+                            (T('Кандидаты в памяти'), "memory"), (T('Подтверждено, приватно'), "confirmed_private"),
+                            (T('Разрешено для резюме'), "confirmed_disclosable"), (T('Старые записи'), "legacy")]:
+            self.filter.addItem(name, value)
+        controls.addWidget(self.filter)
+        layout.addLayout(controls)
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels([T('Дата'), T('Проект'), T('Достижение'), T('Категория'),
+                                               T('Техническая приёмка'), T('Память HR'), T('Карьерный факт')])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 2)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 2)
+        self.actions = QWidget()
+        buttons = QVBoxLayout(self.actions)
+        for specs in [
+            [(T('Обновить'), self.refresh), (T('Результат принят пользователем'), lambda: self.technical("accepted")),
+             (T('Отклонить карьерную карточку'), lambda: self.technical("rejected"))],
+            [(T('Принять запись в памяти'), lambda: self.memory("accepted")),
+             (T('Отклонить запись в памяти'), lambda: self.memory("rejected")),
+             (T('Подтвердить карьерный факт'), lambda: self.fact("confirmed_private"))],
+            [(T('Разрешить раскрытие'), lambda: self.fact("confirmed_disclosable")),
+             (T('Отозвать раскрытие'), lambda: self.fact("confirmed_private")),
+             (T('Снять подтверждение факта'), lambda: self.fact("unconfirmed")),
+             (T('Отклонить факт'), lambda: self.fact("rejected"))],
+            [(T('Кандидаты для резюме'), self.resume_candidates),
+             (T('Открыть карьерную память'), self.open_memory), (T('Закрыть'), self.reject)],
+        ]:
+            row = QHBoxLayout()
+            for label, action in specs:
+                row.addWidget(slim_btn(label, action))
+            buttons.addLayout(row)
+        layout.addWidget(self.actions)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.search.textChanged.connect(self.render)
+        self.filter.currentIndexChanged.connect(self.render)
+        self.table.currentItemChanged.connect(lambda *_: self.details())
+        QTimer.singleShot(0, self.refresh)
+
+    def refresh(self, _report=None):
+        self.run_job(skill_manager.career_dashboard, self.loaded)
+
+    def loaded(self, report):
+        self.report = report
+        counts = report["counts"]
+        self.summary.setText(
+            T('Ожидают приёмки: ') + str(counts["pending_technical"]) + " · " +
+            T('Не перенесены: ') + str(counts["pending_admission"]) + " · " +
+            T('Кандидаты в памяти: ') + str(counts["memory_candidates"]) + " · " +
+            T('Подтверждено, приватно: ') + str(counts["confirmed_private"]) + " · " +
+            T('Разрешено для резюме: ') + str(counts["confirmed_disclosable"]) + " · " +
+            T('Старые записи: ') + str(counts["legacy"]) + "\n" +
+            T('Память и резюме не переписываются автоматически.'))
+        self.render()
+
+    def selected(self):
+        index = self.table.currentRow()
+        return self.rows[index] if 0 <= index < len(self.rows) else None
+
+    def render(self, *_):
+        if self.report is None:
+            return
+        previous = self.selected()
+        query = self.search.text().casefold()
+        choice = self.filter.currentData()
+        def matches(row):
+            if choice == "technical":
+                return row["technical"] == "pending" or (row["technical"] == "accepted" and row["memory"] == "not_admitted")
+            if choice == "memory":
+                return row["memory"] == "candidate"
+            if choice == "legacy":
+                return row["technical"] == "legacy"
+            return choice == "all" or row["fact"] == choice
+        self.rows = [row for row in self.report["rows"] if matches(row) and
+                     query in json.dumps(row, ensure_ascii=False).casefold()]
+        AgentDashboardDialog.fill(self.table, [[row[key] for key in
+            ("date", "project", "milestone", "category", "technical", "memory", "fact")] for row in self.rows])
+        selected = next((i for i, row in enumerate(self.rows) if previous and row["id"] == previous["id"]), 0)
+        if self.rows:
+            self.table.selectRow(selected)
+        self.details()
+
+    def details(self):
+        row = self.selected()
+        self.preview.setPlainText(json.dumps(row, ensure_ascii=False, indent=2) if row else "")
+
+    def technical(self, decision):
+        row = self.selected()
+        if not row or row["technical"] not in ("pending", decision):
+            return
+        if self.confirmed(T('Подтверди решение по технической приёмке именно этой карточки.') + "\n" + row["milestone"]):
+            self.run_job(lambda: skill_manager.decide_career_audit(row["id"], decision, user_confirmed=True), self.refresh)
+
+    def memory(self, decision):
+        row = self.selected()
+        if not row or row["memory"] != "candidate":
+            return
+        if self.confirmed(T('Решение по записи памяти не подтверждает достоверность факта и не разрешает раскрытие.') + "\n" + row["milestone"]):
+            self.run_job(lambda: skill_manager.review_memory_card(skill_manager.HR_KEY, row["id"], decision), self.refresh)
+
+    def fact(self, target):
+        row = self.selected()
+        if not row or not row["eligible"]:
+            QMessageBox.information(self, 'HR', T('Сначала необходимы техническая приёмка и проверка записи памяти.'))
+            return
+        if target == "confirmed_disclosable":
+            message = T('Разрешить использовать именно эту подтверждённую формулировку в резюме? Это не отправляет и не публикует резюме.')
+        elif target == "confirmed_private":
+            message = T('Подтвердить достоверность этого факта без разрешения на раскрытие? Если раскрытие было разрешено, оно будет отозвано.')
+        else:
+            message = T('Изменить статус карьерного факта? Уже сохранённое резюме автоматически не изменится.')
+        if self.confirmed(message + "\n" + row["milestone"]):
+            self.run_job(lambda: skill_manager.decide_career_fact(row["id"], row["fact"], target, user_confirmed=True), self.refresh)
+
+    def resume_candidates(self):
+        self.run_job(skill_manager.career_resume_candidates,
+                     lambda rows: self.preview.setPlainText(json.dumps(rows, ensure_ascii=False, indent=2)))
+
+    def open_memory(self):
+        if self.report:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.report["workspace"]))
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
 class AgentDashboardDialog(QDialog):
     """Read-only, actual DreamTeam session state rather than inferred scheduling."""
     def __init__(self, parent):
@@ -3538,6 +3703,7 @@ class Window(QMainWindow):
         layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
         layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
+        layout.addWidget(btn(T('Career Dashboard'), self.open_career_dashboard))
         layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
         layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
         layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
@@ -3553,6 +3719,9 @@ class Window(QMainWindow):
 
     def open_agent_dashboard(self):
         AgentDashboardDialog(self).exec()
+
+    def open_career_dashboard(self):
+        CareerDashboardDialog(self).exec()
 
     def skill_capacity(self):
         def done(ok, text):

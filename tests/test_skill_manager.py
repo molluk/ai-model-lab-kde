@@ -743,6 +743,43 @@ class SkillManagerTests(unittest.TestCase):
         self.assertIn("studio-network-resilience", sm.studio_assignments()["android-инженер"])
         self.assertIn("Complex, recurring", sm.workflow_text(snap, team))
 
+    def test_career_dashboard_requires_separate_fact_and_disclosure_decisions(self):
+        audit = {"format": sm.CAREER_AUDIT_FORMAT, "project": "Demo", "date": "2026-12-12",
+                 "category": "personal", "milestone": "M1", "problem": "Bug", "action": "Fix",
+                 "result": "Verified", "technologies": "Kotlin", "contribution": "User validated",
+                 "evidence": "Reviewed test", "resume_candidate": "Improved reliability", "relevance": "candidate"}
+        identifier, _ = sm.queue_career_audit(audit)
+        self.assertEqual(sm.career_dashboard()["counts"]["pending_technical"], 1)
+        self.assertEqual(sm.career_resume_candidates(), [])
+        with self.assertRaises(ValueError):
+            sm.decide_career_fact(identifier, "unconfirmed", "confirmed_private", user_confirmed=True)
+        sm.decide_career_audit(identifier, "accepted", user_confirmed=True)
+        sm.review_memory_card(sm.HR_KEY, identifier, "accepted")
+        with self.assertRaises(ValueError):
+            sm.decide_career_fact(identifier, "unconfirmed", "confirmed_disclosable", user_confirmed=True)
+        with self.assertRaises(ValueError):
+            sm.decide_career_fact(identifier, "unconfirmed", "confirmed_private")
+        sm.decide_career_fact(identifier, "unconfirmed", "confirmed_private", user_confirmed=True)
+        self.assertEqual(sm.career_resume_candidates(), [])
+        sm.decide_career_fact(identifier, "confirmed_private", "confirmed_disclosable", user_confirmed=True)
+        self.assertEqual(sm.career_resume_candidates()[0]["resume_candidate"], "Improved reliability")
+        with self.assertRaises(RuntimeError):
+            sm.decide_career_fact(identifier, "confirmed_private", "rejected", user_confirmed=True)
+        sm.decide_career_fact(identifier, "confirmed_disclosable", "confirmed_private", user_confirmed=True)
+        self.assertEqual(sm.career_resume_candidates(), [])
+        self.assertEqual(len(sm.career_fact_history()[identifier]), 3)
+
+    def test_legacy_memory_never_implies_fact_confirmation(self):
+        card = {"format": sm.MEMORY_CARD_FORMAT, "project": "Legacy", "date": "2026-12-12",
+                "summary": "Old note", "contribution": "Review", "evidence": "Report"}
+        identifier = sm.import_memory_card(sm.HR_KEY, card)
+        sm.review_memory_card(sm.HR_KEY, identifier, "accepted")
+        row = sm.career_dashboard()["rows"][0]
+        self.assertEqual(row["technical"], "legacy")
+        self.assertFalse(row["eligible"])
+        self.assertEqual(row["fact"], "unconfirmed")
+        self.assertEqual(sm.career_resume_candidates(), [])
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

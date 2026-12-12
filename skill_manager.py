@@ -3076,3 +3076,108 @@ def ensure_skill_capacity(expected=None):
     if actual != plan["target"]:
         raise RuntimeError("Skill capacity readback differs")
     return dict(plan, applied=actual)
+
+
+# Career Dashboard: fact confirmation and permission to disclose are distinct
+# from project acceptance and admission to memory. No inference from Markdown.
+CAREER_FACT_FORMAT = "ai-model-lab/career-fact-decision-v1"
+CAREER_FACT_STATES = ("unconfirmed", "confirmed_private", "confirmed_disclosable", "rejected")
+
+
+def _career_fact_dir():
+    return _private_dir("career", "fact-decisions")
+
+
+def career_fact_history():
+    result = {}
+    for path in sorted(_career_fact_dir().glob("*.json")):
+        record = _read_private_json(path)
+        if not isinstance(record, dict) or record.get("format") != CAREER_FACT_FORMAT:
+            raise ValueError("Invalid career fact decision")
+        identifier, event_id = _record_id(record.get("card_id")), _record_id(record.get("id"))
+        if path.stem != event_id or record.get("state") not in CAREER_FACT_STATES:
+            raise ValueError("Invalid career fact decision identity")
+        from datetime import datetime
+        timestamp = datetime.fromisoformat(record["time"])
+        if timestamp.tzinfo is None:
+            raise ValueError("Invalid career decision timestamp")
+        result.setdefault(identifier, []).append(record)
+    for history in result.values():
+        history.sort(key=lambda r: (r["time"], r["id"]))
+    return result
+
+
+def career_dashboard():
+    inbox = {r["id"]: r for r in career_inbox()}
+    memory = {r["id"]: r for r in memory_cards(HR_KEY)}
+    decisions = career_fact_history()
+    rows = []
+    for identifier in sorted(set(inbox) | set(memory)):
+        source, stored = inbox.get(identifier), memory.get(identifier)
+        audit = source["audit"] if source else None
+        card = stored["card"] if stored else career_audit_to_memory(audit)
+        eligible = bool(source and source["status"] == "accepted" and stored and
+                        stored["status"] == "accepted" and stored["card"] == career_audit_to_memory(audit))
+        history = decisions.get(identifier, [])
+        fact = history[-1]["state"] if history else "unconfirmed"
+        # Legacy memory entries and rejected results must never acquire
+        # confirmation merely because a previous decision exists.
+        if not eligible:
+            fact = "unconfirmed"
+        rows.append({"id": identifier, "project": card["project"], "date": card["date"],
+                     "category": audit["category"] if audit else "unknown",
+                     "milestone": audit["milestone"] if audit else "legacy memory",
+                     "technical": source["status"] if source else "legacy",
+                     "memory": stored["status"] if stored else "not_admitted",
+                     "fact": fact, "eligible": eligible, "audit": audit,
+                     "card": card, "decisions": history})
+    rows.sort(key=lambda row: (row["date"], row["id"]), reverse=True)
+    workspace = Path(career_workspace())
+    memory_path = workspace / "career-memory.md"
+    return {"rows": rows, "counts": {
+        "pending_technical": sum(row["technical"] == "pending" for row in rows),
+        "pending_admission": sum(row["technical"] == "accepted" and row["memory"] == "not_admitted" for row in rows),
+        "memory_candidates": sum(row["memory"] == "candidate" for row in rows),
+        "memory_accepted": sum(row["memory"] == "accepted" for row in rows),
+        "confirmed_private": sum(row["fact"] == "confirmed_private" for row in rows),
+        "confirmed_disclosable": sum(row["fact"] == "confirmed_disclosable" for row in rows),
+        "legacy": sum(row["technical"] == "legacy" for row in rows),
+        "rejected": sum(row["technical"] == "rejected" or row["memory"] == "rejected" or
+                        row["fact"] == "rejected" for row in rows),
+    }, "workspace": str(workspace), "memory_mtime": memory_path.stat().st_mtime,
+        "sources": len(career_sources())}
+
+
+def decide_career_fact(identifier, expected, target, *, user_confirmed=False):
+    import uuid
+    _record_id(identifier)
+    if user_confirmed is not True or target not in CAREER_FACT_STATES or expected not in CAREER_FACT_STATES:
+        raise ValueError("Explicit user decision required")
+    row = next((r for r in career_dashboard()["rows"] if r["id"] == identifier), None)
+    if row is None or not row["eligible"]:
+        raise ValueError("Technical acceptance and memory review are required first")
+    if row["fact"] != expected:
+        raise RuntimeError("Career decision changed; refresh and review")
+    allowed = {
+        "unconfirmed": ("confirmed_private", "rejected"),
+        "confirmed_private": ("confirmed_disclosable", "unconfirmed", "rejected"),
+        "confirmed_disclosable": ("confirmed_private", "unconfirmed", "rejected"),
+        "rejected": ("unconfirmed",),
+    }
+    if target == expected:
+        return row
+    if target not in allowed[expected]:
+        raise ValueError("Confirm facts before authorizing disclosure")
+    event_id = uuid.uuid4().hex
+    event = {"format": CAREER_FACT_FORMAT, "id": event_id, "card_id": identifier,
+             "time": _utc_now(), "state": target}
+    _write_private_json(_career_fact_dir() / (event_id + ".json"), event)
+    return event
+
+
+def career_resume_candidates():
+    """Only confirmed and explicitly disclosable source cards. Not a resume."""
+    return [{"id": row["id"], "date": row["date"], "project": row["project"],
+             "category": row["category"], "resume_candidate": row["audit"]["resume_candidate"]}
+            for row in career_dashboard()["rows"] if row["eligible"] and
+            row["fact"] == "confirmed_disclosable"]
