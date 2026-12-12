@@ -51,6 +51,7 @@ import agent_tools
 import skill_manager
 import shutdown_manager
 import runtime_recovery
+import runtime_isolation
 import service_browser
 import image_tools
 import agent_benchmark
@@ -5434,6 +5435,7 @@ class Window(QMainWindow):
             l.addWidget(group)
 
         l.addWidget(btn(T('Диагностика Runtime Recovery'), self.open_runtime_recovery))
+        l.addWidget(btn(T('Проверка изоляции процессов'), self.open_runtime_isolation))
         l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
         l.addWidget(self.build_agent_tools())
 
@@ -5464,6 +5466,50 @@ class Window(QMainWindow):
         l.addWidget(btn(T('⏹ Остановить ВСЕ управляемые AI-сервисы'), self.stop_all, danger=True))
         self.refresh_custom_services()
         return w
+
+    def open_runtime_isolation(self):
+        def show_report(ok, message):
+            if not ok:
+                return
+            report = json.loads(message)
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Проверка изоляции процессов'))
+            dialog.resize(620, 370)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Экспериментальная проверка cgroups v2. Штатный запуск моделей и сервисов не изменён.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            labels = {'cgroup_v2': 'cgroups v2', 'systemd_run': 'systemd-run',
+                      'systemctl': 'systemctl', 'user_manager': T('Пользовательский менеджер systemd'),
+                      'ready_for_probe': T('Готовность к проверке'),
+                      'same_cgroup': T('Потомок остался в cgroup'),
+                      'different_session': T('Потомок создал новую сессию'),
+                      'populated': T('Cgroup содержит процессы')}
+            for key, label in labels.items():
+                if key in report:
+                    layout.addWidget(QLabel(label + ': ' + (T('Да') if report[key] else T('Нет'))))
+            statuses = {'not_run': T('Не запускалась'), 'passed': T('Пройдена'),
+                        'failed': T('Не пройдена'), 'unavailable': T('Недоступна'),
+                        'unconfirmed': T('Не подтверждена')}
+            layout.addWidget(QLabel(T('Пробный запуск') + ': ' +
+                                    statuses.get(report['scope_probe'], report['scope_probe'])))
+            if report.get('unit'):
+                layout.addWidget(QLabel(report['unit']))
+            chosen = []
+            def run_probe():
+                chosen.append(True)
+                dialog.accept()
+            probe = btn(T('Проверить отдельный scope'), run_probe)
+            probe.setEnabled(bool(report.get('ready_for_probe')))
+            layout.addWidget(probe)
+            layout.addWidget(btn(T('Закрыть'), dialog.accept))
+            dialog.exec()
+            if chosen and QMessageBox.question(self, T('Подтверждение'),
+                    T('Запустить краткую проверку с двумя тестовыми Python-процессами? Модели и сервисы не затрагиваются.')) == QMessageBox.StandardButton.Yes:
+                self.async_call(T('Проверка отдельного scope'), lambda: json.dumps(
+                    runtime_isolation.smoke_probe(confirmed=True), ensure_ascii=False), after=show_report)
+        self.async_call(T('Проверка изоляции процессов'), lambda: json.dumps(
+            runtime_isolation.capability(), ensure_ascii=False), after=show_report)
 
     def open_runtime_recovery(self):
         def loaded(ok, message):

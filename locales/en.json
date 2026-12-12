@@ -1035,6 +1035,22 @@
     "Процессы не запускаются и не останавливаются. Применить проверенный план?": "No processes will be started or stopped. Apply the verified plan?",
     "Восстановление runtime": "Runtime recovery",
     "Оставшиеся PID": "Remaining PIDs",
-    "Остались процессы сессии": "Session processes remain"
+    "Остались процессы сессии": "Session processes remain",
+    "Проверка изоляции процессов": "Process isolation check",
+    "Экспериментальная проверка cgroups v2. Штатный запуск моделей и сервисов не изменён.": "Experimental cgroups v2 check. Normal model and service launching is unchanged.",
+    "Пользовательский менеджер systemd": "systemd user manager",
+    "Готовность к проверке": "Ready for probe",
+    "Потомок остался в cgroup": "Child stayed in cgroup",
+    "Потомок создал новую сессию": "Child created a new session",
+    "Cgroup содержит процессы": "Cgroup is populated",
+    "Не запускалась": "Not run",
+    "Пройдена": "Passed",
+    "Не пройдена": "Failed",
+    "Недоступна": "Unavailable",
+    "Не подтверждена": "Unconfirmed",
+    "Пробный запуск": "Smoke probe",
+    "Проверить отдельный scope": "Test dedicated scope",
+    "Проверка отдельного scope": "Dedicated scope check",
+    "Запустить краткую проверку с двумя тестовыми Python-процессами? Модели и сервисы не затрагиваются.": "Run a brief check with two test Python processes? Models and services are unaffected."
   }
 }

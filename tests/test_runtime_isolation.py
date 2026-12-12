@@ -1,0 +1,62 @@
+"""Headless isolation probe contracts; never starts a real scope in unittest."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+import runtime_isolation as iso
+
+
+class IsolationTests(unittest.TestCase):
+    unit = 'ai-model-lab-probe-' + 'a' * 32 + '.scope'
+
+    def test_unified_path_strict(self):
+        self.assertEqual(iso.unified_path('0::/user.slice/test.scope\n'), '/user.slice/test.scope')
+        for bad in ('1:cpu:/a', '0::/a/../b', '0::relative', '0::/a\n0::/b'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                iso.unified_path(bad)
+
+    def test_scope_identity_and_populated(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            group = root / 'user.slice' / self.unit
+            group.mkdir(parents=True)
+            raw = '/user.slice/' + self.unit
+            self.assertEqual(iso.scope_path(raw, self.unit, root), group)
+            for value in ('0', '1'):
+                (group / 'cgroup.events').write_text('populated ' + value + '\nfrozen 0\n')
+                self.assertEqual(iso.populated(group), value == '1')
+            (group / 'cgroup.events').write_text('frozen 0\n')
+            with self.assertRaises(ValueError):
+                iso.populated(group)
+            with self.assertRaises(ValueError):
+                iso.scope_path('/user.slice', self.unit, root)
+
+    def test_probe_requires_confirmation_and_availability(self):
+        with mock.patch.object(iso.subprocess, 'run') as run, mock.patch.object(iso, 'capability', return_value={'ready_for_probe': False}):
+            with self.assertRaises(ValueError):
+                iso.smoke_probe()
+            self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'unavailable')
+            run.assert_not_called()
+
+    def test_probe_accepts_only_confirmed_child_result(self):
+        import json
+        import subprocess
+        data = {'same_cgroup': True, 'different_session': True, 'populated': True}
+        with mock.patch.object(iso, 'capability', return_value={'ready_for_probe': True}), mock.patch.object(iso.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(data), '')
+            self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'passed')
+            args = run.call_args.args[0]
+            self.assertEqual(args[:4], ['systemd-run', '--user', '--scope', '--quiet'])
+            self.assertIn('--', args)
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps({**data, 'same_cgroup': False}), '')
+            self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'failed')
+            run.side_effect = subprocess.TimeoutExpired('systemd-run', 15)
+            report = iso.smoke_probe(confirmed=True)
+            self.assertEqual(report['scope_probe'], 'unconfirmed')
+            self.assertRegex(report['unit'], iso.SCOPE_RE)
+
+    def test_install_and_gui_contract(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ('install.sh', 'release_preflight.py'):
+            self.assertIn('runtime_isolation.py', (root / name).read_text())
+        self.assertIn('self.open_runtime_isolation', (root / 'gui.py').read_text())

@@ -180,3 +180,20 @@ STRATA Control и systemd не используют этот локальный 
 потомком: сиротам не отправляются сигналы. Самостоятельно отделившиеся
 потомки (setsid), внешние systemd/STRATA runtime и гонки с внешним ПО
 этим механизмом не покрыты.
+
+### Экспериментальная проверка изоляции процессов
+
+Сервисы → Проверка изоляции процессов. CLI: `python3 runtime_isolation.py`
+(только проверка возможностей), `python3 runtime_isolation.py --probe --confirm`
+(короткий пробный запуск Python в уникальном пользовательском scope).
+Проверяется наличие cgroups v2, systemd-run, systemctl, пользовательского
+менеджера. Подтверждаемый probe запускает тестового потомка в отдельной
+Linux-сессии и проверяет наследование cgroup и populated в cgroup.events.
+Никаких моделей, GPU-настроек, sudo, cgroup-записей, остановок чужих units
+или изменений штатного launcher. При неоднозначном таймауте нет повторного
+запуска; возвращается имя пробного scope. Проба не доказывает совместимость
+конкретной модели, GPU runtime или возможность безопасной остановки дерева.
+Следующий этап — opt-in launcher после проверки на CachyOS. Источники:
+https://docs.kernel.org/admin-guide/cgroup-v2.html
+https://www.freedesktop.org/software/systemd/man/latest/systemd.scope.html
+https://man7.org/linux/man-pages/man1/systemd-run.1.html
