@@ -65,8 +65,12 @@ def fingerprint(alias):
     gpu = inventory[0]
     # Profile and backend settings are hashed, never stored verbatim.
     profile_hash = sm._digest(sm._json_text({"profile": p, "backend": backend}))
+    try:
+        driver = Path("/proc/driver/nvidia/version").read_text(encoding="utf-8")
+    except OSError:
+        driver = None
     key = sm._digest(sm._json_text({"profile_hash": profile_hash, "files": files,
-                                   "gpu": gpu, "ram_total": core.ram_metrics().get("ram_total")}))
+                                   "gpu": gpu, "driver": driver, "ram_total": core.ram_metrics().get("ram_total")}))
     return {"key": key, "profile_hash": profile_hash, "alias": alias, "backend": backend["id"],
             "context": int(p["context"]), "gpu_index": gpu["index"], "gpu_uuid": gpu["uuid"]}
 
@@ -138,11 +142,14 @@ def calibrate(alias, need_vram, need_ram, expected_hash, *, progress=None):
             runtime = ab._identity(alias)
             if runtime["backend"] != identity["backend"]:
                 raise RuntimeError("Unexpected backend")
+            startup_sample = sample(identity["gpu_index"])
+            samples.append(startup_sample)
             progress("Sampling one synthetic text request")
             reply = ab._chat(runtime["port"], alias, [{"role": "user", "content": PROMPT}], 180, 128)
             if ab._identity(alias) != runtime or fingerprint(alias) != identity:
                 raise RuntimeError("Runtime or profile changed")
-            samples.append(sample(identity["gpu_index"]))
+            final_sample = sample(identity["gpu_index"])
+            samples.append(final_sample)
             if type(reply.get("prompt_tokens")) is not int or reply["prompt_tokens"] <= 0:
                 raise RuntimeError("Prompt token count unavailable")
             status = "measured"
@@ -161,6 +168,8 @@ def calibrate(alias, need_vram, need_ram, expected_hash, *, progress=None):
                           "Model remains running. Other clients must remain stopped."}
         if status == "measured" and not errors:
             try:
+                result["startup_ready"] = startup_sample
+                result["after_request"] = final_sample
                 result["measurement"] = measure(baseline, samples)
             except ValueError as exc:
                 result.update(status="incomplete", error=str(exc))

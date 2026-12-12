@@ -63,6 +63,7 @@ import agent_memory
 import context_compaction
 import resource_scheduler
 import model_switch
+import adaptive_resources
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1890,7 +1891,9 @@ class ResourceSchedulerDialog(QDialog):
         layout.addWidget(self.status)
         self.actions = QWidget()
         row = QHBoxLayout(self.actions)
+        row.addWidget(slim_btn(T('Оценить по замерам'), self.recommend))
         row.addWidget(slim_btn(T('Проверить ресурсы'), self.check))
+        row.addWidget(slim_btn(T('Калибровать'), self.calibrate))
         row.addWidget(slim_btn(T('Запустить после проверки'), self.launch))
         row.addWidget(slim_btn(T('Закрыть'), self.reject))
         layout.addWidget(self.actions)
@@ -1915,6 +1918,40 @@ class ResourceSchedulerDialog(QDialog):
         self.plan = plan
         self.table.setPlainText(json.dumps(plan, ensure_ascii=False, indent=2))
         self.status.setText(T('Проверка ресурсов') + ': ' + plan["status"])
+
+    def recommend(self):
+        alias, _, _ = self.inputs()
+        if alias:
+            self.run_job(lambda: adaptive_resources.recommend(alias), self.show_recommendation)
+
+    def show_recommendation(self, result):
+        self.invalidate()
+        self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        if result["status"] != "observed":
+            self.status.setText(T('Нет подходящих измерений.'))
+            return
+        if QMessageBox.question(self, 'Adaptive Resource Manager',
+                T('Использовать наблюдаемые требования как начальную оценку? Замер не покрывает максимальную нагрузку.')) == QMessageBox.StandardButton.Yes:
+            self.vram.setValue(result["vram_mib"])
+            self.ram.setValue(result["ram_mib"])
+            self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+            self.status.setText(T('Оценка заполнена; проверь ресурсы повторно.'))
+
+    def calibrate(self):
+        if not self.plan or self.plan["status"] != "ready":
+            QMessageBox.information(self, 'Adaptive Resource Manager', T('Для калибровки нужен проверенный план холодного запуска.'))
+            return
+        if QMessageBox.question(self, 'Adaptive Resource Manager',
+                T('Другие клиенты остановлены? Запустить модель, измерить загрузку и выполнить один синтетический текстовый запрос? Модель останется запущенной.')) != QMessageBox.StandardButton.Yes:
+            return
+        alias, vram, ram = self.inputs()
+        digest = self.plan["profile_hash"]
+        self.plan = None
+        self.run_job(lambda: adaptive_resources.calibrate(alias, vram, ram, digest), self.show_calibration)
+
+    def show_calibration(self, result):
+        self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        self.status.setText(result["status"])
 
     def launch(self):
         if not self.plan or self.plan["status"] not in ("ready", "reuse"):
@@ -1991,6 +2028,7 @@ class ModelSwitchDialog(QDialog):
         layout.addWidget(self.status)
         self.actions = QWidget()
         buttons = QHBoxLayout(self.actions)
+        buttons.addWidget(slim_btn(T('Оценить по замерам'), self.recommend))
         buttons.addWidget(slim_btn(T('Проверить переключение'), self.check))
         buttons.addWidget(slim_btn(T('Переключить после проверки'), self.execute))
         buttons.addWidget(slim_btn(T('Открыть журнал'), self.open_journal))
@@ -2019,6 +2057,24 @@ class ModelSwitchDialog(QDialog):
         self.plan = plan
         self.table.setPlainText(json.dumps(plan, ensure_ascii=False, indent=2))
         self.status.setText(plan["status"])
+
+    def recommend(self):
+        alias = self.target.currentData()
+        if alias:
+            self.run_job(lambda: adaptive_resources.recommend(alias), self.show_recommendation)
+
+    def show_recommendation(self, result):
+        self.invalidate()
+        self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        if result["status"] != "observed":
+            self.status.setText(T('Нет подходящих измерений.'))
+            return
+        if QMessageBox.question(self, 'Adaptive Resource Manager',
+                T('Использовать наблюдаемые требования как начальную оценку? Замер не покрывает максимальную нагрузку.')) == QMessageBox.StandardButton.Yes:
+            self.vram.setValue(result["vram_mib"])
+            self.ram.setValue(result["ram_mib"])
+            self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+            self.status.setText(T('Оценка заполнена; проверь ресурсы повторно.'))
 
     def execute(self):
         if not self.plan or self.plan["status"] != "ready_to_stop" or not self.clients.isChecked():

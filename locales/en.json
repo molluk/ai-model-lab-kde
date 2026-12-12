@@ -947,6 +947,13 @@
     "Переключить после проверки": "Switch after checks",
     "Открыть журнал": "Open journal",
     "Проверь план и подтверди остановку других клиентов.": "Review the plan and confirm other clients are stopped.",
-    "Остановить исходную модель и проверить запуск целевой? Автоматического отката нет.": "Stop the source model and check target launch? There is no automatic rollback."
+    "Остановить исходную модель и проверить запуск целевой? Автоматического отката нет.": "Stop the source model and check target launch? There is no automatic rollback.",
+    "Оценить по замерам": "Estimate from measurements",
+    "Калибровать": "Calibrate",
+    "Нет подходящих измерений.": "No matching measurements.",
+    "Использовать наблюдаемые требования как начальную оценку? Замер не покрывает максимальную нагрузку.": "Use observed requirements as an initial estimate? The measurement does not cover maximum load.",
+    "Оценка заполнена; проверь ресурсы повторно.": "Estimate filled; check resources again.",
+    "Для калибровки нужен проверенный план холодного запуска.": "Calibration requires a reviewed cold-start plan.",
+    "Другие клиенты остановлены? Запустить модель, измерить загрузку и выполнить один синтетический текстовый запрос? Модель останется запущенной.": "Other clients stopped? Launch the model, measure loading, and run one synthetic text request? The model will remain running."
   }
 }
