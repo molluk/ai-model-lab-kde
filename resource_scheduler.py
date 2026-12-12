@@ -115,7 +115,7 @@ def snapshot(alias, need_vram, need_ram):
     result = assess(alias, backend["id"], states, sessions, gpus, core.ram_metrics(),
                     _target_gpu(profile, backend, gpus), need_vram, need_ram,
                     legacy=bool(core.verified("llama")))
-    result["profile_hash"] = sm._digest(sm._json_text(profile))
+    result["profile_hash"] = sm._digest(sm._json_text({"profile": profile, "backend": backend}))
     result["gpus"] = gpus
     result["session_count"] = len(sessions) if sessions is not None else None
     return result
