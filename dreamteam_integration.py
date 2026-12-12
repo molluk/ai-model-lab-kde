@@ -162,26 +162,52 @@ def start(team, model, case, expected_fingerprint):
             sid = _id(session["id"])
             if session.get("client_ref") != body["client_ref"]:
                 raise RuntimeError("Create response reference mismatch")
+            sm._write_private_json(_session_path(run_id), {"id": sid, "client_ref": body["client_ref"]})
             return {"run_id": run_id, "session_id": sid, "state": session.get("state")}
         except Exception as exc:
             return {"run_id": run_id, "state": "create_unconfirmed", "error": type(exc).__name__,
                     "note": "Recover via the saved run; do not create a duplicate."}
 
 
+def _session_path(run_id):
+    return sm._private_dir("dreamteam-integration-sessions") / (_id(run_id) + ".json")
+
+
 def resolve_run(run_id):
     record = _load(run_id)
-    # API v1 IDs are distinct from board folder names.
-    entries = api("GET", "/sessions?limit=200").get("sessions")
-    if not isinstance(entries, list):
-        raise RuntimeError("Session list unavailable")
-    matches = [s for s in entries if isinstance(s, dict) and s.get("client_ref") == record["client_ref"]]
-    if len(matches) != 1:
-        raise RuntimeError("Session not uniquely visible; inspect hub, do not retry create")
-    sid = _id(matches[0]["id"])
+    mapping = _session_path(run_id)
+    if mapping.exists():
+        saved = sm._read_private_json(mapping)
+        if saved.get("client_ref") != record["client_ref"]:
+            raise RuntimeError("Saved session reference mismatch")
+        sid = _id(saved["id"])
+    else:
+        # Recover a timed-out POST by exact client_ref; never send another POST.
+        entries = api("GET", "/sessions?limit=200").get("sessions")
+        if not isinstance(entries, list):
+            raise RuntimeError("Session list unavailable")
+        matches = [s for s in entries if isinstance(s, dict) and s.get("client_ref") == record["client_ref"]]
+        if len(matches) != 1:
+            raise RuntimeError("Session not uniquely visible; inspect hub, do not retry create")
+        sid = _id(matches[0]["id"])
     summary = api("GET", "/sessions/" + sid).get("session", {})
     if summary.get("id") != sid or summary.get("client_ref") != record["client_ref"]:
         raise RuntimeError("Session identity mismatch")
+    if not mapping.exists():
+        try:
+            sm._write_private_json(mapping, {"id": sid, "client_ref": record["client_ref"]})
+        except FileExistsError:
+            if sm._read_private_json(mapping) != {"id": sid, "client_ref": record["client_ref"]}:
+                raise RuntimeError("Session mapping changed")
     return record, summary
+
+
+def board_name(run_id):
+    _, session = resolve_run(run_id)
+    name = session.get("name")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
+        raise ValueError("Unsupported board name")
+    return name
 
 
 def read_artifact(sid):
@@ -238,9 +264,33 @@ def observe(run_id):
     result = api("GET", "/sessions/" + sid + "/result")
     artifact = read_artifact(sid) if session.get("final") is True and result.get("final") is True else None
     report = evaluate(record, session, result, artifact)
-    # Reports only contain bounded metadata, never model output, source or token.
+    report["resource_snapshot"] = ab.resource_snapshot()
+    report["live_observation"] = None
+    # The owner-only board API is version-sensitive. Never infer missing counters.
+    if not report["final"]:
+        try:
+            name = session.get("name")
+            if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name):
+                raise ValueError("Unsupported board name")
+            state = sm.session_dashboard_extended(name)
+            roles = [{"role": a["role"], "status": a["status"], "assigned": a["assigned_total"],
+                      "done": a["done"], "tokens_in": a["tokens_in"], "tokens_out": a["tokens_out"],
+                      "context_tokens": a["context_tokens"]} for a in state["agents"]]
+            report["live_observation"] = {"roles": roles,
+                  "max_parallel_llm_calls": state.get("max_parallel_llm_calls"),
+                  "independent_review": state.get("independent_review"),
+                  "auto_reply": state.get("auto_reply"),
+                  "pending_user_reviews": len(state.get("user_reviews", []))}
+            traces = sm.session_trace_report(name)
+            report["live_observation"]["trace_totals"] = traces.get("totals") if traces.get("available") else None
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError) as exc:
+            report["live_observation_error"] = type(exc).__name__
+    # Reports only contain metadata, never model output, source or token.
     report["observed_at"] = sm._utc_now()
     reports = sm._private_dir("dreamteam-integration-reports")
+    # Preserve the latest running snapshot separately from the final result.
+    if report["live_observation"] is not None:
+        core.atomic_json(reports / (run_id + "-live.json"), report)
     core.atomic_json(reports / (run_id + ".json"), report)
     return report
 

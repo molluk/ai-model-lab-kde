@@ -35,8 +35,9 @@ class IntegrationTests(unittest.TestCase):
 
     def test_recovery_requires_unique_client_ref(self):
         record = {"client_ref": "unique"}
-        with mock.patch.object(d, "_load", return_value=record), mock.patch.object(d, "api",
+        with mock.patch.object(d, "_load", return_value=record), mock.patch.object(d, "_session_path") as path, mock.patch.object(d, "api",
                 return_value={"sessions": [{"client_ref": "other"}]}):
+            path.return_value.exists.return_value = False
             with self.assertRaises(RuntimeError):
                 d.resolve_run("a"*32)
 

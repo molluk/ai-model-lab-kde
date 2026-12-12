@@ -954,6 +954,17 @@
     "Использовать наблюдаемые требования как начальную оценку? Замер не покрывает максимальную нагрузку.": "Use observed requirements as an initial estimate? The measurement does not cover maximum load.",
     "Оценка заполнена; проверь ресурсы повторно.": "Estimate filled; check resources again.",
     "Для калибровки нужен проверенный план холодного запуска.": "Calibration requires a reviewed cold-start plan.",
-    "Другие клиенты остановлены? Запустить модель, измерить загрузку и выполнить один синтетический текстовый запрос? Модель останется запущенной.": "Other clients stopped? Launch the model, measure loading, and run one synthetic text request? The model will remain running."
+    "Другие клиенты остановлены? Запустить модель, измерить загрузку и выполнить один синтетический текстовый запрос? Модель останется запущенной.": "Other clients stopped? Launch the model, measure loading, and run one synthetic text request? The model will remain running.",
+    "Реальная тестовая сессия DreamTeam в новом рабочем каталоге. Требуется HUB token и API v1. Другие клиенты должны быть остановлены. Network off не является файловой песочницей.": "Real DreamTeam test session in a fresh workspace. Requires a HUB token and API v1. Stop other clients. Network off is not filesystem sandboxing.",
+    "Имя профиля модели DreamTeam": "DreamTeam model profile name",
+    "Другие клиенты остановлены; разрешаю создать отдельную тестовую сессию": "Other clients stopped; authorize a separate test session",
+    "Тестовая сессия": "Test session",
+    "Проверить план": "Check plan",
+    "Обновить список сессий": "Refresh sessions",
+    "Проверить результат": "Check result",
+    "Остановить тестовую сессию": "Stop test session",
+    "Проверь план и подтверди запуск отдельной тестовой сессии.": "Review the plan and confirm a separate test session.",
+    "Создать реальную тестовую сессию с ручными ответами и приёмкой?": "Create a real test session with manual responses and acceptance?",
+    "Остановить только выбранную тестовую сессию?": "Stop only the selected test session?"
   }
 }

@@ -64,6 +64,7 @@ import context_compaction
 import resource_scheduler
 import model_switch
 import adaptive_resources
+import dreamteam_integration
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1684,6 +1685,139 @@ class AgentAnalyticsDialog(QDialog):
             super().closeEvent(event)
 
 
+class DreamTeamIntegrationDialog(QDialog):
+    """Real benchmark session control through the documented API v1."""
+    run_job = SkillManagerDialog.run_job
+    capture_result = SkillManagerDialog.capture_result
+    capture_error = SkillManagerDialog.capture_error
+    finish_job = SkillManagerDialog.finish_job
+
+    def __init__(self, parent, team):
+        super().__init__(parent)
+        self.team = team
+        self.job = None
+        self.plan = None
+        self.setWindowTitle('DreamTeam Integration Benchmark · ' + team)
+        self.resize(1050, 760)
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Реальная тестовая сессия DreamTeam в новом рабочем каталоге. Требуется HUB token и API v1. Другие клиенты должны быть остановлены. Network off не является файловой песочницей.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.search = QWidget()
+        form = QFormLayout(self.search)
+        self.model = QLineEdit()
+        self.model.setPlaceholderText(T('Имя профиля модели DreamTeam'))
+        self.case = QComboBox()
+        for case in dreamteam_integration.CASES:
+            self.case.addItem(case, case)
+        self.runs = QComboBox()
+        self.clients = QCheckBox(T('Другие клиенты остановлены; разрешаю создать отдельную тестовую сессию'))
+        form.addRow(T('Модель'), self.model)
+        form.addRow(T('Набор задач'), self.case)
+        form.addRow(self.clients)
+        form.addRow(T('Тестовая сессия'), self.runs)
+        layout.addWidget(self.search)
+        self.table = QPlainTextEdit()
+        self.table.setReadOnly(True)
+        layout.addWidget(self.table, 1)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.actions = QWidget()
+        buttons = QVBoxLayout(self.actions)
+        for specs in [
+            [(T('Проверить план'), self.check), (T('Запустить Benchmark'), self.start),
+             (T('Обновить список сессий'), self.refresh)],
+            [(T('Проверить результат'), self.observe), (T('Открыть DreamTeam'), self.open_board),
+             (T('Остановить тестовую сессию'), self.stop), (T('Закрыть'), self.reject)],
+        ]:
+            row = QHBoxLayout()
+            for title, action in specs:
+                row.addWidget(slim_btn(title, action))
+            buttons.addLayout(row)
+        layout.addWidget(self.actions)
+        self.model.textChanged.connect(self.invalidate)
+        self.case.currentIndexChanged.connect(self.invalidate)
+        QTimer.singleShot(0, self.refresh)
+
+    def invalidate(self, *_):
+        self.plan = None
+        self.clients.setChecked(False)
+
+    def inputs(self):
+        return self.team, self.model.text().strip(), self.case.currentData()
+
+    def check(self):
+        self.invalidate()
+        args = self.inputs()
+        self.run_job(lambda: dreamteam_integration.plan(*args), self.show_plan)
+
+    def show_plan(self, plan):
+        self.plan = plan
+        self.table.setPlainText(json.dumps(plan, ensure_ascii=False, indent=2))
+
+    def start(self):
+        if not self.plan or not self.clients.isChecked():
+            QMessageBox.information(self, 'DreamTeam', T('Проверь план и подтверди запуск отдельной тестовой сессии.'))
+            return
+        if QMessageBox.question(self, 'DreamTeam', T('Создать реальную тестовую сессию с ручными ответами и приёмкой?')) != QMessageBox.StandardButton.Yes:
+            return
+        args, fingerprint = self.inputs(), self.plan["fingerprint"]
+        self.invalidate()
+        self.run_job(lambda: dreamteam_integration.start(*args, fingerprint), self.started)
+
+    def started(self, result):
+        self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        self.status.setText(result["state"])
+        self.run_job(dreamteam_integration.list_runs,
+                     lambda rows: self.show_runs(rows, result["run_id"]))
+
+    def refresh(self):
+        selected = self.runs.currentData()
+        self.run_job(dreamteam_integration.list_runs, lambda rows: self.show_runs(rows, selected))
+
+    def show_runs(self, rows, selected=None):
+        self.runs.clear()
+        for row in rows:
+            self.runs.addItem(row["case"] + " · " + row["id"], row["id"])
+        index = self.runs.findData(selected)
+        if index >= 0:
+            self.runs.setCurrentIndex(index)
+
+    def observe(self):
+        run = self.runs.currentData()
+        if run:
+            self.run_job(lambda: dreamteam_integration.observe(run), self.show_result)
+
+    def show_result(self, result):
+        self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        self.status.setText(str(result.get("state")))
+
+    def open_board(self):
+        run = self.runs.currentData()
+        if run:
+            self.run_job(lambda: dreamteam_integration.board_name(run), self.show_board)
+
+    def show_board(self, name):
+        QDesktopServices.openUrl(QUrl(skill_manager.BASE + "/s/" + name + "/"))
+
+    def stop(self):
+        run = self.runs.currentData()
+        if run and QMessageBox.question(self, 'DreamTeam', T('Остановить только выбранную тестовую сессию?')) == QMessageBox.StandardButton.Yes:
+            self.run_job(lambda: dreamteam_integration.stop(run), self.show_result)
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
 class CareerDashboardDialog(QDialog):
     """Local career acceptance, memory review, fact and disclosure decisions."""
     run_job = SkillManagerDialog.run_job
@@ -2981,6 +3115,7 @@ class TeamBuilderDialog(QDialog):
             [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget),
              ('Context Handoff', self.open_context_handoff), ('Agent Memory Manager', self.open_agent_memory)],
             [('End-to-End Team Benchmark', self.open_delivery_benchmark), ('Agent Performance Analytics', self.open_agent_analytics)],
+            [('DreamTeam Integration Benchmark', self.open_integration_benchmark)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -3170,6 +3305,11 @@ class TeamBuilderDialog(QDialog):
             ContextBudgetDialog(self, self.snapshot, team, profiles).exec()
         except (ValueError, KeyError, RuntimeError) as exc:
             QMessageBox.warning(self, 'Context Budget Manager', str(exc))
+
+    def open_integration_benchmark(self):
+        team = self.selected()
+        if team:
+            DreamTeamIntegrationDialog(self, team['name']).exec()
 
     def open_agent_analytics(self):
         AgentAnalyticsDialog(self).exec()
