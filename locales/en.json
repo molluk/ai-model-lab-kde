@@ -912,6 +912,7 @@
     "Восстановить исходную карточку?": "Restore original card?",
     "Следить за контекстом": "Monitor context",
     "Проверить необходимость сокращения": "Review need for compaction",
-    "Непроверенный лимит": "Unverified capacity"
+    "Непроверенный лимит": "Unverified capacity",
+    "Резерв ответа неизвестен": "Output reserve unknown"
   }
 }

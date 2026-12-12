@@ -1760,8 +1760,9 @@ class AgentDashboardDialog(QDialog):
             pressure = context_compaction.pressure(model)
             ratio = pressure["ratio"]
             capacity_kind = T('Контекст слота') if pressure["verified_slot"] else T('Непроверенный лимит')
+            reserve_note = "" if pressure.get("output_reserve_known") else " · " + T('Резерв ответа неизвестен')
             label = QLabel(f"{model.get('profile', '?')} · {pressure_labels[pressure['status']]} · " +
-                           (f"{ratio * 100:.1f}% · " if ratio is not None else "") + capacity_kind)
+                           (f"{ratio * 100:.1f}% · " if ratio is not None else "") + capacity_kind + reserve_note)
             label.setTextFormat(Qt.TextFormat.PlainText)
             layout.addWidget(label)
         preview = QPlainTextEdit(json.dumps(report, ensure_ascii=False, indent=2))

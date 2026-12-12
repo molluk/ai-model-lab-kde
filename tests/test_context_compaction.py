@@ -42,6 +42,7 @@ class CompactionTests(unittest.TestCase):
     def test_structured_context_not_split_and_duplicate_hint(self):
         self.assertEqual(len(c.blocks("note\n\n```\ncode\n\nmore\n```")), 1)
         self.assertTrue(c.blocks("same\n\nsame")[1]["duplicate"])
+        self.assertEqual(c.blocks("first\n\n    indented")[1]["text"], "    indented")
 
     def test_pressure_unknown_and_verified(self):
         self.assertEqual(c.pressure({})["status"], "unknown")

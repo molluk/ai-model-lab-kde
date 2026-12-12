@@ -24,7 +24,7 @@ def blocks(text):
     if any(x in text for x in ("```", "~~~", "Technical memory —", "{", "[")):
         parts = [text]
     else:
-        parts = re.split(r"(?:\r?\n[ \t]*){2,}", text)
+        parts = re.split(r"\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*", text)
     if len(parts) > MAX_BLOCKS:
         raise ValueError("Too many optional blocks")
     seen = set()
