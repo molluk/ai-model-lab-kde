@@ -11,6 +11,7 @@ import subprocess
 import core
 import multi
 import custom_services
+import runtime_recovery
 
 
 def _unit_active(name):
@@ -124,7 +125,8 @@ def stop_all_managed():
     def verify_models():
         for alias, state in multi.all_states().items():
             if multi.launch_reserved(state):
-                failed.append(f'STRATA / {alias}: запуск не подтверждён; проверь runtime и журнал, '
+                engine = 'Модель' if state.get('local_launch_pending') else 'STRATA'
+                failed.append(f'{engine} / {alias}: запуск не подтверждён; проверь runtime и журнал, '
                               'автоматическая остановка без владения запрещена')
             elif state.get('managed') and state.get('alive'):
                 failed.append(f'Модель / {alias}: управляемый runtime всё ещё активен')
@@ -150,6 +152,11 @@ def stop_all_managed():
         if core.port_open(8188) and not core.verified('comfy'):
             external.append('ComfyUI / :8188 (неуправляемый процесс)')
     check('ComfyUI / :8188', verify_comfy_port)
+
+    def verify_recovery():
+        for row in runtime_recovery.unresolved(runtime_recovery.inventory()):
+            failed.append(f"Runtime Recovery / {row['kind']} / {row['id']}: {row['state']}")
+    check('Runtime Recovery', verify_recovery)
 
     return {'success': not failed, 'stopped': completed, 'failed': list(dict.fromkeys(failed)),
             'external': sorted(set(external))}

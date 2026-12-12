@@ -1018,6 +1018,15 @@
     "Токены генерации Kotlin + DI": "Kotlin + DI generation tokens",
     "Интервал телеметрии, с": "Telemetry interval, s",
     "Токены ответа (скорость)": "Output tokens (speed)",
-    "Целевой контекст (приблизительно)": "Target context (approximate)"
+    "Целевой контекст (приблизительно)": "Target context (approximate)",
+    "Диагностика Runtime Recovery": "Runtime Recovery diagnostics",
+    "Диагностика только для чтения. Неизвестные процессы не захватываются и не останавливаются.": "Read-only diagnostics. Unknown processes are not adopted or stopped.",
+    "Владение подтверждено": "Ownership verified",
+    "Владение не подтверждено": "Ownership not verified",
+    "Неподтверждённый запуск": "Unconfirmed launch",
+    "Состояние runtime неизвестно": "Runtime state unknown",
+    "Ошибка runtime-записи": "Runtime record error",
+    "Пользовательский сервис": "Custom service",
+    "Сохранённых runtime-записей нет.": "No saved runtime records."
   }
 }

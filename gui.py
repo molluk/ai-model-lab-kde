@@ -50,6 +50,7 @@ import custom_services
 import agent_tools
 import skill_manager
 import shutdown_manager
+import runtime_recovery
 import service_browser
 import image_tools
 import agent_benchmark
@@ -5432,6 +5433,7 @@ class Window(QMainWindow):
             item.addWidget(self.create_browser_mode_combo(sid))
             l.addWidget(group)
 
+        l.addWidget(btn(T('Диагностика Runtime Recovery'), self.open_runtime_recovery))
         l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
         l.addWidget(self.build_agent_tools())
 
@@ -5462,6 +5464,42 @@ class Window(QMainWindow):
         l.addWidget(btn(T('⏹ Остановить ВСЕ управляемые AI-сервисы'), self.stop_all, danger=True))
         self.refresh_custom_services()
         return w
+
+    def open_runtime_recovery(self):
+        def loaded(ok, message):
+            if not ok:
+                return
+            rows = json.loads(message)
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Диагностика Runtime Recovery'))
+            dialog.resize(780, 480)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Диагностика только для чтения. Неизвестные процессы не захватываются и не останавливаются.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            table = QTableWidget(len(rows), 5)
+            table.setHorizontalHeaderLabels([T('Тип'), 'ID', T('Статус'), 'PID', T('Ошибка')])
+            labels = {'owned': T('Владение подтверждено'), 'stopped': T('Остановлен'),
+                      'not_verified': T('Владение не подтверждено'),
+                      'launch_unconfirmed': T('Неподтверждённый запуск'),
+                      'unconfirmed': T('Состояние runtime неизвестно'),
+                      'record_error': T('Ошибка runtime-записи')}
+            kinds = {'model': T('Модель'), 'service': T('Сервис'), 'custom': T('Пользовательский сервис')}
+            for index, row in enumerate(rows):
+                values = [kinds.get(row['kind'], row['kind']), row['id'],
+                          labels.get(row['state'], row['state']), row.get('pid', ''),
+                          row.get('error', '')]
+                for column, value in enumerate(values):
+                    table.setItem(index, column, QTableWidgetItem(str(value)))
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+            layout.addWidget(table)
+            if not rows:
+                layout.addWidget(QLabel(T('Сохранённых runtime-записей нет.')))
+            layout.addWidget(btn(T('Закрыть'), dialog.accept))
+            dialog.exec()
+        self.async_call(T('Диагностика Runtime Recovery'),
+                        lambda: json.dumps(runtime_recovery.inventory(), ensure_ascii=False), after=loaded)
 
     def manage_pi_bridge(self):
         dialog = QDialog(self)
