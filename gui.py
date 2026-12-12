@@ -1839,16 +1839,17 @@ class SkillOptimizationWorker(AgentBenchmarkWorker):
 
 class SkillOptimizationDialog(QDialog):
     """Candidate versions and controlled A/B test; never installs a Skill."""
-    run_job = SkillManagerDialog.run_job
     capture_result = SkillManagerDialog.capture_result
     capture_error = SkillManagerDialog.capture_error
-    finish_job = SkillManagerDialog.finish_job
 
     def __init__(self, parent, profiles):
         super().__init__(parent)
         self.job = None
         self.base_hash = None
         self.original = None
+        self.loaded_selection = None
+        self.saved_text = None
+        self.report_path = None
         self.profiles = {p["key"]: p for p in profiles}
         self.setWindowTitle('Skill Optimization Engine')
         self.resize(1100, 820)
@@ -1881,6 +1882,7 @@ class SkillOptimizationDialog(QDialog):
             form.addRow(title, widget)
         layout.addWidget(self.search)
         self.draft = QPlainTextEdit()
+        self.draft.setPlaceholderText(T('Загрузи Skill, чтобы создать кандидат.'))
         layout.addWidget(self.draft, 2)
         self.table = QPlainTextEdit()
         self.table.setReadOnly(True)
@@ -1896,6 +1898,8 @@ class SkillOptimizationDialog(QDialog):
              (T('Сохранить кандидата'), self.save), (T('Обновить историю'), self.refresh)],
             [(T('Открыть версию'), self.open_saved), (T('Копировать кандидата'), self.copy),
              (T('Запустить A/B тест'), self.test), (T('Закрыть'), self.reject)],
+            [(T('Выбрать отчёт Benchmark'), self.pick_evidence), (T('Редактировать сохранённый кандидат'), self.edit_saved),
+             (T('Открыть отчёт A/B'), self.open_ab_report)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -1919,9 +1923,27 @@ class SkillOptimizationDialog(QDialog):
         self.invalidate()
 
     def invalidate(self, *_):
-        self.base_hash = None
-        self.original = None
-        self.draft.clear()
+        # Selection changes never discard an edited draft. Saving is bound to
+        # the role and Skill whose exact original was loaded.
+        if self.loaded_selection is not None and self.selection() != self.loaded_selection:
+            self.status.setText(T('Черновик относится к другой роли или Skill. Верни выбор или загрузи новый.'))
+
+    def dirty(self):
+        return self.saved_text is not None and self.draft.toPlainText() != self.saved_text
+
+    def allow_replace(self):
+        return not self.dirty() or QMessageBox.question(
+            self, 'Skill', T('Заменить текущий черновик?')) == QMessageBox.StandardButton.Yes
+
+    def run_job(self, fn, after):
+        if self.job is not None:
+            return
+        self.draft.setEnabled(False)
+        SkillManagerDialog.run_job(self, fn, after)
+
+    def finish_job(self):
+        self.draft.setEnabled(True)
+        SkillManagerDialog.finish_job(self)
 
     def selection(self):
         return self.role.currentData(), self.skill.currentData()
@@ -1930,7 +1952,7 @@ class SkillOptimizationDialog(QDialog):
         role, name = self.selection()
         if not role or not name:
             return
-        if self.draft.toPlainText() and QMessageBox.question(self, 'Skill', T('Заменить текущий черновик?')) != QMessageBox.StandardButton.Yes:
+        if not self.allow_replace():
             return
         self.run_job(lambda: skill_optimization.current(role, name), self.loaded)
 
@@ -1938,7 +1960,22 @@ class SkillOptimizationDialog(QDialog):
         _, text = result
         self.original = text
         self.base_hash = agent_benchmark.hash_text(text)
+        self.loaded_selection = self.selection()
         self.draft.setPlainText(text)
+        self.saved_text = self.draft.toPlainText()
+        self.reason.clear()
+
+    def pick_evidence(self):
+        path, _ = QFileDialog.getOpenFileName(self, T('Выбрать отчёт Benchmark'),
+            str(core.REPORTS / 'agent-benchmark'), 'JSON (*.json)')
+        if not path:
+            return
+        selected = Path(path)
+        root = core.REPORTS / 'agent-benchmark'
+        if selected.is_symlink() or selected.parent.resolve() != root.resolve() or not agent_analytics.NAME.fullmatch(selected.name):
+            QMessageBox.warning(self, 'Skill', T('Выбери отчёт из каталога Agent Benchmark.'))
+            return
+        self.evidence_name.setText(selected.name)
 
     def evidence(self):
         role, name = self.selection()
@@ -1949,12 +1986,14 @@ class SkillOptimizationDialog(QDialog):
 
     def save(self):
         role, name = self.selection()
-        if not role or not name or not self.base_hash:
+        if not role or not name or not self.base_hash or self.selection() != self.loaded_selection:
+            self.status.setText(T('Сначала загрузи Skill выбранной роли.'))
             return
         args = (role, name, self.base_hash, self.draft.toPlainText(), self.reason.text())
         self.run_job(lambda: skill_optimization.save(*args), self.saved_candidate)
 
     def saved_candidate(self, record):
+        self.saved_text = self.draft.toPlainText()
         self.table.setPlainText(skill_optimization.diff(record))
         self.run_job(skill_optimization.history, lambda rows: self.show_history(rows, record["id"]))
 
@@ -1977,6 +2016,32 @@ class SkillOptimizationDialog(QDialog):
 
     def show_saved(self, r):
         self.table.setPlainText(skill_optimization.diff(r))
+
+    def edit_saved(self):
+        ident = self.saved.currentData()
+        if ident and self.allow_replace():
+            def load():
+                record = skill_optimization.load(ident)
+                profile, original = skill_optimization.current(record["role"], record["skill"])
+                if (agent_benchmark.hash_text(original) != record["base_hash"] or
+                        agent_benchmark.hash_text(skill_manager._json_text(profile)) != record["profile_hash"]):
+                    raise RuntimeError("Installed Skill or role changed; load current version")
+                return record
+            self.run_job(load, self.edit_record)
+
+    def edit_record(self, record):
+        role_index = self.role.findData(record["role"])
+        if role_index < 0 or record["skill"] not in self.profiles[record["role"]]["skills"]:
+            raise ValueError("Candidate role or Skill is not available in this team")
+        self.role.setCurrentIndex(role_index)
+        skill_index = self.skill.findData(record["skill"])
+        self.skill.setCurrentIndex(skill_index)
+        self.loaded_selection = self.selection()
+        self.original, self.base_hash = record["original"], record["base_hash"]
+        self.draft.setPlainText(record["candidate"])
+        self.saved_text = self.draft.toPlainText()
+        self.reason.setText(record["reason"])
+        self.show_saved(record)
 
     def copy(self):
         ident = self.saved.currentData()
@@ -2004,7 +2069,12 @@ class SkillOptimizationDialog(QDialog):
     def test_result(self, text):
         report = json.loads(text)
         self.table.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
-        self.status.setText(report["status"] + " · " + report["report_path"])
+        self.report_path = report["report_path"]
+        self.status.setText(report["status"] + " · " + self.report_path)
+
+    def open_ab_report(self):
+        if self.report_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.report_path))
 
     def test_finished(self):
         job, self.job = self.job, None
@@ -2020,10 +2090,11 @@ class SkillOptimizationDialog(QDialog):
             self.cancel_button.setEnabled(False)
 
     def reject(self):
-        if self.job is None:
+        if self.job is None and self.allow_replace():
             super().reject()
 
     def closeEvent(self, event):
+        # QDialog's default closeEvent calls reject, including the draft guard.
         if self.job is not None:
             event.ignore()
         else:

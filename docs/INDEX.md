@@ -26,6 +26,8 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 
 **Project maintenance / Поддержка проекта**
 
+- [ROADMAP_RU.md](ROADMAP_RU.md) — единый актуальный план разработки, статус проверок и точка продолжения.
+
 - [NATIVE_PLATFORM_RU.md](NATIVE_PLATFORM_RU.md) — roadmap собственного ядра AI-платформы.
 
 - [UX_REDESIGN_RU.md](UX_REDESIGN_RU.md) — запланированный полный редизайн, обязательное согласование концепции.

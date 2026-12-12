@@ -12,6 +12,8 @@ class TestDocumentation(unittest.TestCase):
         self.assertTrue((ROOT/'LICENSE').is_file())
         self.assertTrue((ROOT/'NOTICE').is_file())
         self.assertTrue((DOCS/'INDEX.md').is_file())
+        self.assertTrue((DOCS/'ROADMAP_RU.md').is_file())
+        self.assertIn('ROADMAP_RU.md', (DOCS/'INDEX.md').read_text(encoding='utf-8'))
         self.assertTrue((DOCS/'README_RU.md').is_file())
         self.assertTrue((DOCS/'LOCALIZATION.md').is_file())
         self.assertTrue((DOCS/'BENCHMARKS.md').is_file())

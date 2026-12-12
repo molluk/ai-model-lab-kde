@@ -978,6 +978,13 @@
     "Копировать кандидата": "Copy candidate",
     "Запустить A/B тест": "Run A/B test",
     "Заменить текущий черновик?": "Replace current draft?",
-    "Остановлены другие клиенты? Передать обе версии Skill локальной модели? Не включай секреты.": "Other clients stopped? Send both Skill versions to the local model? Do not include secrets."
+    "Остановлены другие клиенты? Передать обе версии Skill локальной модели? Не включай секреты.": "Other clients stopped? Send both Skill versions to the local model? Do not include secrets.",
+    "Загрузи Skill, чтобы создать кандидат.": "Load a Skill to create a candidate.",
+    "Черновик относится к другой роли или Skill. Верни выбор или загрузи новый.": "The draft belongs to another role or Skill. Restore the selection or load a new one.",
+    "Сначала загрузи Skill выбранной роли.": "Load the selected role's Skill first.",
+    "Выбрать отчёт Benchmark": "Choose Benchmark report",
+    "Выбери отчёт из каталога Agent Benchmark.": "Choose a report from the Agent Benchmark directory.",
+    "Редактировать сохранённый кандидат": "Edit saved candidate",
+    "Открыть отчёт A/B": "Open A/B report"
   }
 }

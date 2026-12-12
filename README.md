@@ -48,6 +48,7 @@ The installer uses `~/AI/AI-Model-Lab` by default and preserves existing profile
 All guides and release history are under **[`docs/`](docs/INDEX.md)**:
 
 - [Documentation index (EN / RU)](docs/INDEX.md)
+- [Development roadmap / План работ](docs/ROADMAP_RU.md)
 - [Installation and troubleshooting](docs/INSTALL.md) · [Установка и диагностика](docs/INSTALL_RU.md)
 - [Agent tools (Pi / OpenCode)](docs/AGENT_TOOLS.md) · [Benchmarks and safety](docs/BENCHMARKS.md) · [Model passports](docs/MODEL_PASSPORTS_RU.md) · [Localization / Локализация](docs/LOCALIZATION.md)
 - [Contributing](docs/CONTRIBUTING.md) · [Security](docs/SECURITY.md)
