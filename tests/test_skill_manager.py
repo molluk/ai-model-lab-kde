@@ -514,7 +514,7 @@ class SkillManagerTests(unittest.TestCase):
     def test_studio_assignments_cover_all_roles_and_are_first_party(self):
         assignments = sm.studio_assignments()
         self.assertEqual(len(assignments), 19)
-        self.assertEqual(len(sm.STUDIO_SKILLS), 32)
+        self.assertEqual(len(sm.STUDIO_SKILLS), 36)
         self.assertEqual({n for skills in assignments.values() for n in skills}, set(sm.STUDIO_SKILLS))
         self.assertTrue(all(0 < len(skills) <= 20 for skills in assignments.values()))
 
@@ -590,6 +590,50 @@ class SkillManagerTests(unittest.TestCase):
         self.assertTrue(stages["review"]["needs_role"])
         self.assertIn("reviewer=user", sm.workflow_text(snapshot, team))
         self.assertEqual(sm.development_workflow(snapshot, {"name": "Career", "roles": [sm.HR_NAME]}), [])
+
+    def full_roster_fixture(self):
+        return {"entries": [], "catalog": [
+            {"key": sm._role_key(name), "name": {"ru": name, "en": name},
+             "builtin": name in sm.BUILTIN_STUDIO_ASSIGNMENTS}
+            for name in sm.FULL_DEVELOPMENT_ROSTER
+        ], "teams": []}
+
+    def test_full_development_presets_contain_every_role_once(self):
+        expected = set(sm.studio_assignments())
+        self.assertEqual(len(sm.FULL_DEVELOPMENT_ROSTER), 19)
+        self.assertEqual({sm._role_key(n) for n in sm.FULL_DEVELOPMENT_ROSTER}, expected)
+        self.assertEqual(sm.FULL_DEVELOPMENT_ROSTER[0], "Оркестратор")
+        for name, roster in sm.TEAM_PRESETS:
+            if name in sm.DEVELOPMENT_PRESETS:
+                self.assertEqual(roster, sm.FULL_DEVELOPMENT_ROSTER)
+
+    def test_full_roster_preserves_user_roles_and_duplicates(self):
+        snap = self.full_roster_fixture()
+        snap["catalog"].append({"key": "custom", "name": {"ru": "Custom", "en": "Custom"}})
+        record = {"name": "Project", "roles": ["developer", "Custom", "developer"]}
+        expanded = sm.expand_development_roster(snap, record)
+        self.assertEqual(expanded["roles"][:4], ["Оркестратор", "developer", "Custom", "developer"])
+        self.assertEqual(len(expanded["roles"]), 21)
+        self.assertEqual(sm.expand_development_roster(snap, expanded), expanded)
+        snap["teams"] = [record, {"name": "Career", "roles": [sm.HR_NAME]}]
+        entries, changed = sm.full_roster_plan(snap)
+        self.assertEqual(changed, ["Project"])
+        self.assertEqual(entries[1], snap["teams"][1])
+        self.assertIn("--mode board --clarify --max-agents 21", sm.career_team_launch_command(snap, expanded))
+        self.assertTrue(sm.team_status(snap, expanded, set())["full_roster"])
+        snap["catalog"][0]["hidden"] = True
+        with self.assertRaises(RuntimeError):
+            sm.expand_development_roster(snap, record)
+
+    def test_workflow_covers_all_roles_without_forced_design(self):
+        snap = self.full_roster_fixture()
+        stages = sm.development_workflow(snap, {"name": "Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)})
+        self.assertEqual({n for stage in stages for n in stage["roles"] if n != "user"},
+                         set(sm.FULL_DEVELOPMENT_ROSTER))
+        design = next(stage for stage in stages if stage["id"] == "design")
+        self.assertFalse(design["required"])
+        self.assertIn("UX/UI-инженер", design["roles"])
+        self.assertEqual(next(stage for stage in stages if stage["id"] == "career")["depends_on"], ["accept"])
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

@@ -597,6 +597,26 @@ Update only affected sections; do not invent successful command output.
 """),
 })
 
+ORCHESTRATOR_LEGACY_RULE = (
+    "Координируй через реальные инструменты DreamTeam; не заменяй системного планировщика. "
+    "Выделяй независимые ревью и тесты, в разработке планируй карьерный аудит после их завершения. "
+    "Не нанимай весь каталог одновременно, передавай компактные контракты."
+)
+ORCHESTRATOR_RULE = (
+    "[AI Model Lab full roster v1] "
+    "Ты первый участник полной команды разработки. Все 19 специалистов присутствуют в составе; "
+    "это не означает, что каждый должен получить задачу. Сначала оцени цель, зависимости и риски. "
+    "Явно назначай задачи только нужным ролям через реальные инструменты board, оставляй остальных без задач. "
+    "Не рассылай запрос всем и не создавай фиктивные задания для заполнения состава. "
+    "UX/UI нужен при изменении интерфейса, фокуса или пользовательского сценария; при исправлении сборки "
+    "без влияния на UI не вызывай его. Остальные специалисты также подключаются по показаниям. "
+    "Не делегируй одному агенту независимую проверку его собственной реализации. "
+    "Создай техническую приемку reviewer=user после ревью и тестов; HR зависит от явного одобрения. "
+    "Не допускай карьерный аудит при отсутствии подтверждения. Планируй узкие контексты, "
+    "избегай параллельной записи в одни файлы и лишних запросов к локальной модели. "
+    "Используй studio-task-routing. [End AI Model Lab full roster]"
+)
+
 STUDIO_ROLES = (
     (HR_NAME, "Карьерный аудитор разработки и личный карьерный менеджер: опыт, вакансии, ATS-резюме.",
      HR_MODE_RULE + "\n\n" + HR_CONTRIBUTION_RULE,
@@ -614,9 +634,7 @@ STUDIO_ROLES = (
      "Только авторизованный read-only анализ. Не обходи защиту и не извлекай секреты.",
      ("studio-authorized-inspection", "studio-log-diagnostics", "studio-security-review")),
     ("Оркестратор", "Координация команды, граф задач, зависимости и проверка готовности.",
-     "Координируй через реальные инструменты DreamTeam; не заменяй системного планировщика. "
-     "Выделяй независимые ревью и тесты, в разработке планируй карьерный аудит после их завершения. "
-     "Не нанимай весь каталог одновременно, передавай компактные контракты.",
+     ORCHESTRATOR_RULE,
      ("studio-planning", "studio-context-budget", "studio-requirements")),
     ("Android-инженер", "Kotlin/Java, Android TV, Gradle, Leanback, VLC и медиастек.",
      "Сохраняй существующую архитектуру и совместимость устройств, проверяй реальные логи и тесты. "
@@ -730,9 +748,75 @@ STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys((*skills, *{
     "Инженер ИИ": ("studio-agent-handoff",),
 }.get(name, ()))))) for name, desc, instructions, skills in STUDIO_ROLES)
 
+# Routing and change-impact skills for a full roster with task-selective execution.
+STUDIO_SKILLS.update({
+    "studio-task-routing": (
+        "Route development tasks to relevant specialists while keeping the full roster available.",
+        """Keep all registered team members available; never create dummy tasks to keep them busy.
+The orchestrator owns the dependency graph and explicitly assigns each real task to a named
+member using actual board tools. Determine scope and change impact first. Requirements go
+to analyst; architecture to architect; unknown APIs to researcher; UI/focus/interaction to
+UX/UI; failures to diagnostics; authorized compatibility inspection to reverse engineer.
+Implementation goes to developer, Android or AI engineer as relevant, generalist only for
+small support tasks. Independent reviewer and tester verify changed product code; security,
+performance and release specialists are conditional on actual risks and scope. If a specialist
+is not needed, leave them idle; reassess if new evidence changes scope. Do not broadcast all
+tasks to all members. Split parallel work by file ownership. Keep acceptance assigned to user
+review after checks, then HR audits the accepted milestone. Knowledge and writer update relevant
+records only. A member's own report is not independent verification. Report skipped specialists
+briefly, without making them generate no-op reports.
+"""),
+    "studio-change-impact": (
+        "Trace a proposed change to affected callers, tests and operational risks.",
+        """Locate the changed symbols and their direct and indirect callers, interfaces,
+configuration, data flows and supported platforms. Use actual source references and targeted
+search, not speculative full-repository rewrites. Identify affected UI, API, analytics,
+security, performance, migration and packaging surfaces. Name required regression checks
+and specialist referrals only where evidence supports them. Compare the final diff with scope.
+"""),
+    "studio-ui-design-contract": (
+        "Specify a UI change as concrete interaction and acceptance contracts.",
+        """Work when a task changes visible UI, navigation, focus or an interaction flow.
+Inspect existing screen and component patterns, devices, resolution, keyboard/DPAD focus,
+loading, empty, error and success states. Define layout, behavior, accessibility, localization,
+resize and state restore criteria; use lightweight wireframes or text if appropriate.
+Preserve existing Qt or Android Java/XML/Leanback architecture unless migration approved.
+Hand off a concrete interaction contract to implementation and test agents. Do not redesign
+unrelated screens or demand new frameworks; if no UI impact, no design task is needed.
+"""),
+    "studio-local-llm-operations": (
+        "Operate local LLM workloads with bounded context and GPU resource budgets.",
+        """Identify actual model, engine, quantization, context, slots, KV cache and memory budget.
+Reuse a healthy local server where suitable; don't assume one agent needs one model process.
+Measure prompt processing, generation, throughput, peak VRAM and errors separately.
+Limit concurrency to measured capacity; avoid restarting or evicting unrelated workloads.
+Use existing profiles and benchmark evidence. Never change hardware power, clocks, drivers
+or start additional large servers without user authorization. Report OOM and truncation honestly.
+"""),
+})
+BUILTIN_STUDIO_ASSIGNMENTS = {
+    key: tuple(dict.fromkeys((*skills, *{
+        "architect": ("studio-change-impact",),
+        "reviewer": ("studio-change-impact",),
+        "developer": ("studio-change-impact",),
+    }.get(key, ())))) for key, skills in BUILTIN_STUDIO_ASSIGNMENTS.items()
+}
+_STUDIO_ROUTING_EXTRAS = {
+    "Оркестратор": ("studio-task-routing", "studio-change-impact", "studio-local-llm-operations"),
+    "UX/UI-инженер": ("studio-ui-design-contract",),
+    "Инженер диагностики": ("studio-change-impact",),
+    "Инженер ИИ": ("studio-local-llm-operations",),
+    "Инженер производительности": ("studio-local-llm-operations",),
+    "Инженер релизов": ("studio-change-impact",),
+}
+STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
+    (*skills, *_STUDIO_ROUTING_EXTRAS.get(name, ()))))) for name, desc, instructions, skills in STUDIO_ROLES)
+
 # Names explicitly selected from the upstream SKILL.md trees. No replacement or activation.
 STARTER_SOURCES = (
-    ("addyosmani/agent-skills", ("debugging-and-error-recovery", "code-review-and-quality", "planning-and-task-breakdown", "test-driven-development", "api-and-interface-design")),
+    ("addyosmani/agent-skills", ("debugging-and-error-recovery", "code-review-and-quality", "planning-and-task-breakdown", "test-driven-development", "api-and-interface-design",
+        "context-engineering", "accessibility-engineering", "observability-and-instrumentation",
+        "git-workflow-and-versioning", "code-simplification", "documentation-and-adrs")),
     ("pablitoarango/android-skills", ("android-architecture", "android-coroutines", "gradle-build-logic", "gradle-build-performance", "android-testing")),
     ("petrkindlmann/qa-skills", ("mobile-testing", "api-testing", "bug-reproduction")),
     ("openqa-cn/codexqa", ("codexqa-rootcause-analyzer", "codexqa-change-analysis")),
@@ -1233,15 +1317,19 @@ def export_agent_client(snapshot, key, root, client, slug):
 # Saved teams use DreamTeam's native settings API. The studio doesn't start
 # sessions implicitly or change the globally configured starting team.
 TEAM_FORMAT = "ai-model-lab/team-v1"
+# Full roster, orchestrator first for DreamTeam's clarify kickoff.
+FULL_DEVELOPMENT_ROSTER = (
+    "Оркестратор", "analyst", "architect", "researcher", "UX/UI-инженер",
+    "Инженер диагностики", "Reverse Engineer", "developer", "Android-инженер",
+    "Инженер ИИ", "generalist", "reviewer", "tester", "Безопасник",
+    "Инженер производительности", "Инженер релизов", "Инженер знаний", "writer", HR_NAME,
+)
+DEVELOPMENT_PRESETS = ("Studio Android", "Studio Bugfix", "Studio AI Lab",
+                       "Studio Android Full", "Studio Desktop", "Studio Release")
 TEAM_PRESETS = (
-    ("Studio Android", ("architect", "developer", "reviewer", "tester", HR_NAME)),
-    ("Studio Bugfix", ("Инженер диагностики", "developer", "tester", HR_NAME)),
+    *((name, FULL_DEVELOPMENT_ROSTER) for name in DEVELOPMENT_PRESETS),
     ("Studio Research", ("researcher", "analyst", "writer")),
-    ("Studio AI Lab", ("Инженер ИИ", "Инженер производительности", "reviewer", HR_NAME)),
     ("Studio Career", (HR_NAME,)),
-    ("Studio Android Full", ("Оркестратор", "architect", "Android-инженер", "reviewer", "tester", "Безопасник", HR_NAME)),
-    ("Studio Desktop", ("Оркестратор", "architect", "developer", "UX/UI-инженер", "reviewer", "tester", HR_NAME)),
-    ("Studio Release", ("Инженер релизов", "tester", "Безопасник", HR_NAME)),
 )
 
 
@@ -1299,7 +1387,11 @@ def team_status(snapshot, record, installed):
     for r in resolved["roles"]:
         alias = r.get("model") or "default"
         models[alias] = models.get(alias, 0) + 1
+    roster_keys = {_role_key(n) for n in FULL_DEVELOPMENT_ROSTER}
+    present = {r["key"] for r in resolved["roles"]}
     return {"members": len(record["roles"]), "skills": skills,
+            "full_roster": roster_keys <= present,
+            "missing_roster": sorted(roster_keys - present) if is_development_team(snapshot, record) else [],
             "missing_skills": sorted(set(skills) - set(installed)),
             "missing_roles": resolved["missing"], "hidden_roles": resolved["hidden"], "models": models,
             "career_audit_required": is_development_team(snapshot, record),
@@ -1313,9 +1405,12 @@ def _commit_teams(snapshot, entries):
         request("PUT", "/api/settings", {"settings": {"teams": entries}})
 
 
-def save_team(snapshot, name, members, *, previous=None):
+def save_team(snapshot, name, members, *, previous=None, full_roster=True):
     record = _team_record(name, members)
-    record = ensure_career_member(snapshot, record)
+    if full_roster and is_development_team(snapshot, record):
+        record = expand_development_roster(snapshot, record)
+    else:
+        record = ensure_career_member(snapshot, record)
     result = resolve_team(snapshot, record)
     if result["missing"] or result["hidden"]:
         raise ValueError("Unavailable roles: " + ", ".join(result["missing"] + result["hidden"]))
@@ -1438,7 +1533,9 @@ def import_team_bundle(data):
             if _profile(present) != incoming:
                 raise ValueError("Existing agent differs: " + incoming["name"])
     result = import_agent_bundle(data["bundle"], include_existing=True)
-    record = save_team(team_snapshot(), team["name"], team["roles"])
+    # Preserve the portable bundle's composition on import; offer explicit full-roster
+    # expansion in Team Builder instead of inventing dependencies on the destination.
+    record = save_team(team_snapshot(), team["name"], team["roles"], full_roster=False)
     return {"team": record, "agents": result}
 
 
@@ -2026,7 +2123,10 @@ def career_team_launch_command(snapshot, record):
         goal += "\n\n" + workflow_text(snapshot, record)
     elif len(record["roles"]) > 1 and any(r["key"] == HR_KEY for r in resolved["roles"]):
         goal += "\n\n" + CAREER_AUDIT_GOAL
-    return "dreamteam --team " + shlex.quote(_team_name(record["name"])) + " " + shlex.quote(goal)
+    command = "dreamteam --team " + shlex.quote(_team_name(record["name"]))
+    if is_development_team(snapshot, record):
+        command += " --mode board --clarify --max-agents " + str(len(record["roles"]))
+    return command + " " + shlex.quote(goal)
 
 
 def validate_career_audit(data):
@@ -2232,7 +2332,20 @@ def studio_profile_plan(snapshot):
             continue
         current = list(role.get("skills") or [])
         wanted = list(dict.fromkeys([*current, *skills]))
-        if wanted == current:
+        existing = by_key.get(key)
+        new_instructions = None
+        if key == "оркестратор" and existing is not None:
+            previous = existing.get("instructions") or ""
+            if ORCHESTRATOR_RULE not in previous:
+                if "[AI Model Lab full roster" in previous:
+                    report["skipped"][key] = "Review customized routing block"
+                    continue
+                new_instructions = (ORCHESTRATOR_RULE + "\n\n" +
+                                    previous.replace(ORCHESTRATOR_LEGACY_RULE, "").strip()).strip()
+                if len(new_instructions) > 4000:
+                    report["skipped"][key] = "Instruction limit: review custom routing rules"
+                    continue
+        if wanted == current and new_instructions is None:
             report["unchanged"].append(key)
             continue
         if len(wanted) > 20:
@@ -2246,6 +2359,8 @@ def studio_profile_plan(snapshot):
             entry = {"name": key}
             entries.append(entry)
         entry["skills"] = wanted
+        if new_instructions is not None:
+            entry["instructions"] = new_instructions
         report["updated"].append(key)
     return entries, report
 
@@ -2280,7 +2395,7 @@ def apply_studio_profiles():
     report["status"] = "partial" if report["skipped"] else "complete"
     try:
         snapshot = team_snapshot()
-        teams, changed = career_team_plan(snapshot)
+        teams, changed = full_roster_plan(snapshot)
         _commit_teams(snapshot, teams)
         report["teams_updated"] = changed
         report["presets"] = install_team_presets()
@@ -2329,7 +2444,15 @@ for _key, _extra in {
     "android-инженер": ("android-intent-security", "android-permissions-security"),
     "безопасник": ("android-intent-security", "android-permissions-security"),
     "инженер производительности": ("android-profiler",),
-    "инженер диагностики": ("android-profiler",),
+    "инженер диагностики": ("android-profiler", "observability-and-instrumentation"),
+    "generalist": ("context-engineering",),
+    "developer": ("context-engineering", "code-simplification"),
+    "reviewer": ("code-simplification",),
+    "ux/ui-инженер": ("accessibility-engineering",),
+    "инженер релизов": ("git-workflow-and-versioning",),
+    "инженер знаний": ("documentation-and-adrs",),
+    "writer": ("documentation-and-adrs",),
+    "инженер ии": ("context-engineering",),
 }.items():
     EXTERNAL_ROLE_SKILLS[_key] += _extra
 
@@ -2448,8 +2571,47 @@ def decide_career_audit(identifier, decision, *, user_confirmed=False):
     return {"id": identifier, "status": decision}
 
 
+# Available roles and task assignment are deliberately separate.
+def expand_development_roster(snapshot, record):
+    """Preserve additional user roles and multiplicities; make orchestrator first."""
+    record = _team_record(record["name"], record["roles"])
+    original = resolve_team(snapshot, record)
+    if original["missing"] or original["hidden"]:
+        raise ValueError("Unavailable existing roles: " + ", ".join(original["missing"] + original["hidden"]))
+    required = resolve_team(snapshot, {"name": record["name"], "roles": list(FULL_DEVELOPMENT_ROSTER)})
+    if required["missing"] or required["hidden"]:
+        raise RuntimeError("Deploy all studio profiles first: " + ", ".join(required["missing"] + required["hidden"]))
+    present = {r["key"] for r in original["roles"]}
+    ordered = [r["key"] if r.get("builtin") else r["name"]["ru"] for r in original["roles"]]
+    # Keep the original relative order of all non-orchestrator members.
+    orch_index = next((i for i, r in enumerate(original["roles"]) if r["key"] == "оркестратор"), None)
+    first = ordered.pop(orch_index) if orch_index is not None else "Оркестратор"
+    missing = [name for name, role in zip(FULL_DEVELOPMENT_ROSTER, required["roles"])
+               if role["key"] not in present and role["key"] != "оркестратор"]
+    return _team_record(record["name"], [first, *ordered, *missing])
+
+
+def full_roster_plan(snapshot, extra=()):
+    selected = {_role_key(n) for n in extra}
+    entries, changed = [], []
+    for team in snapshot["teams"]:
+        wanted = is_development_team(snapshot, team) or _role_key(team["name"]) in selected
+        new = expand_development_roster(snapshot, team) if wanted else team
+        entries.append(new)
+        if new != team:
+            changed.append(team["name"])
+    return entries, changed
+
+
+def enable_full_roster(extra=()):
+    snapshot = team_snapshot()
+    entries, changed = full_roster_plan(snapshot, extra)
+    _commit_teams(snapshot, entries)
+    return {"updated": changed, "roster_size": len(FULL_DEVELOPMENT_ROSTER)}
+
+
 def development_workflow(snapshot, record):
-    """A recommended dependency graph, not a trace of actual tool invocations."""
+    """Recommended dependency graph; optional nodes only block if selected."""
     resolved = resolve_team(snapshot, record)
     active = {r["key"]: r["name"]["ru"] for r in resolved["roles"]}
     def pick(*keys):
@@ -2457,32 +2619,56 @@ def development_workflow(snapshot, record):
     if not is_development_team(snapshot, record):
         return []
     definitions = [
-        ("plan", (), ("оркестратор", "analyst", "architect", "researcher"), "planning", True),
-        ("implement", ("plan",), ("developer", "android-инженер", "ux/ui-инженер", "инженер релизов", "инженер ии", "инженер диагностики", "generalist"), "implementation", True),
-        ("review", ("implement",), ("reviewer", "безопасник"), "independent review", True),
-        ("test", ("implement",), ("tester",), "independent tests", True),
-        ("accept", ("review", "test"), (), "explicit user acceptance; reviewer=user", True),
-        ("knowledge", ("accept",), ("инженер знаний", "writer"), "project knowledge", False),
-        ("career", ("accept",), (HR_KEY,), "career audit", True),
+        ("plan", (), ("оркестратор",), "plan and explicitly assign only relevant tasks", True, "every development goal"),
+        ("requirements", ("plan",), ("analyst",), "acceptance criteria and scope", False, "unclear requirements or business behavior"),
+        ("research", ("plan",), ("researcher",), "verified technical alternatives", False, "unknown APIs, libraries or facts"),
+        ("diagnosis", ("plan",), ("инженер диагностики",), "root cause and reproduction", False, "failure or regression"),
+        ("reverse", ("plan",), ("reverse engineer",), "authorized read-only compatibility inspection", False, "opaque component or interoperability question"),
+        ("architecture", ("plan", "requirements", "research", "diagnosis", "reverse"), ("architect",),
+         "contracts, boundaries and change impact", False, "architecture, interfaces or nontrivial cross-module changes"),
+        ("design", ("plan", "requirements", "architecture"), ("ux/ui-инженер",),
+         "interaction contract and UI acceptance criteria", False, "visible UI, DPAD, navigation or interaction impact"),
+        ("implement", ("plan", "requirements", "research", "diagnosis", "reverse", "architecture", "design"),
+         ("developer", "android-инженер", "инженер ии", "generalist"),
+         "choose appropriate implementer; generalist for bounded support only", True, "approved code/config change"),
+        ("review", ("implement",), ("reviewer",), "independent review of exact revision", True, "changed product code"),
+        ("test", ("implement",), ("tester",), "independent tests of exact revision", True, "changed product code"),
+        ("security", ("implement",), ("безопасник",), "defensive security review", False, "trust boundaries, dependencies, permissions or sensitive data"),
+        ("performance", ("implement",), ("инженер производительности",), "reproducible comparison", False, "latency, memory, GPU, playback or throughput risk"),
+        ("release", ("review", "test", "security", "performance"), ("инженер релизов",),
+         "prepare and verify package, migration and rollback; no publication", False, "build, packaging, version or migration change"),
+        ("accept", ("review", "test"), (), "explicit user acceptance; reviewer=user", True, "verified result and all selected checks"),
+        ("knowledge", ("accept",), ("инженер знаний",), "update affected knowledge records", False, "new verified reusable knowledge"),
+        ("documentation", ("accept",), ("writer",), "update user/developer documentation", False, "changed interfaces, behavior or instructions"),
+        ("career", ("accept",), (HR_KEY,), "audit meaningful human-accepted milestones only", True, "after explicit human acceptance"),
     ]
     return [{"id": name, "depends_on": list(deps), "roles": ["user"] if name == "accept" else pick(*keys),
-             "purpose": purpose, "required": required,
+             "purpose": purpose, "required": required, "when": when,
              "needs_role": required and name != "accept" and not pick(*keys)}
-            for name, deps, keys, purpose, required in definitions]
+            for name, deps, keys, purpose, required, when in definitions]
 
 
 def workflow_text(snapshot, record):
     stages = development_workflow(snapshot, record)
     if not stages:
         return "Use the task-specific team; no development workflow inferred."
-    lines = ["Development dependency plan (use actual board tools; not a fixed call trace):"]
+    lines = [
+        "Full team available; only the orchestrator plans first. No task for unused specialists.",
+        "Use actual board tools and explicitly assign real tasks; no broadcast, no dummy tasks. "
+        "The listed optional stages are selected only when their trigger applies; omit unselected "
+        "nodes and their dependencies. Do not wait for idle agents to report no work.",
+        "For an implementation goal, use this dependency plan (not a fixed LLM invocation trace):",
+    ]
     for stage in stages:
         if not stage["required"] and not stage["roles"]:
             continue
-        assignees = ", ".join(stage["roles"]) or "select/hire an appropriate independent role or report blocked"
+        assignees = ", ".join(stage["roles"]) or "select an appropriate independent role or report blocked"
         lines.append(stage["id"] + " <- " + (", ".join(stage["depends_on"]) or "start") +
-                     " | " + assignees + " | " + stage["purpose"])
-    lines.append("If review or tests fail, return to implementation and reverify the changed revision. "
-                 "Do not claim success from missing tests. Never review or test your own work as independent.")
+                     " | " + assignees + " | " + ("required" if stage["required"] else "conditional") +
+                     " | " + stage["when"] + " | " + stage["purpose"])
+    lines.append("Technical acceptance additionally depends on every selected security, performance and release "
+                 "check. If any review or test fails, return to implementation and reverify the changed revision; "
+                 "invalidate prior acceptance if the revision changes. Never review or test your own work as independent. "
+                 "For a question-only goal, use only the necessary analytical roles; no fake code task or HR card.")
     lines.append(CAREER_AUDIT_GOAL)
     return "\n".join(lines)

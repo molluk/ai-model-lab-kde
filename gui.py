@@ -1372,7 +1372,8 @@ class TeamBuilderDialog(QDialog):
             [(T('Копировать имя команды'), self.copy_name),
              (T('Копировать команду запуска'), self.copy_launch), (T('Закрыть'), self.reject)],
             [(T('Включить карьерный аудит'), self.enable_career_audit),
-             (T('Порядок работы команды'), self.copy_workflow)],
+             (T('Порядок работы команды'), self.copy_workflow),
+             (T('Полный состав разработки'), self.full_roster)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -1458,7 +1459,7 @@ class TeamBuilderDialog(QDialog):
         for role in team["roles"] if team else []:
             members.addItem(role)
         layout.addWidget(members)
-        note = QLabel(T('В команды разработки HR добавляется автоматически при сохранении.'))
+        note = QLabel(T('При сохранении команды разработки добавляются все 19 штатных ролей. Оркестратор первый; задачи распределяются по необходимости.'))
         note.setWordWrap(True)
         layout.addWidget(note)
         def add():
@@ -1516,6 +1517,14 @@ class TeamBuilderDialog(QDialog):
         extra = [team["name"]] if team else []
         if self.confirmed(T('Добавить HR во все распознанные команды разработки и в выбранную команду?')):
             self.run_job(lambda: skill_manager.enable_career_audit(extra), self.refresh)
+
+    def full_roster(self):
+        if self.snapshot is None:
+            return
+        team = self.selected()
+        extra = [team["name"]] if team and skill_manager.is_development_team(self.snapshot, team) else []
+        if self.confirmed(T('Добавить все 19 штатных ролей во все команды разработки? Оркестратор будет первым, остальные получат задачи только по необходимости. Пользовательские роли сохранятся.')):
+            self.run_job(lambda: skill_manager.enable_full_roster(extra), self.refresh)
 
     def copy_workflow(self):
         team = self.selected()

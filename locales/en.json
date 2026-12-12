@@ -779,6 +779,9 @@
     "Разрешить постоянный локальный сбор JSON в очередь приёмки? Не помещай туда секреты и код. Никаких сетевых запросов.": "Allow ongoing local JSON collection into the acceptance inbox? Do not place secrets or code there. No network requests.",
     "Ожидают карьерной приёмки: ": "Awaiting career acceptance: ",
     "Порядок работы команды": "Team workflow",
-    "Порядок работы скопирован": "Workflow copied"
+    "Порядок работы скопирован": "Workflow copied",
+    "Полный состав разработки": "Full development roster",
+    "Добавить все 19 штатных ролей во все команды разработки? Оркестратор будет первым, остальные получат задачи только по необходимости. Пользовательские роли сохранятся.": "Add all 19 standard roles to all development teams? The orchestrator comes first; tasks are assigned only as needed. Custom roles are preserved.",
+    "При сохранении команды разработки добавляются все 19 штатных ролей. Оркестратор первый; задачи распределяются по необходимости.": "Saving a development team adds all 19 standard roles. Orchestrator first; tasks assigned as needed."
   }
 }
