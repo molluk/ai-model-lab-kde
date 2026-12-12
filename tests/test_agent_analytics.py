@@ -51,6 +51,7 @@ class AnalyticsTests(unittest.TestCase):
         rows.append(dict(rows[0], role="reviewer", stage="review"))
         r = a.analyze("team-delivery-benchmark", dict(report(rows), format=a.FORMATS["team-delivery-benchmark"]))
         self.assertEqual(r["comparisons"][0]["paired"], 1)
+        self.assertEqual(r["comparisons"][0]["role"], "developer")
         self.assertEqual(len(r["groups"]), 3)
 
     def test_private_report_and_no_traversal(self):

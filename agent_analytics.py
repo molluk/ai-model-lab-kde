@@ -102,7 +102,7 @@ def normalize(kind, report):
 def paired(rows, baseline, candidate):
     left = {r["pair"]: r for r in rows if r["variant"] == baseline}
     right = {r["pair"]: r for r in rows if r["variant"] == candidate}
-    keys = left.keys() & right.keys()
+    keys = sorted(left.keys() & right.keys())
     a, b = [left[k] for k in keys], [right[k] for k in keys]
     gains = sum(not x["exact"] and y["exact"] for x, y in zip(a, b))
     losses = sum(x["exact"] and not y["exact"] for x, y in zip(a, b))
@@ -127,14 +127,14 @@ def analyze(kind, report):
         for v in variants:
             if v != "baseline":
                 b = "role" if v.startswith("role+") else "baseline"
-                comparisons.append(paired(rows, b, v))
+                comparisons.append(dict(paired(rows, b, v), role=report["role"]))
     elif kind == "team-benchmark":
         for role in sorted({r["role"] for r in rows}):
             part = [r for r in rows if r["role"] == role]
             for v in ("medium", "expanded"):
                 comparisons.append(dict(paired(part, "compact", v), role=role))
     else:
-        comparisons.append(paired([r for r in rows if r["role"] == "developer"], "baseline", "implementation"))
+        comparisons.append(dict(paired([r for r in rows if r["role"] == "developer"], "baseline", "implementation"), role="developer"))
     server = report.get("server", {})
     if not isinstance(server, dict):
         raise ValueError("Invalid server identity")
