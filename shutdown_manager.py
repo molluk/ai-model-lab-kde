@@ -44,6 +44,30 @@ def stop_all_managed():
         except Exception as exc:
             failed.append(f'{label}: {type(exc).__name__}: {exc}')
 
+    def check(label, probe):
+        try:
+            return probe()
+        except Exception as exc:
+            failed.append(f'{label}: ошибка проверки состояния: {type(exc).__name__}: {exc}')
+            return None
+
+    def custom_ids():
+        # Collect orphan records even when the profile inventory cannot be read.
+        ids = set()
+        profiles = check('Профили сервисов', custom_services.list_profiles)
+        if profiles is not None:
+            for profile in profiles:
+                ids.add(profile['id'])
+        def state_ids():
+            if not custom_services.STATE_DIR.is_dir():
+                return set()
+            return {path.stem for path in custom_services.STATE_DIR.glob('*.json')
+                    if custom_services.ID_PATTERN.fullmatch(path.stem)}
+        records = check('Runtime-записи сервисов', state_ids)
+        if records is not None:
+            ids.update(records)
+        return ids
+
     # Each independent llama.cpp server belongs to a single alias/port/PID.
     try:
         instances = multi.active_instances()
@@ -59,13 +83,13 @@ def stop_all_managed():
             return bool(state.get('managed') and state.get('alive'))
         attempt(f'{backend} / {alias}', lambda a=alias: multi.stop(a), still_owned)
 
-    legacy = core.verified('llama')
+    legacy = check('llama.cpp / legacy', lambda: core.verified('llama'))
     if legacy and legacy.get('alias') not in aliases:
         attempt('llama.cpp / legacy', lambda: core.stop('llama'),
                 lambda: bool(core.verified('llama')))
 
     for key, label in [('office', 'Agent Office'), ('comfy', 'ComfyUI'), ('dreamteam', 'DreamTeam')]:
-        if core.verified(key):
+        if check(label, lambda k=key: core.verified(k)):
             attempt(label, lambda k=key: core.stop(k), lambda k=key: bool(core.verified(k)))
 
     # WebUI may be a verified Lab-owned CLI process or a configured systemd user
@@ -84,12 +108,7 @@ def stop_all_managed():
 
     # Include orphan records for services removed from services.json while
     # still running, as long as their precise process identity is verified.
-    ids = {p['id'] for p in custom_services.list_profiles()}
-    if custom_services.STATE_DIR.is_dir():
-        for path in custom_services.STATE_DIR.glob('*.json'):
-            if custom_services.ID_PATTERN.fullmatch(path.stem):
-                ids.add(path.stem)
-    for ident in sorted(ids):
+    for ident in sorted(custom_ids()):
         try:
             if not custom_services.owned(custom_services._metadata(ident)):
                 continue
@@ -99,18 +118,38 @@ def stop_all_managed():
         attempt(f'Сервис / {ident}', lambda i=ident: custom_services.stop(i),
                 lambda i=ident: custom_services.owned(custom_services._metadata(i)))
 
-    # External/unowned services are never killed by this command.
-    try:
+    # Verify again after all stop attempts. A process can be started by another
+    # cooperating or independent client while this shutdown is in progress.
+    # Never retry termination implicitly: report the changed inventory instead.
+    def verify_models():
         for alias, state in multi.all_states().items():
             if multi.launch_reserved(state):
                 failed.append(f'STRATA / {alias}: запуск не подтверждён; проверь runtime и журнал, '
                               'автоматическая остановка без владения запрещена')
-            elif state.get('state') in ('external', 'port_conflict'):
+            elif state.get('managed') and state.get('alive'):
+                failed.append(f'Модель / {alias}: управляемый runtime всё ещё активен')
+            elif (state.get('backend_kind') == 'strata-cli' and state.get('owner_id')
+                  and state.get('state') != 'stopped'):
+                failed.append(f'STRATA / {alias}: остановка runtime не подтверждена')
+            if state.get('state') in ('external', 'port_conflict'):
                 external.append(f'Модель / {alias} (чужой процесс на порту {state.get("port")})')
+    check('Итоговая проверка моделей', verify_models)
+
+    for key, label in [('llama', 'llama.cpp / legacy'), ('office', 'Agent Office'),
+                       ('comfy', 'ComfyUI'), ('dreamteam', 'DreamTeam'), ('webui', 'Open WebUI')]:
+        if check(label, lambda k=key: core.verified(k)):
+            failed.append(f'{label}: управляемый процесс всё ещё активен')
+    if check('Open WebUI (systemd --user)', lambda: _unit_active('webui')):
+        failed.append('Open WebUI (systemd --user): служба всё ещё активна')
+
+    for ident in sorted(custom_ids()):
+        if check(f'Сервис / {ident}', lambda i=ident: custom_services.owned(custom_services._metadata(i))):
+            failed.append(f'Сервис / {ident}: управляемый процесс всё ещё активен')
+
+    def verify_comfy_port():
         if core.port_open(8188) and not core.verified('comfy'):
             external.append('ComfyUI / :8188 (неуправляемый процесс)')
-    except Exception:
-        pass
+    check('ComfyUI / :8188', verify_comfy_port)
 
-    return {'success': not failed, 'stopped': completed, 'failed': failed,
+    return {'success': not failed, 'stopped': completed, 'failed': list(dict.fromkeys(failed)),
             'external': sorted(set(external))}
