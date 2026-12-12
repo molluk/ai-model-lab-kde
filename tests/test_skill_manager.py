@@ -128,6 +128,19 @@ class SkillManagerTests(unittest.TestCase):
                 sm.register_studio_roles()
             req.assert_not_called()
 
+    def test_starter_import_skips_existing_and_reports_failures(self):
+        sources = (("org/a", ("existing", "new")), ("org/b", ("fail",)), ("org/c", ("later",)))
+        with mock.patch.object(sm, "STARTER_SOURCES", sources), \
+             mock.patch.object(sm, "library", return_value={"library": [{"name": "existing"}]}), \
+             mock.patch.object(sm, "import_skill", side_effect=[
+                 {"imported": [{"name": "new"}]}, RuntimeError("failure"), {"imported": [{"name": "later"}]}
+             ]) as importer:
+            report = sm.starter_import()
+            self.assertEqual([c.kwargs["pick"] for c in importer.call_args_list], [["new"], ["fail"], ["later"]])
+            self.assertEqual(report[1]["error"], "failure")
+            self.assertEqual(report[2]["result"]["imported"][0]["name"], "later")
+            self.assertTrue(all("replace" not in c.kwargs for c in importer.call_args_list))
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

@@ -483,8 +483,11 @@ class SkillManagerDialog(QDialog):
             self.run_job(skill_manager.starter_import, self.show_import_report)
 
     def show_import_report(self, result):
-        self.refresh()
-        self.preview.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+        report = json.dumps(result, ensure_ascii=False, indent=2)
+        def refreshed(data):
+            self.loaded(data)
+            self.preview.setPlainText(report)
+        self.run_job(skill_manager.library, refreshed)
 
     def import_local_skills(self):
         if not self.local_library:

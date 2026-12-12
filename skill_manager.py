@@ -507,6 +507,10 @@ CAREER_TEMPLATE = """# Карьерная память / Career memory
 def career_workspace():
     """Create private local files once; never overwrite existing career memory."""
     root = core.HOME / ".local/share/ai-model-lab/career"
+    # Refuse unexpected symlink ancestors under HOME before creating anything.
+    for parent in (root.parent.parent.parent, root.parent.parent, root.parent, root):
+        if parent.is_symlink():
+            raise RuntimeError("Career workspace path contains a symlink: " + str(parent))
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077:
         raise RuntimeError("Career workspace must be a private directory (0700), not a symlink")
