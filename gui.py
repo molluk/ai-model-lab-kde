@@ -59,6 +59,7 @@ import context_handoff
 import skill_selector
 import agent_memory
 import context_compaction
+import resource_scheduler
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1605,6 +1606,101 @@ class CareerDashboardDialog(QDialog):
             super().closeEvent(event)
 
 
+class ResourceSchedulerDialog(QDialog):
+    """Explicit admission only, never automatically stops or offloads a model."""
+    run_job = SkillManagerDialog.run_job
+    capture_result = SkillManagerDialog.capture_result
+    capture_error = SkillManagerDialog.capture_error
+    finish_job = SkillManagerDialog.finish_job
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle('VRAM/RAM Scheduler')
+        self.resize(850, 640)
+        self.job = None
+        self.after = None
+        self.plan = None
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Укажи измеренные дополнительные потребности модели с учётом контекста. Проверка не останавливает серверы и не гарантирует отсутствие OOM.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.search = QWidget()
+        form = QFormLayout(self.search)
+        self.model = QComboBox()
+        for p in core.config().get('models', []):
+            self.model.addItem(p["id"], p["id"])
+        self.vram = QSpinBox()
+        self.ram = QSpinBox()
+        for spin in (self.vram, self.ram):
+            spin.setRange(0, 1048576)
+            spin.setSingleStep(512)
+            spin.setSuffix(' MiB')
+        form.addRow(T('Модель'), self.model)
+        form.addRow(T('Дополнительная VRAM'), self.vram)
+        form.addRow(T('Дополнительная RAM'), self.ram)
+        layout.addWidget(self.search)
+        self.table = QPlainTextEdit()
+        self.table.setReadOnly(True)
+        layout.addWidget(self.table, 1)
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.actions = QWidget()
+        row = QHBoxLayout(self.actions)
+        row.addWidget(slim_btn(T('Проверить ресурсы'), self.check))
+        row.addWidget(slim_btn(T('Запустить после проверки'), self.launch))
+        row.addWidget(slim_btn(T('Закрыть'), self.reject))
+        layout.addWidget(self.actions)
+        for signal in (self.model.currentIndexChanged, self.vram.valueChanged, self.ram.valueChanged):
+            signal.connect(self.invalidate)
+
+    def invalidate(self, *_):
+        self.plan = None
+        self.table.clear()
+
+    def inputs(self):
+        return self.model.currentData(), self.vram.value(), self.ram.value()
+
+    def check(self):
+        self.invalidate()
+        alias, vram, ram = self.inputs()
+        if not alias:
+            return
+        self.run_job(lambda: resource_scheduler.snapshot(alias, vram, ram), self.loaded)
+
+    def loaded(self, plan):
+        self.plan = plan
+        self.table.setPlainText(json.dumps(plan, ensure_ascii=False, indent=2))
+        self.status.setText(T('Проверка ресурсов') + ': ' + plan["status"])
+
+    def launch(self):
+        if not self.plan or self.plan["status"] not in ("ready", "reuse"):
+            QMessageBox.information(self, 'VRAM/RAM Scheduler', T('Сначала проверь ресурсы и устрани блокирующие условия.'))
+            return
+        if self.plan["status"] == "reuse":
+            self.status.setText(T('Модель уже запущена; повторный запуск не нужен.'))
+            return
+        alias, vram, ram = self.inputs()
+        if QMessageBox.question(self, 'VRAM/RAM Scheduler',
+                T('Запустить выбранную модель после повторной проверки? Другие серверы не будут остановлены.')) != QMessageBox.StandardButton.Yes:
+            return
+        digest = self.plan["profile_hash"]
+        self.plan = None
+        self.run_job(lambda: resource_scheduler.launch_checked(alias, vram, ram, digest),
+                     lambda result: self.table.setPlainText(json.dumps(result, ensure_ascii=False, indent=2)))
+
+    def reject(self):
+        if self.job is None:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.job is not None:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
 class AgentDashboardDialog(QDialog):
     """Read-only, actual DreamTeam session state rather than inferred scheduling."""
     def __init__(self, parent):
@@ -1633,10 +1729,10 @@ class AgentDashboardDialog(QDialog):
         controls.addWidget(self.resources_button)
         controls.addWidget(slim_btn(T('Открыть DreamTeam'), self.open_session))
         layout.addLayout(controls)
-        self.agents = QTableWidget(0, 10)
+        self.agents = QTableWidget(0, 11)
         self.agents.setHorizontalHeaderLabels([T('Агент'), T('Роль'), T('Статус'), T('Модель'),
             T('Назначено'), T('Открытые задачи'), T('Завершено'), T('Ожидают ревью'),
-            T('Токены вход'), T('Токены выход')])
+            T('Токены вход'), T('Токены выход'), T('Контекст агента')])
         self.tasks = QTableWidget(0, 6)
         self.tasks.setHorizontalHeaderLabels(['ID', T('Название'), T('Статус'), T('Исполнитель'),
                                               T('Ревьюер'), T('Зависимости')])
@@ -1839,7 +1935,7 @@ class AgentDashboardDialog(QDialog):
 
     def show_state(self, state):
         self.fill(self.agents, [[a[k] for k in ("name", "role", "status", "model", "assigned_total",
-            "open_tasks", "done", "reviews_waiting", "tokens_in", "tokens_out")] for a in state["agents"]])
+            "open_tasks", "done", "reviews_waiting", "tokens_in", "tokens_out", "context_tokens")] for a in state["agents"]])
         self.fill(self.tasks, [[t[k] for k in ("id", "title", "status", "assignee", "reviewer", "depends_on")]
                                for t in state["tasks"]])
         text = T('Агенты: ') + str(len(state["agents"])) + " · " + T('Задачи: ') + str(len(state["tasks"]))
@@ -4468,6 +4564,7 @@ class Window(QMainWindow):
         layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
         layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
+        layout.addWidget(btn('VRAM/RAM Scheduler', self.open_resource_scheduler))
         layout.addWidget(btn(T('Career Dashboard'), self.open_career_dashboard))
         layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
         layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
@@ -4484,6 +4581,10 @@ class Window(QMainWindow):
 
     def open_agent_dashboard(self):
         AgentDashboardDialog(self).exec()
+
+    def open_resource_scheduler(self):
+        ResourceSchedulerDialog(self).exec()
+        self.refresh_agent_tools()
 
     def open_career_dashboard(self):
         CareerDashboardDialog(self).exec()

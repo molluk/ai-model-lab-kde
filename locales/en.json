@@ -913,6 +913,16 @@
     "Следить за контекстом": "Monitor context",
     "Проверить необходимость сокращения": "Review need for compaction",
     "Непроверенный лимит": "Unverified capacity",
-    "Резерв ответа неизвестен": "Output reserve unknown"
+    "Резерв ответа неизвестен": "Output reserve unknown",
+    "Укажи измеренные дополнительные потребности модели с учётом контекста. Проверка не останавливает серверы и не гарантирует отсутствие OOM.": "Enter measured additional model requirements including context. Checks never stop servers or guarantee absence of OOM.",
+    "Дополнительная VRAM": "Additional VRAM",
+    "Дополнительная RAM": "Additional RAM",
+    "Проверить ресурсы": "Check resources",
+    "Запустить после проверки": "Launch after checks",
+    "Проверка ресурсов": "Resource check",
+    "Сначала проверь ресурсы и устрани блокирующие условия.": "Check resources and resolve blockers first.",
+    "Модель уже запущена; повторный запуск не нужен.": "Model is already running; reuse it.",
+    "Запустить выбранную модель после повторной проверки? Другие серверы не будут остановлены.": "Launch selected model after rechecking? Other servers will not be stopped.",
+    "Контекст агента": "Agent context"
   }
 }

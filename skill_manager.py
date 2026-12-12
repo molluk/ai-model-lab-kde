@@ -1035,8 +1035,19 @@ checkpoint identifier is not proof and is not necessarily accessible to the mode
 original evidence when needed. Do not assume live session history was compacted or KV memory freed.
 """,
 )
+STUDIO_SKILLS["studio-resource-admission"] = (
+    "Plan local model reuse and resource admission without unsafe automatic eviction.",
+    """Keep session history, per-agent context, actual model requests and KV allocations distinct.
+Use measured profile-specific VRAM/RAM requirements and host-wide free memory; do not multiply
+one context window by the role count or infer exact allocation from model weights. Prefer reusing
+the running compatible model. Never stop other sessions or external processes to make room.
+Check ownership, reservations, active sessions, backend and GPU selection before any authorized
+launch; unknown observations block admission. Resource headroom is not an OOM guarantee.
+Do not assume an idle GPU, transferable KV cache or automatic CPU offload.
+""",
+)
 STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
-    (*skills, "studio-shared-context-handoff", "studio-dynamic-skill-routing", "studio-technical-memory-retrieval", "studio-context-checkpoint") if name == "Оркестратор"
+    (*skills, "studio-shared-context-handoff", "studio-dynamic-skill-routing", "studio-technical-memory-retrieval", "studio-context-checkpoint", "studio-resource-admission") if name == "Оркестратор"
     else (*skills, "studio-technical-memory-retrieval", "studio-context-checkpoint") if name == "Инженер знаний" else skills)))
     for name, desc, instructions, skills in STUDIO_ROLES)
 
