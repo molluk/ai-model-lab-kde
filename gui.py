@@ -703,6 +703,8 @@ class AgentCatalogDialog(QDialog):
             [(T('Агент в OpenCode'), lambda: self.export_client('opencode')),
              (T('Профиль в Pi'), lambda: self.export_client('pi')),
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
+            [(T('Включить карьерный аудит'), self.enable_career_audit),
+             (T('Собрать карьерный аудит'), self.collect_career_audit)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -833,6 +835,43 @@ class AgentCatalogDialog(QDialog):
             self.preview.setPlainText(str(Path(data["directory"]) / data["file"]))
             QDesktopServices.openUrl(QUrl.fromLocalFile(data["directory"]))
         self.run_job(lambda: skill_manager.agent_memory_workspace(p["key"]), done)
+
+    def enable_career_audit(self):
+        if self.confirmed(T('Настроить HR как карьерного аудитора и добавить его в существующие команды разработки? Модели и другие роли сохранятся.')):
+            self.run_job(skill_manager.enable_career_audit, self.refresh)
+
+    def collect_career_audit(self):
+        path = QFileDialog.getExistingDirectory(self, T('Собрать карьерный аудит'), str(Path.home()))
+        if not path:
+            return
+        def loaded(report):
+            self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
+            rows = report["cards"]
+            if not rows:
+                return
+            selected = self.choose(T('Выбери достижения для памяти HR'),
+                                   [(r["id"], r["audit"]["project"] + " · " + r["audit"]["milestone"], False) for r in rows])
+            if not selected:
+                return
+            cards = [r["audit"] for r in rows if r["id"] in selected]
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Карьерный аудит'))
+            dialog.resize(780, 600)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Проверь карточки. Они попадут только в приватную память HR как кандидаты, без публикации.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            preview = QPlainTextEdit(json.dumps(cards, ensure_ascii=False, indent=2))
+            preview.setReadOnly(True)
+            layout.addWidget(preview)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.run_job(lambda: skill_manager.import_career_audits(cards),
+                             lambda result: self.preview.setPlainText(json.dumps(result, ensure_ascii=False, indent=2)))
+        self.run_job(lambda: skill_manager.read_career_audit_folder(path), loaded)
 
     def benchmark_agent(self):
         p = self.selected()
@@ -1237,6 +1276,7 @@ class TeamBuilderDialog(QDialog):
              (T('Импорт команды'), self.import_team), (T('Открыть DreamTeam'), self.open_hub)],
             [(T('Копировать имя команды'), self.copy_name),
              (T('Копировать команду запуска'), self.copy_launch), (T('Закрыть'), self.reject)],
+            [(T('Включить карьерный аудит'), self.enable_career_audit)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -1322,6 +1362,9 @@ class TeamBuilderDialog(QDialog):
         for role in team["roles"] if team else []:
             members.addItem(role)
         layout.addWidget(members)
+        note = QLabel(T('В команды разработки HR добавляется автоматически при сохранении.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
         def add():
             role = available.currentData()
             if role and members.count() < 200:
@@ -1370,10 +1413,18 @@ class TeamBuilderDialog(QDialog):
             QApplication.clipboard().setText(team["name"])
             self.status.setText(T('Имя команды скопировано'))
 
+    def enable_career_audit(self):
+        if self.snapshot is None:
+            return
+        team = self.selected()
+        extra = [team["name"]] if team else []
+        if self.confirmed(T('Добавить HR во все распознанные команды разработки и в выбранную команду?')):
+            self.run_job(lambda: skill_manager.enable_career_audit(extra), self.refresh)
+
     def copy_launch(self):
         team = self.selected()
         if team:
-            QApplication.clipboard().setText(skill_manager.team_launch_command(team["name"]))
+            QApplication.clipboard().setText(skill_manager.career_team_launch_command(self.snapshot, team))
             self.status.setText(T('Команда запуска скопирована'))
 
     def open_hub(self):

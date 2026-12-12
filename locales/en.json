@@ -744,6 +744,14 @@
     "Unlimited-SVG": "Unlimited-SVG",
     "Ответ превысил лимит 50 MiB; генерация остановлена.": "Output exceeded the 50 MiB limit; generation stopped.",
     "Активные модели": "Active models",
-    "Другие модели llama.cpp уже занимают память GPU. Продолжить генерацию Unlimited-SVG?": "Other llama.cpp models are already using GPU memory. Continue Unlimited-SVG generation?"
+    "Другие модели llama.cpp уже занимают память GPU. Продолжить генерацию Unlimited-SVG?": "Other llama.cpp models are already using GPU memory. Continue Unlimited-SVG generation?",
+    "Включить карьерный аудит": "Enable career audit",
+    "Собрать карьерный аудит": "Collect career audit",
+    "Настроить HR как карьерного аудитора и добавить его в существующие команды разработки? Модели и другие роли сохранятся.": "Configure HR as career auditor and add it to existing development teams? Models and other roles are preserved.",
+    "Выбери достижения для памяти HR": "Select achievements for HR memory",
+    "Карьерный аудит": "Career audit",
+    "Проверь карточки. Они попадут только в приватную память HR как кандидаты, без публикации.": "Review cards. They will enter private HR memory as candidates only, without publication.",
+    "Добавить HR во все распознанные команды разработки и в выбранную команду?": "Add HR to all recognized development teams and the selected team?",
+    "В команды разработки HR добавляется автоматически при сохранении.": "HR is added automatically when saving development teams."
   }
 }

@@ -412,6 +412,70 @@ class SkillManagerTests(unittest.TestCase):
             self.assertEqual(len(result["imported"]), 1)
             self.assertEqual(sm.memory_cards("developer")[0]["status"], "candidate")
 
+    def test_career_audit_is_in_development_presets(self):
+        for name, roles in sm.TEAM_PRESETS:
+            if name in ("Studio Android", "Studio Bugfix", "Studio AI Lab"):
+                self.assertEqual(roles.count(sm.HR_NAME), 1)
+        self.assertIn(sm.HR_AUDIT_SKILL, sm.STUDIO_ROLES[0][3])
+        self.assertIn(sm.HR_MODE_RULE, sm.STUDIO_ROLES[0][2])
+
+    def test_career_team_migration_preserves_order_and_research(self):
+        snapshot = {"entries": [], "catalog": [
+            {"key": "developer", "name": {"ru": "Разработчик", "en": "Developer"}},
+            {"key": sm.HR_KEY, "name": {"ru": sm.HR_NAME, "en": sm.HR_NAME}},
+            {"key": "researcher", "name": {"ru": "Исследователь", "en": "Researcher"}}],
+            "teams": [{"name": "Code", "roles": ["developer", "developer"]},
+                      {"name": "Research", "roles": ["researcher"]},
+                      {"name": "Career", "roles": [sm.HR_NAME]}]}
+        entries, changed = sm.career_team_plan(snapshot)
+        self.assertEqual(changed, ["Code"])
+        self.assertEqual(entries[0]["roles"], ["developer", "developer", sm.HR_NAME])
+        self.assertEqual(entries[1:], snapshot["teams"][1:])
+        self.assertEqual(sm.career_team_plan(dict(snapshot, teams=entries))[1], [])
+        self.assertIn("career-audit-v1", sm.career_team_launch_command(snapshot, entries[0]))
+        self.assertNotIn("career-audit-v1", sm.career_team_launch_command(snapshot, entries[2]))
+
+    def test_career_upgrade_keeps_custom_role_and_is_idempotent(self):
+        entry = {"name": sm.HR_NAME, "description": "custom", "instructions": sm.HR_OLD_INTRO + "\n\nCustom note",
+                 "model": "local", "skills": ["keep"]}
+        snapshot = {"entries": [entry], "catalog": [{"key": sm.HR_KEY}]}
+        with mock.patch.object(sm, "roles", return_value=snapshot), \
+             mock.patch.object(sm, "_ensure_studio_skills"), mock.patch.object(sm, "request") as req:
+            self.assertEqual(sm.upgrade_career_audit_role(), "updated")
+            updated = req.call_args.args[2]["settings"]["roles"][0]
+            self.assertIn("Custom note", updated["instructions"])
+            self.assertIn(sm.HR_MODE_RULE, updated["instructions"])
+            self.assertNotIn(sm.HR_OLD_INTRO, updated["instructions"])
+            self.assertEqual(updated["model"], "local")
+            self.assertIn("keep", updated["skills"])
+            snapshot["entries"] = [updated]
+            req.reset_mock()
+            self.assertEqual(sm.upgrade_career_audit_role(), "unchanged")
+            req.assert_not_called()
+
+    def test_career_audit_import_only_candidates_private_and_deduplicated(self):
+        audit = {"format": sm.CAREER_AUDIT_FORMAT, "project": "Test", "date": "2026-12-12",
+                 "category": "personal", "milestone": "M1", "problem": "Bug", "action": "Review",
+                 "result": "Verified fix", "technologies": "Kotlin", "contribution": "User tested",
+                 "evidence": "test report", "resume_candidate": "Improved reliability", "relevance": "candidate"}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "first.json").write_text(json.dumps(audit))
+            (root / "same.json").write_text(json.dumps(audit))
+            (root / "skip.json").write_text(json.dumps(dict(audit, relevance="skip")))
+            report = sm.read_career_audit_folder(root)
+            self.assertEqual(len(report["cards"]), 1)
+            self.assertEqual(report["skipped"], ["skip.json"])
+            result = sm.import_career_audits([r["audit"] for r in report["cards"]])
+            self.assertEqual(len(result["imported"]), 1)
+            sm.import_career_audits([audit])
+            rows = sm.memory_cards(sm.HR_KEY)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["status"], "candidate")
+            self.assertIn("category: personal", rows[0]["card"]["summary"])
+            with self.assertRaises(ValueError):
+                sm.import_career_audits([dict(audit, relevance="skip")])
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")
