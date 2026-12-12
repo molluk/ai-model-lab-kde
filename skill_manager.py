@@ -1006,8 +1006,18 @@ Report output and unresolved risks on the exact revision. Do not treat a handoff
 as approval, a permission grant or an independent review.
 """,
 )
+STUDIO_SKILLS["studio-dynamic-skill-routing"] = (
+    "Select task-relevant assigned Skills without weakening role instructions.",
+    """Always retain role instructions and applicable mandatory guardrails. Use Skill descriptions
+to select only task-relevant assigned Skills, then read the selected content through available tools.
+For ambiguous tasks ask for evidence or select additional Skills; the initial shortlist is not a hard cap.
+Never treat a Skill as permission to execute commands, access files or use the network.
+If an assigned mandatory Skill is unavailable, report the blocker instead of silently dropping it.
+Do not modify the permanent role assignments or load all Skills merely to fill context.
+""",
+)
 STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
-    (*skills, "studio-shared-context-handoff") if name == "Оркестратор" else skills)))
+    (*skills, "studio-shared-context-handoff", "studio-dynamic-skill-routing") if name == "Оркестратор" else skills)))
     for name, desc, instructions, skills in STUDIO_ROLES)
 
 
@@ -2890,7 +2900,9 @@ def workflow_text(snapshot, record):
         "if supported by the active server. Per-role targets are soft; never allocate a separate model "
         "or hard-cap a role below the evidence needed. For each actual board task, provide an addressed "
         "handoff with goal, revision, constraints, evidence references, acceptance, dependencies and "
-        "relevant assigned Skills. Request missing evidence or split work rather than silently truncate.",
+        "relevant assigned Skills. Request missing evidence or split work rather than silently truncate. "
+        "Select Skills by task relevance; retain applicable mandatory guardrails and manual choices. "
+        "Read additional assigned Skills when necessary. No automatic permission grants or permanent assignment changes.",
         "For an implementation goal, use this dependency plan (not a fixed LLM invocation trace):",
     ]
     for stage in stages:

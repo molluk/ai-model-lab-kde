@@ -12,7 +12,7 @@ mkdir -p "$DEST" "$HOME/.local/bin" "$HOME/.local/share/applications"
 if [[ -f "$DEST/gui.py" ]]; then
   BACKUP="$DEST/data/backups/release-$(date +%Y%m%d_%H%M%S)"
   mkdir -p "$BACKUP"
-  for f in core.py multi.py backend_manager.py model_catalog.py model_maintenance.py model_folders.py model_dashboard.py model_inventory.py offline_client.py artifact_cleanup.py cache_scheduler.py version_info.py gui.py bench.py benchmark_v2.py client_launcher.py pi_bridge_manager.py i18n.py custom_services.py shutdown_manager.py service_browser.py agent_tools.py skill_manager.py agent_tools_mcp.py image_tools.py agent_benchmark.py team_benchmark.py context_budget.py context_handoff.py run.sh install.sh; do
+  for f in core.py multi.py backend_manager.py model_catalog.py model_maintenance.py model_folders.py model_dashboard.py model_inventory.py offline_client.py artifact_cleanup.py cache_scheduler.py version_info.py gui.py bench.py benchmark_v2.py client_launcher.py pi_bridge_manager.py i18n.py custom_services.py shutdown_manager.py service_browser.py agent_tools.py skill_manager.py agent_tools_mcp.py image_tools.py agent_benchmark.py team_benchmark.py context_budget.py context_handoff.py skill_selector.py run.sh install.sh; do
     if [[ -f "$DEST/$f" ]]; then cp -p "$DEST/$f" "$BACKUP/$f"; fi
   done
   for f in models.json settings.json services.json; do
@@ -22,7 +22,7 @@ if [[ -f "$DEST/gui.py" ]]; then
 fi
 
 # Preserve existing profiles and reports when upgrading.
-for name in core.py multi.py backend_manager.py model_catalog.py model_maintenance.py model_folders.py model_dashboard.py model_inventory.py offline_client.py artifact_cleanup.py cache_scheduler.py version_info.py gui.py bench.py benchmark_v2.py client_launcher.py pi_bridge_manager.py i18n.py custom_services.py shutdown_manager.py service_browser.py agent_tools.py skill_manager.py agent_tools_mcp.py image_tools.py agent_benchmark.py team_benchmark.py context_budget.py context_handoff.py release_preflight.py run.sh README.md LICENSE NOTICE; do
+for name in core.py multi.py backend_manager.py model_catalog.py model_maintenance.py model_folders.py model_dashboard.py model_inventory.py offline_client.py artifact_cleanup.py cache_scheduler.py version_info.py gui.py bench.py benchmark_v2.py client_launcher.py pi_bridge_manager.py i18n.py custom_services.py shutdown_manager.py service_browser.py agent_tools.py skill_manager.py agent_tools_mcp.py image_tools.py agent_benchmark.py team_benchmark.py context_budget.py context_handoff.py skill_selector.py release_preflight.py run.sh README.md LICENSE NOTICE; do
   install -m 0644 "$SOURCE/$name" "$DEST/$name"
 done
 install -m 0755 "$SOURCE/install.sh" "$DEST/install.sh"

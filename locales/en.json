@@ -885,6 +885,9 @@
     "Новый шаблон": "New template",
     "Заменить текущий черновик шаблоном?": "Replace the current draft?",
     "Получатель карточки не совпадает с выбранной ролью.": "Card recipient differs from the selected role.",
-    "Точное число токенов неизвестно": "Exact token count unknown"
+    "Точное число токенов неизвестно": "Exact token count unknown",
+    "Подобрать Skills": "Suggest Skills",
+    "Рекомендации по теме задачи. Обязательные и выбранные вручную Skills сохраняются.": "Task-relevant suggestions. Required and manually selected Skills are retained.",
+    "Обязательный / ручной": "Required / manual"
   }
 }

@@ -56,6 +56,7 @@ import agent_benchmark
 import team_benchmark
 import context_budget
 import context_handoff
+import skill_selector
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1999,9 +2000,10 @@ class ContextBudgetDialog(QDialog):
 
 
 class ContextHandoffDialog(QDialog):
-    def __init__(self, parent, profiles, team):
+    def __init__(self, parent, profiles, team, library):
         super().__init__(parent)
         self.profiles = profiles
+        self.library = library
         self.setWindowTitle('Context Handoff · ' + team)
         self.resize(940, 740)
         layout = QVBoxLayout(self)
@@ -2025,6 +2027,7 @@ class ContextHandoffDialog(QDialog):
         layout.addWidget(self.status)
         row = QHBoxLayout()
         for title, action in [(T('Новый шаблон'), self.reset), (T('Открыть'), self.open_card),
+                              (T('Подобрать Skills'), self.select_skills),
                               (T('Проверить'), self.check), (T('Сохранить'), self.save),
                               (T('Копировать инструкцию'), self.copy), (T('Закрыть'), self.reject)]:
             row.addWidget(slim_btn(title, action))
@@ -2076,6 +2079,53 @@ class ContextHandoffDialog(QDialog):
             self.preview.clear()
             self.status.setText(str(exc))
             return None
+
+    def select_skills(self):
+        checked = self.check()
+        if not checked:
+            return
+        try:
+            card = checked["card"]
+            profile = self.selected()
+            result = skill_selector.recommend(profile, card, self.library)
+            dialog = QDialog(self)
+            dialog.setWindowTitle('Dynamic Skill Selector')
+            dialog.resize(780, 560)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Рекомендации по теме задачи. Обязательные и выбранные вручную Skills сохраняются.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            items = QListWidget()
+            layout.addWidget(items)
+            for row in result["candidates"]:
+                label = row["name"] + f" · {row['score']}"
+                if row["topics"]:
+                    label += " · " + ", ".join(row["topics"])
+                if not row["available"]:
+                    label += " · " + T('Отсутствует')
+                if row["pinned"] or row["manual"]:
+                    label += " · " + T('Обязательный / ручной')
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, row["name"])
+                item.setToolTip(row["description"])
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked if row["name"] in result["selected"] else Qt.CheckState.Unchecked)
+                if row["pinned"] or row["manual"] or not row["available"]:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                items.addItem(item)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            names = [items.item(i).data(Qt.ItemDataRole.UserRole) for i in range(items.count())
+                     if items.item(i).checkState() == Qt.CheckState.Checked]
+            updated = skill_selector.apply_selection(profile, card, result, names)
+            self.draft.setPlainText(json.dumps(updated, ensure_ascii=False, indent=2))
+            self.check()
+        except Exception as exc:
+            self.status.setText(str(exc))
 
     def save(self):
         result = self.check()
@@ -2312,7 +2362,7 @@ class TeamBuilderDialog(QDialog):
             return
         try:
             profiles = team_benchmark.profiles_for_team(self.snapshot, team)
-            ContextHandoffDialog(self, profiles, team["name"]).exec()
+            ContextHandoffDialog(self, profiles, team["name"], self.lib.get("library", [])).exec()
         except (ValueError, KeyError, RuntimeError) as exc:
             QMessageBox.warning(self, 'Context Handoff', str(exc))
 
