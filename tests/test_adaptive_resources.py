@@ -48,6 +48,18 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(r["runs"], 2)
             self.assertEqual(r["vram_mib"], 18000)
 
+    def test_invalid_token_count_is_not_a_recommendation(self):
+        identity = {"key": "a"*64, "alias": "model"}
+        identifier = "b"*32
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(a, "_folder", return_value=Path(td)), \
+             mock.patch.object(a, "fingerprint", return_value=identity):
+            a.sm._write_private_json(Path(td)/(identifier+".json"), {
+                "format": a.FORMAT, "identity": identity, "id": identifier,
+                "status": "measured", "prompt_tokens": None,
+                "measurement": {"recommended_vram_mib": 18000, "recommended_ram_mib": 1000}})
+            with self.assertRaises(ValueError):
+                a.recommend("model")
+
     def test_file_stamp_changes(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)/"model.gguf"

@@ -140,8 +140,8 @@ def calibrate(alias, need_vram, need_ram, expected_hash, *, progress=None):
             progress("Loading model and sampling host memory")
             multi.launch(alias)
             runtime = ab._identity(alias)
-            if runtime["backend"] != identity["backend"]:
-                raise RuntimeError("Unexpected backend")
+            if runtime["backend"] != identity["backend"] or runtime["context"] != identity["context"]:
+                raise RuntimeError("Unexpected backend or configured context")
             startup_sample = sample(identity["gpu_index"])
             samples.append(startup_sample)
             progress("Sampling one synthetic text request")
@@ -193,6 +193,8 @@ def recommend(alias):
             raise ValueError("Invalid calibration record")
         if r.get("status") != "measured":
             continue
+        if type(r.get("prompt_tokens")) is not int or r["prompt_tokens"] <= 0:
+            raise ValueError("Invalid calibration token count")
         m = r.get("measurement", {})
         if not isinstance(m, dict) or not all(type(m.get(k)) is int and 0 <= m[k] <= 1048576
                                               for k in ("recommended_vram_mib", "recommended_ram_mib")):
