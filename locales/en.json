@@ -880,6 +880,11 @@
     "Проверить бюджеты": "Check budgets",
     "Копировать инструкцию": "Copy instructions",
     "Максимальный бюджет": "Maximum budget",
-    "Модель или backend изменились. Обнови профиль.": "Model or backend changed. Reload the profile."
+    "Модель или backend изменились. Обнови профиль.": "Model or backend changed. Reload the profile.",
+    "Адресная карточка задачи: укажи цель, источники и критерии приёмки. Не добавляй секреты. Отправка в DreamTeam выполняется вручную.": "Addressed task card: specify goal, evidence and acceptance. Do not add secrets. Submit to DreamTeam manually.",
+    "Новый шаблон": "New template",
+    "Заменить текущий черновик шаблоном?": "Replace the current draft?",
+    "Получатель карточки не совпадает с выбранной ролью.": "Card recipient differs from the selected role.",
+    "Точное число токенов неизвестно": "Exact token count unknown"
   }
 }

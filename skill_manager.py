@@ -993,6 +993,24 @@ STARTER_SOURCES = (
 )
 
 
+# New distinct Skill: do not overwrite a user's existing handoff Skill.
+STUDIO_SKILLS["studio-shared-context-handoff"] = (
+    "Prepare targeted handoffs with a shared 32K context target and evidence preservation.",
+    """All roles may use the full available model window when needed; 32K is a shared target,
+not a guarantee or a per-role allocation. Use one inference request at a time.
+Create an addressed task with goal, revision, constraints, evidence references,
+acceptance criteria, dependencies and relevant assigned Skills. Do not copy full histories
+or unrelated logs. Ask for missing source or split work; never discard required evidence
+just to fit a soft budget. A reference is not proof; verify actual sources.
+Report output and unresolved risks on the exact revision. Do not treat a handoff
+as approval, a permission grant or an independent review.
+""",
+)
+STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
+    (*skills, "studio-shared-context-handoff") if name == "Оркестратор" else skills)))
+    for name, desc, instructions, skills in STUDIO_ROLES)
+
+
 def studio_skill_text(name):
     description, body = STUDIO_SKILLS[name]
     return f"---\nname: {name}\ndescription: {description}\n---\n\n{body}"
@@ -2868,6 +2886,11 @@ def workflow_text(snapshot, record):
         "when evidence cannot distinguish options. Simple obvious local fixes may skip research.",
         "Execute model requests sequentially (agents.max_parallel_llm_calls=1); dependencies may be independent "
         "but do not confuse independent tasks with simultaneous inference.",
+        "All specialists may use the full available model context; target a shared 32768-token window "
+        "if supported by the active server. Per-role targets are soft; never allocate a separate model "
+        "or hard-cap a role below the evidence needed. For each actual board task, provide an addressed "
+        "handoff with goal, revision, constraints, evidence references, acceptance, dependencies and "
+        "relevant assigned Skills. Request missing evidence or split work rather than silently truncate.",
         "For an implementation goal, use this dependency plan (not a fixed LLM invocation trace):",
     ]
     for stage in stages:

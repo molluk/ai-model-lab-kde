@@ -55,6 +55,7 @@ import image_tools
 import agent_benchmark
 import team_benchmark
 import context_budget
+import context_handoff
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1997,6 +1998,100 @@ class ContextBudgetDialog(QDialog):
             QApplication.clipboard().setText(context_budget.launch_command(self.snapshot, self.team, self.plan))
 
 
+class ContextHandoffDialog(QDialog):
+    def __init__(self, parent, profiles, team):
+        super().__init__(parent)
+        self.profiles = profiles
+        self.setWindowTitle('Context Handoff · ' + team)
+        self.resize(940, 740)
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Адресная карточка задачи: укажи цель, источники и критерии приёмки. Не добавляй секреты. Отправка в DreamTeam выполняется вручную.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.recipient = QComboBox()
+        for p in profiles:
+            self.recipient.addItem(p.get("display_name", p["key"]), p["key"])
+        layout.addWidget(self.recipient)
+        self.assigned = QLabel()
+        self.assigned.setWordWrap(True)
+        layout.addWidget(self.assigned)
+        self.draft = QPlainTextEdit()
+        layout.addWidget(self.draft, 3)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 2)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        row = QHBoxLayout()
+        for title, action in [(T('Новый шаблон'), self.reset), (T('Открыть'), self.open_card),
+                              (T('Проверить'), self.check), (T('Сохранить'), self.save),
+                              (T('Копировать инструкцию'), self.copy), (T('Закрыть'), self.reject)]:
+            row.addWidget(slim_btn(title, action))
+        layout.addLayout(row)
+        self.recipient.currentIndexChanged.connect(self.show_skills)
+        self.draft.textChanged.connect(self.preview.clear)
+        self.reset()
+
+    def selected(self):
+        return next(p for p in self.profiles if p["key"] == self.recipient.currentData())
+
+    def show_skills(self, *_):
+        self.assigned.setText('Skills: ' + ', '.join(self.selected()["skills"]))
+
+    def reset(self):
+        if self.draft.toPlainText() and QMessageBox.question(self, 'Context Handoff',
+                T('Заменить текущий черновик шаблоном?')) != QMessageBox.StandardButton.Yes:
+            return
+        self.show_skills()
+        self.draft.setPlainText(json.dumps(context_handoff.template(self.selected()),
+                                           ensure_ascii=False, indent=2))
+        self.status.clear()
+
+    def open_card(self):
+        if self.draft.toPlainText() and QMessageBox.question(self, 'Context Handoff',
+                T('Заменить текущий черновик шаблоном?')) != QMessageBox.StandardButton.Yes:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, T('Открыть'), str(core.HOME / '.local/share/ai-model-lab/task-handoffs'),
+                                              'JSON (*.json)')
+        if not path:
+            return
+        try:
+            card = context_handoff.read(path, self.profiles)
+            self.recipient.setCurrentIndex(self.recipient.findData(card["recipient"]))
+            self.draft.setPlainText(json.dumps(card, ensure_ascii=False, indent=2))
+            self.check()
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def check(self):
+        try:
+            result = context_handoff.render(json.loads(self.draft.toPlainText()), self.profiles)
+            if result["card"]["recipient"] != self.recipient.currentData():
+                raise ValueError(T('Получатель карточки не совпадает с выбранной ролью.'))
+            self.preview.setPlainText(result["text"])
+            self.status.setText(f"{result['utf8_bytes']} bytes · " + T('Точное число токенов неизвестно'))
+            return result
+        except Exception as exc:
+            self.preview.clear()
+            self.status.setText(str(exc))
+            return None
+
+    def save(self):
+        result = self.check()
+        if result:
+            try:
+                path = context_handoff.save(result["card"], self.profiles)
+                self.status.setText(T('Сохранено') + ' · ' + str(path))
+            except Exception as exc:
+                self.status.setText(str(exc))
+
+    def copy(self):
+        result = self.check()
+        if result:
+            QApplication.clipboard().setText(result["text"])
+
+
 class TeamBuilderDialog(QDialog):
     """Native DreamTeam saved teams, ordered member list, portable bundles."""
     def reject(self):
@@ -2049,7 +2144,8 @@ class TeamBuilderDialog(QDialog):
             [(T('Включить карьерный аудит'), self.enable_career_audit),
              (T('Порядок работы команды'), self.copy_workflow),
              (T('Полный состав разработки'), self.full_roster)],
-            [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget)],
+            [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget),
+             ('Context Handoff', self.open_context_handoff)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -2209,6 +2305,16 @@ class TeamBuilderDialog(QDialog):
             self.preview.setPlainText(text)
             QApplication.clipboard().setText(text)
             self.status.setText(T('Порядок работы скопирован'))
+
+    def open_context_handoff(self):
+        team = self.selected()
+        if not team:
+            return
+        try:
+            profiles = team_benchmark.profiles_for_team(self.snapshot, team)
+            ContextHandoffDialog(self, profiles, team["name"]).exec()
+        except (ValueError, KeyError, RuntimeError) as exc:
+            QMessageBox.warning(self, 'Context Handoff', str(exc))
 
     def open_context_budget(self):
         team = self.selected()

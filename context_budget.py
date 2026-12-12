@@ -19,6 +19,7 @@ import skill_manager as sm
 import team_benchmark as tb
 
 FORMAT = "ai-model-lab/context-budget-v1"
+SHARED_WINDOW_TARGET = 32768
 MIN_TOTAL = 2048
 MAX_TOTAL = 262144
 DEFAULTS = {
@@ -247,13 +248,18 @@ def build_plan(team, profiles, server, saved=None, evidence=None, edits=None):
         raise ValueError("No roles")
     return {"team": team, "server": dict(server), "roles": roles,
             "max_target": max(r["total"] for r in roles),
-            "mode": "advisory_sequential", "parallel_calls": 1}
+            "mode": "advisory_sequential", "parallel_calls": 1,
+            "shared_window_target": SHARED_WINDOW_TARGET,
+            "shared_window_verified": bool(_positive(server.get("slot_context")) and
+                                          server["slot_context"] >= SHARED_WINDOW_TARGET)}
 
 
 def policy_text(plan):
     lines = [
         "Context budgets (advisory targets, tokens per full request; not runtime enforcement).",
         "One LLM call at a time. Do not create separate model replicas for roles.",
+        "Every role can use the full available model window if needed; shared target 32768 tokens "
+        "if supported by the active server. The role-specific targets below are soft, not hard caps.",
         "Keep mandatory task requirements, evidence, contracts and acceptance criteria. "
         "Pass a task-local handoff with relevant file/symbol references, verified facts, decisions, "
         "open questions and checks; do not copy entire conversation histories.",
