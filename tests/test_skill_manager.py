@@ -561,7 +561,8 @@ class SkillManagerTests(unittest.TestCase):
             with mock.patch.object(sm, "roles", return_value=snapshot), \
                  mock.patch.object(sm, "library", return_value=lib), \
                  mock.patch.object(sm, "set_agent_skills") as save:
-                sm.attach_reviewed_external(snapshot, "developer", reviewed)
+                with mock.patch.object(sm, "ensure_skill_capacity", return_value={"applied": 46}):
+                    sm.attach_reviewed_external(snapshot, "developer", reviewed)
                 save.assert_called_once_with(snapshot, "developer", ["keep", name])
                 save.reset_mock()
                 (folder / "SKILL.md").write_text("Changed")
@@ -714,6 +715,22 @@ class SkillManagerTests(unittest.TestCase):
             req.assert_called_once_with("GET", "/api/sessions/active")
         with self.assertRaises(ValueError):
             sm.session_execution_settings("../invalid")
+
+    def test_skill_capacity_uses_distinct_team_assignments(self):
+        snap = self.full_roster_fixture()
+        for role in snap["catalog"]:
+            role["skills"] = list(sm.studio_assignments()[role["key"]])
+        snap["teams"] = [{"name": "Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
+        plan = sm.skill_capacity_plan(snap, 40)
+        self.assertEqual(plan["required"], 41)
+        self.assertEqual(plan["target"], 46)
+        self.assertEqual(sm.skill_capacity_plan(snap, 80)["target"], 80)
+        settings = {"settings": {"skills": {"max_attached": 40, "install": False}}}
+        updated = {"settings": {"skills": {"max_attached": 46, "install": False}}}
+        with mock.patch.object(sm, "team_snapshot", return_value=snap), \
+             mock.patch.object(sm, "request", side_effect=[settings, settings, {}, updated]) as req:
+            self.assertEqual(sm.ensure_skill_capacity()["applied"], 46)
+            self.assertIn(mock.call("PUT", "/api/settings", updated), req.call_args_list)
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

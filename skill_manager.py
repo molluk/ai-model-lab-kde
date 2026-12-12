@@ -2483,6 +2483,7 @@ def apply_studio_profiles():
         _commit_teams(snapshot, teams)
         report["teams_updated"] = changed
         report["presets"] = install_team_presets()
+        report["skill_capacity"] = ensure_skill_capacity()
         if report["presets"]["unavailable"]:
             report["status"] = "partial"
     except Exception as exc:
@@ -2607,7 +2608,13 @@ def attach_reviewed_external(snapshot, key, selection):
             raise RuntimeError("Skill content or availability changed; review again: " + name)
     role = next(r for r in current["catalog"] if r["key"] == key)
     names = list(dict.fromkeys([*(role.get("skills") or []), *selection]))
-    return set_agent_skills(current, key, names)
+    result = set_agent_skills(current, key, names)
+    # Assignment is already saved; capacity adjustment is a separate operation.
+    # Surface partial success rather than pretending the assignment was rolled back.
+    try:
+        return {"assignment": result, "skill_capacity": ensure_skill_capacity()}
+    except Exception as exc:
+        return {"assignment": result, "status": "partial", "capacity_error": str(exc)}
 
 
 # Incoming audit candidates live OUTSIDE the private HR workspace. An agent
@@ -2828,7 +2835,9 @@ def dashboard_view(data):
             "assigned_total": len(owned), "done": sum(t["status"] == "done" for t in owned),
             "reviews_waiting": reviews,
         })
+    attached = data.get("skills")
     return {"agents": agents, "tasks": rows,
+            "attached_skill_count": len(attached) if isinstance(attached, list) else None,
             "mode": swarm.get("mode"), "paused": swarm.get("paused"),
             "auto_reply": swarm.get("auto_reply"), "independent_review": swarm.get("independent_review"),
             "clarify": swarm.get("clarify"), "tracing": swarm.get("tracing"),
@@ -2870,7 +2879,7 @@ def set_sequential_execution(expected):
     return {"max_parallel_llm_calls": 1, "scope": "global default; existing session overrides may differ"}
 
 
-def session_execution_settings(sid):
+def _session_config(sid):
     if not isinstance(sid, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", sid):
         raise ValueError("Invalid session ID")
     response = request("GET", "/api/sessions/" + sid)
@@ -2878,7 +2887,11 @@ def session_execution_settings(sid):
     if (not isinstance(summary, dict) or not isinstance(config, dict) or
             summary.get("id") != sid or summary.get("config_error")):
         raise RuntimeError("Effective DreamTeam session configuration unavailable")
-    return _execution_value(config)
+    return config
+
+
+def session_execution_settings(sid):
+    return _execution_value(_session_config(sid))
 
 
 def dashboard_trace_view(stats, recent):
@@ -2918,8 +2931,71 @@ def session_trace_report(sid):
 def session_dashboard_extended(sid):
     state = session_dashboard(sid)
     try:
-        state["max_parallel_llm_calls"] = session_execution_settings(sid)
+        config = _session_config(sid)
+        state["max_parallel_llm_calls"] = _execution_value(config)
+        state["max_attached_skills"] = _skill_capacity_value(config)
     except (RuntimeError, ValueError, OSError) as exc:
-        state["max_parallel_llm_calls"] = None
+        state.setdefault("max_parallel_llm_calls", None)
+        state["max_attached_skills"] = None
         state["execution_error"] = str(exc)
     return state
+
+
+SKILL_CAPACITY_RESERVE = 5
+SKILL_CAPACITY_AUTO_MAX = 128
+
+
+def _skill_capacity_value(settings):
+    value = settings.get("skills", {}).get("max_attached")
+    if type(value) is not int or value < 1:
+        raise RuntimeError("DreamTeam does not expose skills.max_attached")
+    return value
+
+
+def skill_capacity_plan(snapshot, current):
+    """Calculate maximum distinct skills of a saved team, not library size."""
+    if type(current) is not int or current < 1:
+        raise ValueError("Invalid current Skill capacity")
+    counts = {}
+    for team in snapshot["teams"]:
+        resolved = resolve_team(snapshot, team)
+        if resolved["missing"] or resolved["hidden"]:
+            continue
+        counts[team["name"]] = len({name for role in resolved["roles"]
+                                    for name in (role.get("skills") or [])})
+    # Include the available full roster even before its presets are created.
+    full = resolve_team(snapshot, {"name": "Full", "roles": list(FULL_DEVELOPMENT_ROSTER)})
+    full_count = None
+    if not full["missing"] and not full["hidden"]:
+        full_count = len({name for role in full["roles"] for name in (role.get("skills") or [])})
+    needed = max([full_count or 0, *counts.values()])
+    target = max(current, needed + SKILL_CAPACITY_RESERVE if needed else current)
+    return {"current": current, "required": needed, "target": target,
+            "full_roster": full_count, "teams": counts}
+
+
+def skill_capacity_status():
+    settings = request("GET", "/api/settings").get("settings", {})
+    return skill_capacity_plan(team_snapshot(), _skill_capacity_value(settings))
+
+
+def ensure_skill_capacity(expected=None):
+    plan = skill_capacity_status()
+    if expected is not None and plan != expected:
+        raise RuntimeError("Team Skill capacity changed; refresh and retry")
+    if plan["target"] == plan["current"]:
+        return dict(plan, applied=plan["current"])
+    if plan["target"] > SKILL_CAPACITY_AUTO_MAX:
+        raise RuntimeError("Skill capacity exceeds automatic limit 128; curate role Skills or change manually")
+    settings = request("GET", "/api/settings").get("settings", {})
+    if _skill_capacity_value(settings) != plan["current"]:
+        raise RuntimeError("DreamTeam Skill capacity changed; refresh and retry")
+    if skill_capacity_plan(team_snapshot(), plan["current"]) != plan:
+        raise RuntimeError("DreamTeam team assignments changed; refresh and retry")
+    section = dict(settings["skills"])
+    section["max_attached"] = plan["target"]
+    request("PUT", "/api/settings", {"settings": {"skills": section}})
+    actual = _skill_capacity_value(request("GET", "/api/settings").get("settings", {}))
+    if actual != plan["target"]:
+        raise RuntimeError("Skill capacity readback differs")
+    return dict(plan, applied=actual)

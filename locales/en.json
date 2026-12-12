@@ -814,6 +814,12 @@
     "Последние 100 трасс": "Latest 100 traces",
     "Вызовы": "Calls",
     "Лимит LLM сессии: ": "Session LLM limit: ",
-    "Сессия не в однопоточном режиме.": "Session is not in sequential mode."
+    "Сессия не в однопоточном режиме.": "Session is not in sequential mode.",
+    "Лимит Skills команды": "Team Skill capacity",
+    "Текущий лимит: ": "Current limit: ",
+    "Нужно для состава: ": "Required for roster: ",
+    "Рекомендуемый лимит: ": "Recommended limit: ",
+    "Увеличить лимит Skills с сохранением остальных настроек?": "Increase Skill capacity while preserving other settings?",
+    "Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса и достаточный лимит Skills в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.": "Install first-party Skills, extend roles and teams, set one LLM request and sufficient Skill capacity in DreamTeam? Models, custom instructions and third-party Skills are preserved."
   }
 }

@@ -509,7 +509,7 @@ class SkillManagerDialog(QDialog):
             self.run_job(skill_manager.install_studio_skills, self.show_import_report)
 
     def apply_profiles(self):
-        if self.confirmed(T('Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.')):
+        if self.confirmed(T('Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса и достаточный лимит Skills в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.')):
             self.run_job(skill_manager.apply_studio_profiles, self.show_import_report)
 
     def profile_matrix(self):
@@ -884,7 +884,7 @@ class AgentCatalogDialog(QDialog):
         self.run_job(lambda: skill_manager.agent_memory_workspace(p["key"]), done)
 
     def apply_profiles(self):
-        if self.confirmed(T('Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.')):
+        if self.confirmed(T('Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса и достаточный лимит Skills в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.')):
             self.run_job(skill_manager.apply_studio_profiles, self.refresh)
 
     def profile_matrix(self):
@@ -1505,6 +1505,8 @@ class AgentDashboardDialog(QDialog):
         text += " · " + T('Лимит LLM сессии: ') + (str(limit) if limit is not None else "—")
         if limit is not None and limit != 1:
             text += "\n" + T('Сессия не в однопоточном режиме.')
+        attached, capacity = state.get("attached_skill_count"), state.get("max_attached_skills")
+        text += " · Skills: " + (str(attached) if attached is not None else "—") + "/" + (str(capacity) if capacity is not None else "—")
         if state.get("execution_error"):
             text += "\n" + state["execution_error"]
         if state["paused"]:
@@ -3537,6 +3539,7 @@ class Window(QMainWindow):
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
         layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
         layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
+        layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
         layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
         layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         self.refresh_agent_tools()
@@ -3550,6 +3553,24 @@ class Window(QMainWindow):
 
     def open_agent_dashboard(self):
         AgentDashboardDialog(self).exec()
+
+    def skill_capacity(self):
+        def done(ok, text):
+            if not ok:
+                return
+            try:
+                plan = json.loads(text)
+                message = T('Текущий лимит: ') + str(plan["current"]) + "\n" + T('Нужно для состава: ') + str(plan["required"])
+            except Exception as exc:
+                QMessageBox.warning(self, 'Skills', str(exc))
+                return
+            message += "\n" + T('Рекомендуемый лимит: ') + str(plan["target"])
+            if plan["target"] == plan["current"]:
+                QMessageBox.information(self, 'Skills', message)
+                return
+            if QMessageBox.question(self, 'Skills', message + "\n" + T('Увеличить лимит Skills с сохранением остальных настроек?')) == QMessageBox.StandardButton.Yes:
+                self.async_call('Skills', lambda: json.dumps(skill_manager.ensure_skill_capacity(plan), ensure_ascii=False))
+        self.async_call('Skills', lambda: json.dumps(skill_manager.skill_capacity_status(), ensure_ascii=False), after=done)
 
     def sequential_agents(self):
         def loaded(value):
