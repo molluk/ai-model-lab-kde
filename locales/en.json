@@ -992,6 +992,22 @@
     "Выбери отчёт Agent, Team или Delivery Benchmark.": "Choose an Agent, Team or Delivery Benchmark report.",
     "Загрузить кандидат из файла": "Load candidate from file",
     "Выбери обычный файл Skill.": "Choose a regular Skill file.",
-    "Черновик загружен; проверь содержимое перед сохранением.": "Draft loaded; review the contents before saving."
+    "Черновик загружен; проверь содержимое перед сохранением.": "Draft loaded; review the contents before saving.",
+    "Импорт из каталогов…": "Import from directories…",
+    "Проверить каталоги…": "Review directories…",
+    "Добавить профиль Ultra": "Add Ultra profile",
+    "Управление Pi Office Bridge": "Manage Pi Office Bridge",
+    "Глобальная ссылка Pi Office Bridge. Установка и удаление не меняют настройки Pi. Перезапусти Pi после изменения.": "Global Pi Office Bridge link. Installation and removal do not change Pi settings. Restart Pi after changes.",
+    "Чужое расширение: не изменяется": "External extension: left untouched",
+    "Установить глобальную ссылку Pi Office Bridge?": "Install the global Pi Office Bridge link?",
+    "Удалить только собственную ссылку Pi Office Bridge?": "Remove only the owned Pi Office Bridge link?",
+    "Каталоги сканирования": "Scan directories",
+    "Выбранные каталоги заменяют стандартные только для этой проверки. При ограниченном сканировании удаление отсутствующих профилей недоступно.": "Selected directories replace the defaults for this scan only. Missing-profile removal is unavailable during a restricted scan.",
+    "Добавить каталог": "Add directory",
+    "Удалить из списка": "Remove from list",
+    "Выбери хотя бы один доступный каталог.": "Choose at least one accessible directory.",
+    "Добавить или обновить стандартный профиль Ultra? Пользовательские настройки сохраняются; модель не запускается.": "Add or update the default Ultra profile? User settings are preserved; the model will not start.",
+    "Сначала останови управляемые модели.": "Stop managed models first.",
+    "При ограниченном сканировании удаление отсутствующих профилей недоступно.": "Missing-profile removal is unavailable during a restricted scan."
   }
 }

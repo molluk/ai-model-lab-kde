@@ -66,6 +66,7 @@ import model_switch
 import adaptive_resources
 import dreamteam_integration
 import skill_optimization
+import pi_bridge_manager
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -4745,6 +4746,9 @@ class Window(QMainWindow):
             (T('✎ Изменить'), self.open_selected_in_editor),
             (T('🔎 Найти GGUF / STRATA'), self.import_local_models),
             (T('🛠 Профили'), self.maintain_model_profiles),
+            (T('Импорт из каталогов…'), lambda: self.scan_custom_roots(False)),
+            (T('Проверить каталоги…'), lambda: self.scan_custom_roots(True)),
+            (T('Добавить профиль Ultra'), self.install_ultra_from_gui),
         ]
         for n, (title, handler) in enumerate(controls):
             action = slim_btn(title, handler, primary=(n == 0), danger=(n == 2))
@@ -5428,6 +5432,7 @@ class Window(QMainWindow):
             item.addWidget(self.create_browser_mode_combo(sid))
             l.addWidget(group)
 
+        l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
         l.addWidget(self.build_agent_tools())
 
         custom_box = QGroupBox(T('Пользовательские AI-сервисы'))
@@ -5457,6 +5462,51 @@ class Window(QMainWindow):
         l.addWidget(btn(T('⏹ Остановить ВСЕ управляемые AI-сервисы'), self.stop_all, danger=True))
         self.refresh_custom_services()
         return w
+
+    def manage_pi_bridge(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Pi Office Bridge')
+        dialog.resize(660, 360)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(T('Глобальная ссылка Pi Office Bridge. Установка и удаление не меняют настройки Pi. Перезапусти Pi после изменения.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        status = QPlainTextEdit()
+        status.setReadOnly(True)
+        layout.addWidget(status)
+        def refresh():
+            try:
+                target = pi_bridge_manager.extension_target()
+                source = pi_bridge_manager.bridge_file()
+                owned = pi_bridge_manager.is_bridge_installed()
+                state = (T('Установлен') if owned else
+                         T('Чужое расширение: не изменяется') if target.exists() or target.is_symlink()
+                         else T('Не установлен'))
+                status.setPlainText(state + '\n' + str(source) + '\n' + str(target))
+            except (OSError, ValueError, RuntimeError) as exc:
+                status.setPlainText(str(exc))
+        def change(install):
+            question = (T('Установить глобальную ссылку Pi Office Bridge?') if install else
+                        T('Удалить только собственную ссылку Pi Office Bridge?'))
+            if QMessageBox.question(dialog, 'Pi Office Bridge', question) != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                if install:
+                    pi_bridge_manager.install_global()
+                else:
+                    pi_bridge_manager.uninstall_global()
+                refresh()
+            except (OSError, ValueError, RuntimeError) as exc:
+                QMessageBox.warning(dialog, 'Pi Office Bridge', str(exc))
+                refresh()
+        row = QHBoxLayout()
+        row.addWidget(slim_btn(T('Обновить'), refresh))
+        row.addWidget(slim_btn(T('Установить'), lambda: change(True)))
+        row.addWidget(slim_btn(T('Удалить'), lambda: change(False)))
+        row.addWidget(slim_btn(T('Закрыть'), dialog.accept))
+        layout.addLayout(row)
+        refresh()
+        dialog.exec()
 
     def build_agent_tools(self):
         group = QGroupBox(T('Инструменты агентов'))
@@ -8159,7 +8209,67 @@ class Window(QMainWindow):
             QMessageBox.warning(self,T('Ошибка профиля'),str(exc))
             return False
 
-    def maintain_model_profiles(self):
+    def scan_custom_roots(self, maintenance):
+        """Choose multiple existing roots for a single scan; do not persist them."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Каталоги сканирования'))
+        dialog.resize(760, 420)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(T('Выбранные каталоги заменяют стандартные только для этой проверки. При ограниченном сканировании удаление отсутствующих профилей недоступно.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        items = QListWidget()
+        layout.addWidget(items)
+        def add():
+            path = QFileDialog.getExistingDirectory(dialog, T('Добавить каталог'), str(core.HOME))
+            if path:
+                canonical = str(Path(path).resolve())
+                if canonical not in [items.item(i).text() for i in range(items.count())]:
+                    items.addItem(canonical)
+        def remove():
+            if items.currentRow() >= 0:
+                items.takeItem(items.currentRow())
+        row = QHBoxLayout()
+        row.addWidget(slim_btn(T('Добавить каталог'), add))
+        row.addWidget(slim_btn(T('Удалить из списка'), remove))
+        layout.addLayout(row)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        roots = [items.item(i).text() for i in range(items.count())]
+        if not roots or any(not Path(p).is_dir() for p in roots):
+            QMessageBox.warning(self, T('Каталоги сканирования'), T('Выбери хотя бы один доступный каталог.'))
+            return
+        if maintenance:
+            self.maintain_model_profiles(roots=roots)
+        else:
+            self.import_local_models(roots=roots)
+
+    def install_ultra_from_gui(self):
+        if self.editor_dirty and not self.confirm_discard_or_save():
+            return
+        if QMessageBox.question(self, 'STRATA', T('Добавить или обновить стандартный профиль Ultra? Пользовательские настройки сохраняются; модель не запускается.')) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            with resource_scheduler._admission_lock():
+                if core.verified('llama') or any(s.get('alive') or s.get('launch_pending') or
+                        s.get('launch_unconfirmed') or s.get('validation_pending') or s.get('state') == 'starting'
+                        for s in multi.all_states().values()):
+                    raise RuntimeError(T('Сначала останови управляемые модели.'))
+                result = backend_manager.install_ultra_profile()
+            self.cfg = core.config()
+            self.editor_dirty = False
+            self.editor_current_alias = None
+            self.populate_settings_tree()
+            self.populate_model_tree()
+            QMessageBox.information(self, 'STRATA', result)
+        except Exception as exc:
+            QMessageBox.warning(self, 'STRATA', str(exc))
+
+    def maintain_model_profiles(self, *, roots=None):
         """Preview every edit and removal; never modify GGUF files."""
         if self.editor_dirty and not self.confirm_discard_or_save():
             return
@@ -8175,7 +8285,7 @@ class Window(QMainWindow):
                 return
             # Re-read from disk instead of a possibly stale GUI cache.
             actual = core.config()
-            plan = model_maintenance.plan_maintenance(actual)
+            plan = model_maintenance.plan_maintenance(actual, roots=roots)
         except Exception as exc:
             QMessageBox.warning(self, T('Анализ профилей'), str(exc))
             return
@@ -8231,7 +8341,9 @@ class Window(QMainWindow):
         missing_box = QCheckBox(T(
             'Также удалить профили с отсутствующим GGUF (файлы моделей не затрагивать)'
         ))
-        missing_box.setEnabled(bool(missing))
+        missing_box.setEnabled(bool(missing) and roots is None)
+        if roots is not None:
+            missing_box.setToolTip(T('При ограниченном сканировании удаление отсутствующих профилей недоступно.'))
         missing_box.setChecked(False)
         layout.addWidget(missing_box)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
@@ -8244,15 +8356,20 @@ class Window(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            # Protect against updates made by another process since preview.
-            if core.config() != actual:
-                raise RuntimeError(T('models.json изменён после анализа; запусти проверку снова.'))
-            data = model_maintenance.apply_selection(
-                plan, remove_missing=missing_box.isChecked(),
-                remove_duplicates=duplicate_box.isChecked())
-            if data == actual:
-                return
-            backup = model_catalog.save_config(core.MODELS, data)
+            # Recheck lifecycle and config under the cooperating admission lock.
+            with resource_scheduler._admission_lock():
+                if core.verified('llama') or any(s.get('alive') or s.get('launch_pending') or
+                        s.get('launch_unconfirmed') or s.get('validation_pending') or s.get('state') == 'starting'
+                        for s in multi.all_states().values()):
+                    raise RuntimeError(T('Сначала останови управляемые модели.'))
+                if core.config() != actual:
+                    raise RuntimeError(T('models.json изменён после анализа; запусти проверку снова.'))
+                data = model_maintenance.apply_selection(
+                    plan, remove_missing=roots is None and missing_box.isChecked(),
+                    remove_duplicates=duplicate_box.isChecked())
+                if data == actual:
+                    return
+                backup = model_catalog.save_config(core.MODELS, data)
             self.cfg = data
             self.editor_loading = False
             self.editor_dirty = False
@@ -8267,12 +8384,13 @@ class Window(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, T('Обновление профилей'), str(exc))
 
-    def import_local_models(self):
-        """Preview and import both Censored/Uncensored folders without touching GGUF."""
+    def import_local_models(self, *, roots=None):
+        """Preview and import local model folders without touching GGUF."""
         if self.editor_dirty and not self.confirm_discard_or_save():
             return
         try:
-            plan = model_catalog.plan_import(self.cfg)
+            actual = core.config()
+            plan = model_catalog.plan_import(actual, roots=roots)
         except Exception as exc:
             QMessageBox.warning(self, T('Поиск GGUF / STRATA'), str(exc))
             return
@@ -8307,7 +8425,10 @@ class Window(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
-            backup = model_catalog.save_config(core.MODELS, plan['config'])
+            with resource_scheduler._admission_lock():
+                if core.config() != actual:
+                    raise RuntimeError(T('models.json изменён после анализа; запусти проверку снова.'))
+                backup = model_catalog.save_config(core.MODELS, plan['config'])
             self.cfg = plan['config']
             self.editor_dirty = False
             self.editor_current_alias = None
