@@ -5477,18 +5477,19 @@ class Window(QMainWindow):
             note = QLabel(T('Диагностика не меняет процессы. Восстановление записи или снятие резерва требует проверки и подтверждения.'))
             note.setWordWrap(True)
             layout.addWidget(note)
-            table = QTableWidget(len(rows), 5)
-            table.setHorizontalHeaderLabels([T('Тип'), 'ID', T('Статус'), 'PID', T('Ошибка')])
+            table = QTableWidget(len(rows), 6)
+            table.setHorizontalHeaderLabels([T('Тип'), 'ID', T('Статус'), 'PID', T('Оставшиеся PID'), T('Ошибка')])
             labels = {'owned': T('Владение подтверждено'), 'stopped': T('Остановлен'),
                       'not_verified': T('Владение не подтверждено'),
                       'launch_unconfirmed': T('Неподтверждённый запуск'),
                       'unconfirmed': T('Состояние runtime неизвестно'),
-                      'record_error': T('Ошибка runtime-записи')}
+                      'record_error': T('Ошибка runtime-записи'),
+                      'session_remaining': T('Остались процессы сессии')}
             kinds = {'model': T('Модель'), 'service': T('Сервис'), 'custom': T('Пользовательский сервис')}
             for index, row in enumerate(rows):
                 values = [kinds.get(row['kind'], row['kind']), row['id'],
                           labels.get(row['state'], row['state']), row.get('pid', ''),
-                          row.get('error', '')]
+                          ', '.join(map(str, row.get('remaining_pids', []))), row.get('error', '')]
                 for column, value in enumerate(values):
                     table.setItem(index, column, QTableWidgetItem(str(value)))
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

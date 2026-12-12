@@ -36,10 +36,15 @@ def inventory():
                 row['state'] = 'owned'
             elif meta.get('backend_kind') == 'strata-cli' and meta.get('owner_id'):
                 row['state'] = 'unconfirmed'
-            elif meta.get('state') == 'stopped':
-                row['state'] = 'stopped'
             else:
-                row['state'] = 'not_verified'
+                remaining = core.remaining_session(meta)
+                if remaining:
+                    row['state'] = 'session_remaining'
+                    row['remaining_pids'] = remaining
+                elif meta.get('state') == 'stopped':
+                    row['state'] = 'stopped'
+                else:
+                    row['state'] = 'not_verified'
             pid = meta.get('pid')
             if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:
                 row['pid'] = pid
@@ -70,7 +75,7 @@ def inventory():
 
 
 def unresolved(rows):
-    return [row for row in rows if row['state'] in ('launch_unconfirmed', 'unconfirmed', 'record_error')]
+    return [row for row in rows if row['state'] in ('launch_unconfirmed', 'unconfirmed', 'record_error', 'session_remaining')]
 
 
 def _target(kind, ident):
@@ -86,22 +91,7 @@ def _target(kind, ident):
 
 
 def session_members(session):
-    """Report processes in a saved session without sending any signals.
-
-    An unreadable proc entry is not evidence that the session is empty.
-    """
-    found = []
-    for entry in Path('/proc').iterdir():
-        if not entry.name.isdecimal():
-            continue
-        try:
-            fields = (entry / 'stat').read_text().rsplit(') ', 1)[1].split()
-            if int(fields[3]) == session and fields[0] != 'Z':
-                found.append(int(entry.name))
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-    return sorted(found)
-
+    return core.session_members(session)
 
 def _plan(kind, ident, path, verify):
     intent = core.pending_launch(path)

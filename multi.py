@@ -315,6 +315,11 @@ def active_instances():
 
 def check_local_journals(alias, port):
     # All launch paths call this while holding the shared instances lock.
+    # A dead leader does not release the port while workers remain.
+    for record in INSTANCES.glob('*.json'):
+        previous = core.runtime_record(record)
+        if (record.stem == alias or previous.get('port') == port) and not owned(previous):
+            core.require_empty_session(previous)
     for journal in INSTANCES.glob('.*.json.launch'):
         name = journal.name[1:-len('.json.launch')]
         validate_alias(name)
@@ -647,6 +652,7 @@ def stop(alias, *, expected_identity=None):
         )
         return f'{alias}: STRATA runtime {state["strata_profile"]} остановлен'
     if not state.get('managed') or not state.get('alive'):
+        core.require_empty_session(core.runtime_record(meta_path(alias)))
         return f'{alias}: управляемый запущенный процесс не обнаружен'
     pid = int(state['pid'])
     try:
@@ -662,10 +668,12 @@ def stop(alias, *, expected_identity=None):
         finally:
             os.close(fd)
     except ProcessLookupError:
+        core.require_empty_session(state)
         record_if_current(alias, state, state='stopped')
         return f'{alias}: процесс уже завершился'
     for _ in range(60):
         if not owned(state):
+            core.require_empty_session(state)
             with locked():
                 child = _CHILDREN.get(alias)
                 if child is not None and child.pid == pid and same_lease(metadata(alias), state):

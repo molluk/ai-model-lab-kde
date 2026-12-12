@@ -1033,6 +1033,8 @@
     "Восстановить подтверждённую runtime-запись": "Restore verified runtime record",
     "Снять резерв завершённого запуска": "Release completed launch reservation",
     "Процессы не запускаются и не останавливаются. Применить проверенный план?": "No processes will be started or stopped. Apply the verified plan?",
-    "Восстановление runtime": "Runtime recovery"
+    "Восстановление runtime": "Runtime recovery",
+    "Оставшиеся PID": "Remaining PIDs",
+    "Остались процессы сессии": "Session processes remain"
   }
 }

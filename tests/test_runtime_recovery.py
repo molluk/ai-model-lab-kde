@@ -107,6 +107,41 @@ class RecoveryInventoryTests(unittest.TestCase):
                 runtime_recovery.resolution_plan('custom', 'test')
             self.assertEqual(core.runtime_record(path)['pid'], 999)
 
+    def test_session_remaining_blocks_duplicate_and_full_exit_inventory(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)), mock.patch.object(multi, 'INSTANCES', Path(td) / 'instances'), mock.patch.object(custom_services, 'STATE_DIR', Path(td) / 'custom'):
+            path = core.pid_file('office')
+            saved = {'service': 'office', 'pid': 123, 'ticks': 42,
+                     'exe': '/bin/python', 'boot_id': core.boot_id(), 'session_id': 123}
+            core.atomic_json(path, saved)
+            with mock.patch.object(core, 'verified', return_value=None), mock.patch.object(core, 'session_members', return_value=[456]) as scan:
+                rows = runtime_recovery.inventory()
+                self.assertEqual(rows[0]['state'], 'session_remaining')
+                self.assertEqual(rows[0]['remaining_pids'], [456])
+                self.assertEqual(runtime_recovery.unresolved(rows), rows)
+                with self.assertRaisesRegex(RuntimeError, 'live processes'):
+                    core.begin_local_launch(path)
+                with self.assertRaisesRegex(RuntimeError, 'live processes'):
+                    core.stop('office')
+                self.assertEqual(core.runtime_record(path), saved)
+                scan.assert_called_with(123)
+
+    def test_previous_boot_does_not_claim_current_session(self):
+        with mock.patch.object(core, 'boot_id', return_value='new'), mock.patch.object(core, 'session_members') as scan:
+            self.assertEqual(core.remaining_session({'boot_id': 'old', 'pid': 123}), [])
+            scan.assert_not_called()
+
+    def test_session_probe_failure_is_not_success(self):
+        with mock.patch.object(core, 'boot_id', return_value='boot'), mock.patch.object(core, 'session_members', side_effect=PermissionError('proc')):
+            with self.assertRaises(PermissionError):
+                core.require_empty_session({'boot_id': 'boot', 'pid': 123})
+
+    def test_model_reserves_port_until_workers_exit(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(multi, 'INSTANCES', Path(td)), mock.patch.object(multi, 'owned', return_value=False), mock.patch.object(core, 'session_members', return_value=[456]):
+            core.atomic_json(multi.meta_path('old'), {'pid': 123, 'boot_id': core.boot_id(), 'port': 8091})
+            with self.assertRaisesRegex(RuntimeError, 'live processes'):
+                multi.check_local_journals('new', 8091)
+            multi.check_local_journals('new', 8092)
+
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / 'gui.py').read_text(encoding='utf-8')

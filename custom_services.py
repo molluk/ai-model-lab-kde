@@ -244,6 +244,7 @@ def stop(ident):
     with core.runtime_lock(path):
         meta = core.runtime_record(path)
         if not owned(meta):
+            core.require_empty_session(meta)
             return f'{ident}: no confirmed managed process; nothing stopped'
         pid = int(meta['pid'])
         try:
@@ -257,6 +258,7 @@ def stop(ident):
                 raise
         if not core.same_process(core.runtime_record(path), meta):
             return f'{ident}: original PID {pid} exited; newer runtime preserved'
+        core.require_empty_session(meta)
         child = _CHILDREN.get(ident)
         if child is not None and child.pid == pid:
             _CHILDREN.pop(ident, None)

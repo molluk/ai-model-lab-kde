@@ -269,6 +269,7 @@ def begin_local_launch(path, *, port=None):
     """Caller holds lifecycle lock. Record intention before Popen."""
     if pending_launch(path):
         raise RuntimeError('Неподтверждённый предыдущий запуск; проверь Runtime Recovery')
+    require_empty_session(runtime_record(path))
     token = uuid.uuid4().hex
     atomic_json(launch_journal(path), {
         'launch_id': token, 'boot_id': boot_id(), 'port': port,
@@ -289,7 +290,7 @@ def checkpoint_local_launch(path, token, candidate):
             or candidate.get('launch_id') != token or pid < 2
             or start_ticks(pid) != candidate.get('ticks') or os.getsid(pid) != pid):
         raise RuntimeError('Local launch identity cannot be checkpointed')
-    candidate = {**candidate, 'boot_id': boot}
+    candidate = {**candidate, 'boot_id': boot, 'session_id': pid}
     atomic_json(journal, {**intent, 'candidate': candidate})
     return candidate
 
@@ -297,6 +298,53 @@ def checkpoint_local_launch(path, token, candidate):
 def record_boot_matches(meta):
     recorded = meta.get('boot_id')
     return not recorded or recorded == boot_id()
+
+
+def session_members(session):
+    """Snapshot live Linux session members, including reparented workers.
+
+    Do not infer an empty session from an unreadable or malformed proc entry.
+    No command lines or environment are read and no signals are sent here.
+    """
+    if type(session) is not int or session < 2:
+        raise ValueError('Invalid runtime session')
+    found = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / 'stat').read_text().rsplit(') ', 1)[1].split()
+            if int(fields[3]) == session and fields[0] not in ('Z', 'X', 'x'):
+                found.append(int(entry.name))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return sorted(found)
+
+
+def remaining_session(meta):
+    """Only inspect a session proven by a v2 local launch checkpoint.
+
+    Older records lack a boot-bound session identity. Never infer one from an
+    unrelated PID or a STRATA Control lease.
+    """
+    if not meta or meta.get('backend_kind') == 'strata-cli' or not meta.get('boot_id'):
+        return []
+    boot = boot_id()
+    if not boot:
+        raise RuntimeError('Current boot identity unavailable')
+    if meta['boot_id'] != boot:
+        return []
+    session = meta.get('session_id', meta.get('pid'))
+    if session != meta.get('pid'):
+        raise ValueError('Invalid saved session identity')
+    return session_members(session)
+
+
+def require_empty_session(meta):
+    remaining = remaining_session(meta)
+    if remaining:
+        raise RuntimeError('Runtime session still has live processes: ' +
+                           ', '.join(map(str, remaining[:20])))
 
 
 def finish_local_launch(path, token):
@@ -410,9 +458,10 @@ def _spawn_locked(name, args, cwd=None, **extra):
 def stop(name):
     path = pid_file(name)
     with runtime_lock(path):
-        runtime_record(path)
+        saved = runtime_record(path)
         meta = verified(name)
         if not meta:
+            require_empty_session(saved)
             return f'{name}: подтверждённого управляемого процесса нет'
         pid = int(meta['pid'])
         try:
@@ -434,6 +483,9 @@ def stop(name):
             if start_ticks(pid) == int(meta['ticks']):
                 raise
         if same_process(runtime_record(path), meta):
+            # The leader may exit before the workers do. Keep the lease until
+            # the session is empty; do not signal unverified orphan workers.
+            require_empty_session(meta)
             path.unlink(missing_ok=True)
         return f'{name}: остановлен (PID {pid})'
 
@@ -489,6 +541,7 @@ def _webui_start_locked():
         return 'Open WebUI уже работает как управляемый процесс'
     if pending_launch(pid_file('webui')):
         raise RuntimeError('Неподтверждённый предыдущий запуск; проверь Runtime Recovery')
+    require_empty_session(runtime_record(pid_file('webui')))
     if port_open(3000):
         return 'Open WebUI уже отвечает на порту 3000 (чужой процесс не перехватывается)'
     service = settings().get('webui_service', 'open-webui.service')
