@@ -113,12 +113,21 @@ def sessions():
         return None
 
 
+def validate_gpu_requirement(profile, backend, need_vram):
+    """A zero GPU budget is only meaningful for explicitly CPU-only llama.cpp."""
+    if _budget(need_vram) == 0 and not (backend.get("kind") == "llama" and
+            type(profile.get("ngl")) is int and profile["ngl"] == 0 and
+            profile.get("no_kv_offload", True) is True and not profile.get("mmproj")):
+        raise ValueError("GPU-backed or unknown profile requires positive VRAM estimate")
+
+
 def snapshot(alias, need_vram, need_ram):
     multi.validate_alias(alias)
     profile = multi.profile_by_id(alias)
     if not profile:
         raise ValueError("Unknown model profile")
     backend = backend_manager.resolve(profile=profile)
+    validate_gpu_requirement(profile, backend, need_vram)
     states = multi.all_states()
     gpus = _gpu_rows(core.all_gpu_metrics())
     records = sessions()

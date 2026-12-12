@@ -27,6 +27,15 @@ class AdmissionTests(unittest.TestCase):
         state["other"] = {"state": "running", "managed": True, "alive": True}
         self.assertIn("managed_model_active_or_reserved", self.plan(states=state)["blockers"])
 
+    def test_zero_gpu_requirement_only_for_explicit_cpu(self):
+        for profile, backend in (({}, {"kind": "llama"}), ({"ngl": 0}, {"kind": "strata-cli"}),
+                                 ({"ngl": 0, "no_kv_offload": False}, {"kind": "llama"}),
+                                 ({"ngl": 0, "mmproj": "vision"}, {"kind": "llama"})):
+            with self.assertRaises(ValueError):
+                r.validate_gpu_requirement(profile, backend, 0)
+        r.validate_gpu_requirement({"ngl": 0}, {"kind": "llama"}, 0)
+        r.validate_gpu_requirement({}, {"kind": "strata-cli"}, 1000)
+
     def test_raw_session_records_fail_closed(self):
         for data in ({"sessions": [{}]}, {"sessions": [{"id": "x"}]},
                      {"sessions": [{"id": 123, "status": "stopped"}]}, {}):

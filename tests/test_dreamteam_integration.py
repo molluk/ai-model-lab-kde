@@ -62,7 +62,7 @@ class IntegrationTests(unittest.TestCase):
                     d.resolve_run(run_id)
 
     def test_active_session_blocks(self):
-        with mock.patch.object(d.sm, "request", return_value={"sessions": [{"status": "running"}]}):
+        with mock.patch.object(d.sm, "request", return_value={"sessions": [{"id": "live", "status": "running"}]}):
             with self.assertRaises(RuntimeError):
                 d._active_session_check()
 

@@ -39,6 +39,7 @@ def plan(source, target, need_vram, need_ram):
         raise ValueError("Specify measured or conservative target requirements")
     _, sb, source_hash = config_identity(source)
     tp, tb, target_hash = config_identity(target)
+    rs.validate_gpu_requirement(tp, tb, need_vram)
     states = multi.all_states()
     src, dst = states.get(source, {}), states.get(target, {})
     identity = multi.stop_identity(src)

@@ -51,9 +51,8 @@ def _settings():
 
 
 def _active_session_check():
-    sessions = sm.request("GET", "/api/sessions").get("sessions")
-    if not isinstance(sessions, list) or any(not isinstance(r, dict) or
-            r.get("status") not in rs.TERMINAL for r in sessions):
+    sessions = rs.sessions()
+    if sessions is None or any(r["status"] not in rs.TERMINAL for r in sessions):
         raise RuntimeError("Other DreamTeam sessions active or status unknown")
 
 
@@ -95,9 +94,10 @@ def plan(team, model, case):
     port = sm._loopback_port(profiles[model].get("base_url"))
     states = multi.all_states()
     active = [(k, s) for k, s in states.items() if s.get("managed") and s.get("alive")]
-    if len(active) != 1 or active[0][1].get("port") != port or active[0][1].get("state") != "running":
+    if core.verified("llama") or len(active) != 1 or active[0][1].get("port") != port or active[0][1].get("state") != "running":
         raise RuntimeError("Run exactly one matching managed model")
-    if any(s.get("launch_pending") or s.get("launch_unconfirmed") or s.get("state") == "external"
+    if any(s.get("launch_pending") or s.get("launch_unconfirmed") or s.get("validation_pending") or
+           s.get("state") in ("external", "starting")
            for s in states.values()):
         raise RuntimeError("Unconfirmed or external model runtime")
     alias = active[0][0]

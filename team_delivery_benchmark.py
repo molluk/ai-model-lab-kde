@@ -111,7 +111,7 @@ def evaluate_case(case_id, ask, order):
             "\nUnverified architecture handoff: " + encode(architecture["artifact"]) +
             "\nFollow original requirements if handoffs conflict.", {"__patch__": fixture})
         files, patch_score = patch_artifact(implementation["answer"], fixture)
-        good = patch_score["exact"]
+        good = patch_score["exact"] and implementation["score"]["exact"]
         # Review and testing get the same proposed source, but not each other's verdict or the oracle.
         evidence = "\nRequirement: " + requirement + "\nOriginal source: " + encode(fixture["before"]) + "\nProposed source: " + encode(files)
         if files is None:
@@ -216,9 +216,7 @@ def run(alias, profiles, team_name, *, repeats=1, timeout=120, max_tokens=2048,
                     if ab._identity(alias) != identity:
                         raise RuntimeError("Model server changed during request")
                     answer = reply["answer"]
-                    score = ab.score(answer, expected)
-                    if reply.get("finish_reason") == "length":
-                        score["exact"] = False
+                    score = ab.response_score(reply, expected)
                     row = {"case": case_id, "repeat": repeat, "stage": stage, "role": role,
                            "order": order, "answer": answer, "artifact": parse(answer), "score": score,
                            "prompt_hash": ab.hash_text(prompt), "input_bytes": len((systems[role] + prompt).encode("utf-8")),
