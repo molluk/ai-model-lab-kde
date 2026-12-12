@@ -5474,7 +5474,7 @@ class Window(QMainWindow):
             dialog.setWindowTitle(T('Диагностика Runtime Recovery'))
             dialog.resize(780, 480)
             layout = QVBoxLayout(dialog)
-            note = QLabel(T('Диагностика только для чтения. Неизвестные процессы не захватываются и не останавливаются.'))
+            note = QLabel(T('Диагностика не меняет процессы. Восстановление записи или снятие резерва требует проверки и подтверждения.'))
             note.setWordWrap(True)
             layout.addWidget(note)
             table = QTableWidget(len(rows), 5)
@@ -5492,14 +5492,51 @@ class Window(QMainWindow):
                 for column, value in enumerate(values):
                     table.setItem(index, column, QTableWidgetItem(str(value)))
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
             layout.addWidget(table)
             if not rows:
                 layout.addWidget(QLabel(T('Сохранённых runtime-записей нет.')))
+            selected = []
+            def choose():
+                index = table.currentRow()
+                if index < 0 or rows[index]['state'] != 'launch_unconfirmed':
+                    return
+                selected.append(rows[index])
+                dialog.accept()
+            action = btn(T('Проверить возможность восстановления'), choose)
+            action.setEnabled(False)
+            table.itemSelectionChanged.connect(lambda: action.setEnabled(
+                table.currentRow() >= 0 and rows[table.currentRow()]['state'] == 'launch_unconfirmed'))
+            layout.addWidget(action)
             layout.addWidget(btn(T('Закрыть'), dialog.accept))
             dialog.exec()
+            if selected:
+                row = selected[0]
+                self.plan_runtime_recovery(row['kind'], row['id'])
         self.async_call(T('Диагностика Runtime Recovery'),
                         lambda: json.dumps(runtime_recovery.inventory(), ensure_ascii=False), after=loaded)
+
+    def plan_runtime_recovery(self, kind, ident):
+        def planned(ok, message):
+            if not ok:
+                return
+            plan = json.loads(message)
+            labels = {'restore_record': T('Восстановить подтверждённую runtime-запись'),
+                      'release_reservation': T('Снять резерв завершённого запуска')}
+            detail = labels[plan['action']] + '\n' + ident + ' / PID ' + str(plan['pid'])
+            detail += '\n\n' + T('Процессы не запускаются и не останавливаются. Применить проверенный план?')
+            if QMessageBox.question(self, T('Диагностика Runtime Recovery'), detail) != QMessageBox.StandardButton.Yes:
+                return
+            def applied(success, _message):
+                if success:
+                    self.open_runtime_recovery()
+            self.async_call(T('Восстановление runtime'), lambda: json.dumps(
+                runtime_recovery.resolve(kind, ident, plan['revision'], plan['action'], confirmed=True),
+                ensure_ascii=False), after=applied)
+        self.async_call(T('Проверить возможность восстановления'), lambda: json.dumps(
+            runtime_recovery.resolution_plan(kind, ident), ensure_ascii=False), after=planned)
 
     def manage_pi_bridge(self):
         dialog = QDialog(self)

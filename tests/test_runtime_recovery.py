@@ -30,6 +30,83 @@ class RecoveryInventoryTests(unittest.TestCase):
             self.assertNotIn('secret', str(rows))
             self.assertEqual(len(runtime_recovery.unresolved(rows)), 1)
 
+    def test_missing_checkpoint_cannot_be_resolved(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(multi, 'INSTANCES', Path(td)):
+            path = multi.meta_path('old')
+            core.begin_local_launch(path, port=8091)
+            with self.assertRaisesRegex(RuntimeError, 'No checkpointed'):
+                runtime_recovery.resolution_plan('model', 'old')
+            self.assertIsNotNone(core.pending_launch(path))
+
+    def test_restore_verified_live_child_with_explicit_plan(self):
+        import os
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(custom_services, 'STATE_DIR', Path(td)):
+            path = custom_services.meta_path('test')
+            token = core.begin_local_launch(path)
+            argv = [sys.executable, '-c', 'import time; time.sleep(30)']
+            proc = subprocess.Popen(argv, start_new_session=True)
+            try:
+                candidate = {'pid': proc.pid, 'ticks': core.start_ticks(proc.pid),
+                             'exe': str(Path(f'/proc/{proc.pid}/exe').resolve()),
+                             'argv': argv, 'launch_id': token, 'state': 'starting'}
+                core.checkpoint_local_launch(path, token, candidate)
+                plan = runtime_recovery.resolution_plan('custom', 'test')
+                self.assertEqual(plan['action'], 'restore_record')
+                with self.assertRaises(ValueError):
+                    runtime_recovery.resolve('custom', 'test', plan['revision'], plan['action'])
+                with self.assertRaises(RuntimeError):
+                    runtime_recovery.resolve('custom', 'test', 'stale', plan['action'], confirmed=True)
+                self.assertFalse(path.exists())
+                runtime_recovery.resolve('custom', 'test', plan['revision'], plan['action'], confirmed=True)
+                self.assertTrue(custom_services.owned(core.runtime_record(path)))
+                self.assertIsNone(core.pending_launch(path))
+                self.assertIsNone(proc.poll())
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+    def test_release_exited_checkpoint_requires_empty_session(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(custom_services, 'STATE_DIR', Path(td)):
+            path = custom_services.meta_path('test')
+            token = core.begin_local_launch(path)
+            argv = [sys.executable, '-c', 'import time; time.sleep(30)']
+            proc = subprocess.Popen(argv, start_new_session=True)
+            try:
+                core.checkpoint_local_launch(path, token, {
+                    'pid': proc.pid, 'ticks': core.start_ticks(proc.pid),
+                    'exe': str(Path(f'/proc/{proc.pid}/exe').resolve()),
+                    'argv': argv, 'launch_id': token, 'state': 'starting'})
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+            with mock.patch.object(runtime_recovery, 'session_members', return_value=[987]):
+                with self.assertRaisesRegex(RuntimeError, 'remain'):
+                    runtime_recovery.resolution_plan('custom', 'test')
+            with mock.patch.object(runtime_recovery, 'session_members', return_value=[]):
+                plan = runtime_recovery.resolution_plan('custom', 'test')
+                self.assertEqual(plan['action'], 'release_reservation')
+                runtime_recovery.resolve('custom', 'test', plan['revision'], plan['action'], confirmed=True)
+            self.assertFalse(path.exists())
+            self.assertIsNone(core.pending_launch(path))
+
+    def test_changed_record_blocks_recovery(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(custom_services, 'STATE_DIR', Path(td)):
+            path = custom_services.meta_path('test')
+            token = core.begin_local_launch(path)
+            journal = core.launch_journal(path)
+            intent = core.runtime_record(journal)
+            intent['candidate'] = {'pid': 123, 'ticks': 42, 'exe': '/bin/test',
+                                   'boot_id': core.boot_id(), 'launch_id': token}
+            core.atomic_json(journal, intent)
+            core.atomic_json(path, {'pid': 999, 'ticks': 99})
+            with self.assertRaisesRegex(RuntimeError, 'record changed'):
+                runtime_recovery.resolution_plan('custom', 'test')
+            self.assertEqual(core.runtime_record(path)['pid'], 999)
+
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / 'gui.py').read_text(encoding='utf-8')

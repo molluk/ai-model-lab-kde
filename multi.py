@@ -79,7 +79,7 @@ def record(alias, **updates):
 
 
 # A delayed status/stop reply must not overwrite metadata for a newer launch.
-_LEASE_KEYS = ("started_at", "backend_id", "backend_kind", "strata_profile",
+_LEASE_KEYS = ("started_at", "launch_id", "boot_id", "backend_id", "backend_kind", "strata_profile",
                "strata_preset", "owner_id", "instance_id", "launch_pending", "launch_unconfirmed")
 
 
@@ -143,6 +143,8 @@ def owned(meta, status=None):
         except (KeyError, TypeError, ValueError, RuntimeError, OSError):
             return False
     try:
+        if not core.record_boot_matches(meta):
+            return False
         pid = int(meta['pid'])
         if pid < 2 or int(meta.get('ticks', -1)) != core.start_ticks(pid):
             return False
@@ -567,6 +569,7 @@ def launch(alias):
                 'backend_kind': backend.get('kind', 'llama'), 'argv': cmd,
                 'log': str(log), 'state': 'starting', 'started_at': dt.datetime.now().isoformat(),
                 'launch_id': token}
+        meta = core.checkpoint_local_launch(path, token, meta)
         core.atomic_json(path, meta)
         core.finish_local_launch(path, token)
         _CHILDREN[alias] = child

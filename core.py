@@ -5,6 +5,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -259,6 +260,11 @@ def pending_launch(path):
     return intent
 
 
+def runtime_revision(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
 def begin_local_launch(path, *, port=None):
     """Caller holds lifecycle lock. Record intention before Popen."""
     if pending_launch(path):
@@ -266,10 +272,31 @@ def begin_local_launch(path, *, port=None):
     token = uuid.uuid4().hex
     atomic_json(launch_journal(path), {
         'launch_id': token, 'boot_id': boot_id(), 'port': port,
+        'prior_revision': runtime_revision(runtime_record(path)),
         'created_at': dt.datetime.now().isoformat(),
         'launcher_pid': os.getpid(), 'launcher_ticks': start_ticks(os.getpid()),
     })
     return token
+
+
+def checkpoint_local_launch(path, token, candidate):
+    """Persist an exact child identity before replacing the final runtime record."""
+    journal = launch_journal(path)
+    intent = runtime_record(journal)
+    boot = boot_id()
+    pid = int(candidate['pid'])
+    if (intent.get('launch_id') != token or not boot or intent.get('boot_id') != boot
+            or candidate.get('launch_id') != token or pid < 2
+            or start_ticks(pid) != candidate.get('ticks') or os.getsid(pid) != pid):
+        raise RuntimeError('Local launch identity cannot be checkpointed')
+    candidate = {**candidate, 'boot_id': boot}
+    atomic_json(journal, {**intent, 'candidate': candidate})
+    return candidate
+
+
+def record_boot_matches(meta):
+    recorded = meta.get('boot_id')
+    return not recorded or recorded == boot_id()
 
 
 def finish_local_launch(path, token):
@@ -303,9 +330,9 @@ def process_exited(fd, timeout_ms=0):
     return any(events & select.POLLIN for _, events in poller.poll(timeout_ms))
 
 
-def verified(name):
-    meta = load_json(pid_file(name))
-    if not isinstance(meta, dict) or meta.get('service') != name: return None
+def verify_service_record(name, meta):
+    if not isinstance(meta, dict) or meta.get('service') != name or not record_boot_matches(meta):
+        return None
     try:
         pid = int(meta['pid'])
         if pid < 2 or start_ticks(pid) != int(meta['ticks']): return None
@@ -318,6 +345,10 @@ def verified(name):
         if name == 'comfy' and 'main.py' not in command: return None
         return meta
     except (OSError, ValueError, KeyError, TypeError): return None
+
+
+def verified(name):
+    return verify_service_record(name, load_json(pid_file(name)))
 
 
 def spawn(name, args, cwd=None, **extra):
@@ -334,7 +365,8 @@ def _spawn_locked(name, args, cwd=None, **extra):
     log = LOGS / f'{name}_{dt.datetime.now():%Y%m%d_%H%M%S_%f}.log'
     path = pid_file(name)
     with log.open('ab', buffering=0) as out:
-        token = begin_local_launch(path)
+        token = begin_local_launch(path, port={'llama': 8080, 'webui': 3000,
+                                                'dreamteam': 8765, 'comfy': 8188}.get(name))
         try:
             p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                  cwd=str(cwd or HOME), start_new_session=True)
@@ -358,8 +390,10 @@ def _spawn_locked(name, args, cwd=None, **extra):
         raise RuntimeError(f'{name}: процесс завершился или PID недоступен; см. {log}')
     exe = str(Path(f'/proc/{p.pid}/exe').resolve())
     try:
-        atomic_json(path, {'service':name,'pid':p.pid,'ticks':ticks,'exe':exe,'log':str(log),**extra,
-                           'launch_id': token})
+        candidate = checkpoint_local_launch(path, token, {
+            'service':name,'pid':p.pid,'ticks':ticks,'exe':exe,'log':str(log),**extra,
+            'launch_id': token})
+        atomic_json(path, candidate)
     except Exception:
         # A failed metadata write must not leave this newly created child unmanaged.
         if p.poll() is None:

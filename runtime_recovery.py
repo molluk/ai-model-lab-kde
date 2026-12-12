@@ -1,5 +1,9 @@
-"""Read-only inventory of saved runtime records; never adopts unknown processes."""
+"""Inspect and explicitly resolve checkpointed local runtime launch intents."""
 from __future__ import annotations
+import argparse
+import json
+import os
+from pathlib import Path
 import core
 import multi
 import custom_services
@@ -69,11 +73,137 @@ def unresolved(rows):
     return [row for row in rows if row['state'] in ('launch_unconfirmed', 'unconfirmed', 'record_error')]
 
 
-def main():
-    import json
-    rows = inventory()
-    print(json.dumps(rows, ensure_ascii=False, indent=2))
-    return 1 if unresolved(rows) else 0
+def _target(kind, ident):
+    if kind == 'model':
+        return multi.meta_path(ident), multi.locked(), multi.owned
+    if kind == 'custom':
+        path = custom_services.meta_path(ident)
+        return path, core.runtime_lock(path), custom_services.owned
+    if kind == 'service' and ident in BUILTINS:
+        path = core.pid_file(ident)
+        return path, core.runtime_lock(path), lambda meta: bool(core.verify_service_record(ident, meta))
+    raise ValueError('Unknown runtime kind or ID')
+
+
+def session_members(session):
+    """Report processes in a saved session without sending any signals.
+
+    An unreadable proc entry is not evidence that the session is empty.
+    """
+    found = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / 'stat').read_text().rsplit(') ', 1)[1].split()
+            if int(fields[3]) == session and fields[0] != 'Z':
+                found.append(int(entry.name))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return sorted(found)
+
+
+def _plan(kind, ident, path, verify):
+    intent = core.pending_launch(path)
+    if not intent:
+        raise RuntimeError('No unresolved local launch journal')
+    candidate = intent.get('candidate')
+    boot = core.boot_id()
+    if not isinstance(candidate, dict) or not boot or intent.get('boot_id') != boot:
+        raise RuntimeError('No checkpointed child identity for this boot; reboot or inspect manually')
+    pid, ticks = candidate.get('pid'), candidate.get('ticks')
+    if (type(pid) is not int or pid < 2 or type(ticks) is not int or ticks <= 0
+            or candidate.get('boot_id') != boot or candidate.get('launch_id') != intent.get('launch_id')
+            or not candidate.get('exe')):
+        raise RuntimeError('Invalid checkpointed child identity')
+    if kind == 'model' and (candidate.get('alias') != ident or candidate.get('backend_kind') == 'strata-cli'):
+        raise RuntimeError('Checkpoint does not identify this local model')
+    if kind == 'service' and candidate.get('service') != ident:
+        raise RuntimeError('Checkpoint does not identify this service')
+    current = core.runtime_record(path)
+    if core.runtime_revision(current) != intent.get('prior_revision'):
+        raise RuntimeError('Runtime record changed since launch; recovery cancelled')
+    if verify(current) or (kind == 'model' and multi.launch_reserved(current)):
+        raise RuntimeError('A different runtime or reservation is present')
+    # Live adoption requires the same exact PID, ticks, executable and backend
+    # ownership checks already used by normal runtime management.
+    if core.start_ticks(pid) == ticks:
+        if not verify(candidate) or os.getsid(pid) != pid:
+            raise RuntimeError('Checkpointed process ownership cannot be confirmed')
+        action = 'restore_record'
+    else:
+        # A missing stat due to permission/I/O failure is not confirmed exit.
+        try:
+            stat = (Path('/proc') / str(pid) / 'stat').read_text()
+            actual = int(stat.rsplit(') ', 1)[1].split()[19])
+            if actual == ticks:
+                raise RuntimeError('Checkpointed process still exists')
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+        if session_members(pid):
+            raise RuntimeError('Processes remain in the checkpointed session')
+        port = intent.get('port')
+        if port is not None and (type(port) is not int or not 1024 <= port <= 65535 or core.port_open(port)):
+            raise RuntimeError('Checkpointed port is occupied or invalid')
+        action = 'release_reservation'
+    return {'kind': kind, 'id': ident, 'pid': pid, 'action': action,
+            'revision': core.runtime_revision(intent)}
+
+
+def resolution_plan(kind, ident):
+    path, lock, verify = _target(kind, ident)
+    with lock:
+        return _plan(kind, ident, path, verify)
+
+
+def resolve(kind, ident, expected_revision, expected_action, *, confirmed=False):
+    if confirmed is not True:
+        raise ValueError('Explicit recovery confirmation required')
+    path, lock, verify = _target(kind, ident)
+    with lock:
+        plan = _plan(kind, ident, path, verify)
+        if plan['revision'] != expected_revision or plan['action'] != expected_action:
+            raise RuntimeError('Recovery plan changed; inspect and confirm again')
+        intent = core.pending_launch(path)
+        if core.runtime_revision(intent) != expected_revision:
+            raise RuntimeError('Recovery journal changed')
+        if plan['action'] == 'restore_record':
+            candidate = intent['candidate']
+            # Pin the exact child during the final ownership recheck and commit.
+            with core.process_handle(candidate, lambda: verify(candidate) and os.getsid(candidate['pid']) == candidate['pid']) as fd:
+                if core.process_exited(fd):
+                    raise RuntimeError('Checkpointed process exited during recovery')
+                core.atomic_json(path, candidate)
+        core.finish_local_launch(path, intent['launch_id'])
+        return plan
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='AI Model Lab runtime recovery')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--plan', nargs=2, metavar=('KIND', 'ID'))
+    group.add_argument('--apply', nargs=2, metavar=('KIND', 'ID'))
+    parser.add_argument('--revision')
+    parser.add_argument('--action', choices=('restore_record', 'release_reservation'))
+    parser.add_argument('--confirm', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        if args.plan:
+            result = resolution_plan(*args.plan)
+        elif args.apply:
+            if not args.revision or not args.action or not args.confirm:
+                parser.error('--apply requires --revision, --action and --confirm')
+            result = resolve(*args.apply, args.revision, args.action, confirmed=args.confirm)
+        else:
+            rows = inventory()
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return 1 if unresolved(rows) else 0
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        import sys
+        print(str(exc), file=sys.stderr)
+        return 2
 
 
 if __name__ == '__main__':

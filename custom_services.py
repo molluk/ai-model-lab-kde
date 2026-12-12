@@ -100,6 +100,8 @@ def _metadata(ident):
 
 def owned(meta):
     try:
+        if not core.record_boot_matches(meta):
+            return False
         pid = int(meta['pid'])
         if pid < 2 or core.start_ticks(pid) != int(meta['ticks']):
             return False
@@ -210,6 +212,7 @@ def _start_locked(ident):
                 'log': str(log), 'started_at': dt.datetime.now().isoformat(),
                 'launch_id': token}
     try:
+        metadata = core.checkpoint_local_launch(path, token, metadata)
         core.atomic_json(meta_path(ident), metadata)
     except Exception:
         if proc.poll() is None:

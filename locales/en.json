@@ -1027,6 +1027,12 @@
     "Состояние runtime неизвестно": "Runtime state unknown",
     "Ошибка runtime-записи": "Runtime record error",
     "Пользовательский сервис": "Custom service",
-    "Сохранённых runtime-записей нет.": "No saved runtime records."
+    "Сохранённых runtime-записей нет.": "No saved runtime records.",
+    "Диагностика не меняет процессы. Восстановление записи или снятие резерва требует проверки и подтверждения.": "Diagnostics do not change processes. Restoring a record or releasing a reservation requires verification and confirmation.",
+    "Проверить возможность восстановления": "Check recovery options",
+    "Восстановить подтверждённую runtime-запись": "Restore verified runtime record",
+    "Снять резерв завершённого запуска": "Release completed launch reservation",
+    "Процессы не запускаются и не останавливаются. Применить проверенный план?": "No processes will be started or stopped. Apply the verified plan?",
+    "Восстановление runtime": "Runtime recovery"
   }
 }
