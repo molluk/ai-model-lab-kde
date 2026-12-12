@@ -367,6 +367,7 @@ class SkillManagerDialog(QDialog):
             [(T('Skills студии'), self.import_studio), (T('Роли студии'), self.create_studio_roles),
              (T('Карьерная память'), self.open_career_workspace)],
             [(T('Каталог агентов'), self.open_agents), (T('Обновить правила HR'), self.upgrade_hr)],
+            [(T('Развернуть профили студии'), self.apply_profiles), (T('Матрица агентов и Skills'), self.profile_matrix)],
             [(T('Показать SKILL.md'), self.show_skill), (T('Проверить SkillSpector'), self.scan),
              (T('Назначить ролям'), self.assign), (T('Удалить из библиотеки'), self.delete_skill)],
             [(T('Экспорт в OpenCode'), lambda: self.export_client('opencode')),
@@ -506,6 +507,14 @@ class SkillManagerDialog(QDialog):
     def import_studio(self):
         if self.confirmed(T('Импортировать собственные Markdown Skills студии без замены?')):
             self.run_job(skill_manager.install_studio_skills, self.show_import_report)
+
+    def apply_profiles(self):
+        if self.confirmed(T('Установить собственные Skills, дополнить роли студии и добавить недостающие команды? Существующие модели, инструкции и сторонние Skills сохраняются.')):
+            self.run_job(skill_manager.apply_studio_profiles, self.show_import_report)
+
+    def profile_matrix(self):
+        self.run_job(skill_manager.studio_matrix,
+                     lambda report: self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2)))
 
     def create_studio_roles(self):
         if self.confirmed(T('Создать недостающие роли студии? Существующие роли не меняются. Сначала импортируй Skills студии.')):
@@ -705,6 +714,7 @@ class AgentCatalogDialog(QDialog):
              (T('Обновить правила HR'), self.upgrade_hr), (T('Закрыть'), self.reject)],
             [(T('Включить карьерный аудит'), self.enable_career_audit),
              (T('Собрать карьерный аудит'), self.collect_career_audit)],
+            [(T('Развернуть профили студии'), self.apply_profiles), (T('Матрица агентов и Skills'), self.profile_matrix)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -835,6 +845,14 @@ class AgentCatalogDialog(QDialog):
             self.preview.setPlainText(str(Path(data["directory"]) / data["file"]))
             QDesktopServices.openUrl(QUrl.fromLocalFile(data["directory"]))
         self.run_job(lambda: skill_manager.agent_memory_workspace(p["key"]), done)
+
+    def apply_profiles(self):
+        if self.confirmed(T('Установить собственные Skills, дополнить роли студии и добавить недостающие команды? Существующие модели, инструкции и сторонние Skills сохраняются.')):
+            self.run_job(skill_manager.apply_studio_profiles, self.refresh)
+
+    def profile_matrix(self):
+        self.run_job(skill_manager.studio_matrix,
+                     lambda report: self.preview.setPlainText(json.dumps(report, ensure_ascii=False, indent=2)))
 
     def enable_career_audit(self):
         if self.confirmed(T('Настроить HR как карьерного аудитора и добавить его в существующие команды разработки? Модели и другие роли сохранятся.')):

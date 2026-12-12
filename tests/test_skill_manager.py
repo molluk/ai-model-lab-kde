@@ -127,7 +127,7 @@ class SkillManagerTests(unittest.TestCase):
             self.assertIn("HR / Career Agent", report["skipped"])
             entries = req.call_args.args[2]["settings"]["roles"]
             self.assertEqual(entries[0], snapshot["entries"][0])
-            self.assertEqual(len(report["created"]), 5)
+            self.assertEqual(len(report["created"]), len(sm.STUDIO_ROLES) - 1)
         with mock.patch.object(sm, "roles", return_value=snapshot), \
              mock.patch.object(sm, "show", return_value={"skill_md": "untrusted"}), \
              mock.patch.object(sm, "request") as req:
@@ -497,6 +497,36 @@ class SkillManagerTests(unittest.TestCase):
             self.assertEqual(sm.collect_career_sources()["new"], 0)
             self.assertEqual(len(sm.memory_cards(sm.HR_KEY)), 1)
             self.assertTrue((folder / "a.json").exists())
+
+    def test_studio_assignments_cover_all_roles_and_are_first_party(self):
+        assignments = sm.studio_assignments()
+        self.assertEqual(len(assignments), 19)
+        self.assertEqual(len(sm.STUDIO_SKILLS), 26)
+        self.assertEqual({n for skills in assignments.values() for n in skills}, set(sm.STUDIO_SKILLS))
+        self.assertTrue(all(0 < len(skills) <= 20 for skills in assignments.values()))
+
+    def test_studio_profile_plan_preserves_existing_and_skips_hidden(self):
+        snapshot = {"entries": [{"name": "developer", "model": "local", "instructions": "keep", "skills": ["custom"]}],
+                    "catalog": [{"key": "developer", "builtin": True, "skills": ["custom"]},
+                                {"key": "tester", "builtin": True, "hidden": True, "skills": []}]}
+        entries, report = sm.studio_profile_plan(snapshot)
+        self.assertEqual(entries[0]["model"], "local")
+        self.assertEqual(entries[0]["instructions"], "keep")
+        self.assertEqual(entries[0]["skills"], ["custom", *sm.BUILTIN_STUDIO_ASSIGNMENTS["developer"]])
+        self.assertIn("tester", report["skipped"])
+        self.assertIn("Android-инженер", report["created"])
+        self.assertEqual(snapshot["entries"][0]["skills"], ["custom"])
+        rows = sm.studio_profile_matrix(snapshot, {"custom"})
+        self.assertEqual(len(rows), 19)
+        self.assertIn("studio-implementation", rows[1]["not_assigned"])
+
+    def test_studio_profile_plan_does_not_drop_skills_at_limit(self):
+        skills = [f"custom-{i}" for i in range(20)]
+        snapshot = {"entries": [{"name": "developer", "skills": skills}],
+                    "catalog": [{"key": "developer", "builtin": True, "skills": skills}]}
+        entries, report = sm.studio_profile_plan(snapshot)
+        self.assertEqual(entries[0]["skills"], skills)
+        self.assertIn("developer", report["skipped"])
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
