@@ -57,6 +57,7 @@ import team_benchmark
 import context_budget
 import context_handoff
 import skill_selector
+import agent_memory
 import version_info
 from i18n import T, set_language, get_language, available_languages
 
@@ -1999,10 +2000,148 @@ class ContextBudgetDialog(QDialog):
             QApplication.clipboard().setText(context_budget.launch_command(self.snapshot, self.team, self.plan))
 
 
+class AgentMemoryManagerDialog(QDialog):
+    def __init__(self, parent, team, profiles):
+        super().__init__(parent)
+        self.team = team
+        self.setWindowTitle('Agent Memory Manager · ' + team)
+        self.resize(980, 700)
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Техническая память: общая, проектная и персональная. Только принятые записи участвуют в поиске. HR изолирован.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        form = QFormLayout()
+        self.project = QLineEdit()
+        self.role = QComboBox()
+        for p in profiles:
+            if p["key"] != skill_manager.HR_KEY:
+                self.role.addItem(p.get("display_name", p["key"]), p["key"])
+        self.scope = QComboBox()
+        self.scope.addItem(T('Общая память команды'), 'team')
+        self.scope.addItem(T('Проектная память'), 'project')
+        self.scope.addItem(T('Персональная память'), 'personal')
+        self.scope.setCurrentIndex(1)
+        self.query = QLineEdit()
+        form.addRow(T('Проект'), self.project)
+        form.addRow(T('Агент'), self.role)
+        form.addRow(T('Область'), self.scope)
+        form.addRow(T('Поиск'), self.query)
+        layout.addLayout(form)
+        self.items = QListWidget()
+        layout.addWidget(self.items, 2)
+        self.preview = QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        layout.addWidget(self.preview, 3)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        row = QHBoxLayout()
+        for title, action in [(T('Обновить'), self.refresh), (T('Поиск'), self.search),
+                              (T('Добавить карточку'), self.add_card),
+                              (T('Принять'), lambda: self.review('accepted')),
+                              (T('Отклонить'), lambda: self.review('rejected')),
+                              (T('Закрыть'), self.reject)]:
+            row.addWidget(slim_btn(title, action))
+        layout.addLayout(row)
+        self.rows = []
+        self.items.currentRowChanged.connect(self.details)
+        for signal in (self.project.textChanged, self.role.currentIndexChanged, self.scope.currentIndexChanged):
+            signal.connect(self.clear)
+
+    def clear(self, *_):
+        self.rows = []
+        self.items.clear()
+        self.preview.clear()
+
+    def render(self, rows):
+        self.clear()
+        self.rows = rows
+        for r in rows:
+            card = r["card"]
+            self.items.addItem(f"{r['scope']} · {r['status']} · {card['date']} · {card['summary'][:100]}")
+        self.status.setText(str(len(rows)))
+        if rows:
+            self.items.setCurrentRow(0)
+
+    def details(self, index):
+        self.preview.setPlainText(json.dumps(self.rows[index], ensure_ascii=False, indent=2)
+                                  if 0 <= index < len(self.rows) else "")
+
+    def refresh(self):
+        try:
+            scope, project = self.scope.currentData(), self.project.text().strip()
+            rows = (agent_memory.personal_cards(project, self.role.currentData()) if scope == 'personal'
+                    else agent_memory.shared_cards(self.team, scope, project))
+            self.render(rows)
+        except Exception as exc:
+            self.clear()
+            self.status.setText(str(exc))
+
+    def search(self):
+        try:
+            self.render(agent_memory.search(self.team, self.project.text().strip(),
+                                             self.role.currentData(), self.query.text()))
+        except Exception as exc:
+            self.clear()
+            self.status.setText(str(exc))
+
+    def add_card(self):
+        try:
+            scope = self.scope.currentData()
+            project = 'shared' if scope == 'team' else agent_memory.label(self.project.text())
+            draft = agent_memory.template(project)
+            from datetime import date
+            draft["date"] = date.today().isoformat()
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Добавить карточку'))
+            dialog.resize(730, 560)
+            layout = QVBoxLayout(dialog)
+            label = QLabel(T('Не сохраняй секреты, приватный код и карьерные сведения в технической памяти.'))
+            label.setWordWrap(True)
+            layout.addWidget(label)
+            editor = QPlainTextEdit()
+            editor.setPlainText(json.dumps(draft, ensure_ascii=False, indent=2))
+            layout.addWidget(editor)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            card = skill_manager.validate_memory_card(json.loads(editor.toPlainText()))
+            if card["project"] != project:
+                raise ValueError(T('Проект карточки не совпадает с выбранным.'))
+            if scope == 'personal':
+                skill_manager.import_memory_card(agent_memory.technical_role(self.role.currentData()), card)
+            else:
+                agent_memory.add(self.team, scope, project, card)
+            self.refresh()
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def review(self, decision):
+        index = self.items.currentRow()
+        if not 0 <= index < len(self.rows):
+            return
+        r = self.rows[index]
+        if QMessageBox.question(self, 'Agent Memory Manager',
+                T('Подтвердить решение по выбранной карточке?')) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if r["scope"] == 'personal':
+                skill_manager.review_memory_card(agent_memory.technical_role(self.role.currentData()), r["id"], decision)
+            else:
+                agent_memory.review(self.team, r["scope"], r["card"]["project"], r["id"], decision)
+            self.refresh()
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+
 class ContextHandoffDialog(QDialog):
     def __init__(self, parent, profiles, team, library):
         super().__init__(parent)
         self.profiles = profiles
+        self.team = team
         self.library = library
         self.setWindowTitle('Context Handoff · ' + team)
         self.resize(940, 740)
@@ -2028,6 +2167,7 @@ class ContextHandoffDialog(QDialog):
         row = QHBoxLayout()
         for title, action in [(T('Новый шаблон'), self.reset), (T('Открыть'), self.open_card),
                               (T('Подобрать Skills'), self.select_skills),
+                              (T('Подобрать знания'), self.select_memory),
                               (T('Проверить'), self.check), (T('Сохранить'), self.save),
                               (T('Копировать инструкцию'), self.copy), (T('Закрыть'), self.reject)]:
             row.addWidget(slim_btn(title, action))
@@ -2079,6 +2219,48 @@ class ContextHandoffDialog(QDialog):
             self.preview.clear()
             self.status.setText(str(exc))
             return None
+
+    def select_memory(self):
+        checked = self.check()
+        if not checked:
+            return
+        try:
+            profile = self.selected()
+            agent_memory.technical_role(profile["key"])
+            project, ok = QInputDialog.getText(self, 'Agent Memory Manager', T('Проект'))
+            if not ok or not project.strip():
+                return
+            project = project.strip()
+            card = checked["card"]
+            rows = agent_memory.search(self.team, project, profile["key"], card["goal"])
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Подобрать знания'))
+            dialog.resize(850, 600)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Выбери только необходимые принятые записи. Источники нужно перепроверить.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            items = QListWidget()
+            layout.addWidget(items)
+            for r in rows:
+                item = QListWidgetItem(f"{r['scope']} · {r['score']} · {r['card']['summary']}")
+                item.setToolTip(r["card"]["evidence"])
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Unchecked)
+                items.addItem(item)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            selected = [(r["scope"], r["id"]) for i, r in enumerate(rows)
+                        if items.item(i).checkState() == Qt.CheckState.Checked]
+            updated = agent_memory.attach(self.team, project, profile, card, selected)
+            self.draft.setPlainText(json.dumps(updated, ensure_ascii=False, indent=2))
+            self.check()
+        except Exception as exc:
+            self.status.setText(str(exc))
 
     def select_skills(self):
         checked = self.check()
@@ -2195,7 +2377,7 @@ class TeamBuilderDialog(QDialog):
              (T('Порядок работы команды'), self.copy_workflow),
              (T('Полный состав разработки'), self.full_roster)],
             [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget),
-             ('Context Handoff', self.open_context_handoff)],
+             ('Context Handoff', self.open_context_handoff), ('Agent Memory Manager', self.open_agent_memory)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -2355,6 +2537,16 @@ class TeamBuilderDialog(QDialog):
             self.preview.setPlainText(text)
             QApplication.clipboard().setText(text)
             self.status.setText(T('Порядок работы скопирован'))
+
+    def open_agent_memory(self):
+        team = self.selected()
+        if not team:
+            return
+        try:
+            profiles = team_benchmark.profiles_for_team(self.snapshot, team)
+            AgentMemoryManagerDialog(self, team["name"], profiles).exec()
+        except (ValueError, KeyError, RuntimeError) as exc:
+            QMessageBox.warning(self, 'Agent Memory Manager', str(exc))
 
     def open_context_handoff(self):
         team = self.selected()

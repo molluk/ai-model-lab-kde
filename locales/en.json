@@ -888,6 +888,17 @@
     "Точное число токенов неизвестно": "Exact token count unknown",
     "Подобрать Skills": "Suggest Skills",
     "Рекомендации по теме задачи. Обязательные и выбранные вручную Skills сохраняются.": "Task-relevant suggestions. Required and manually selected Skills are retained.",
-    "Обязательный / ручной": "Required / manual"
+    "Обязательный / ручной": "Required / manual",
+    "Техническая память: общая, проектная и персональная. Только принятые записи участвуют в поиске. HR изолирован.": "Technical memory: team, project and personal. Search uses accepted records only. HR is isolated.",
+    "Общая память команды": "Shared team memory",
+    "Проектная память": "Project memory",
+    "Персональная память": "Personal memory",
+    "Область": "Scope",
+    "Добавить карточку": "Add card",
+    "Не сохраняй секреты, приватный код и карьерные сведения в технической памяти.": "Do not store secrets, private code or career information in technical memory.",
+    "Проект карточки не совпадает с выбранным.": "Card project differs from selection.",
+    "Подтвердить решение по выбранной карточке?": "Confirm decision for selected card?",
+    "Подобрать знания": "Suggest knowledge",
+    "Выбери только необходимые принятые записи. Источники нужно перепроверить.": "Choose only necessary accepted records. Verify sources again."
   }
 }
