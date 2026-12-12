@@ -33,6 +33,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("fun error() { locked = false }", review[2])
         self.assertIn("fun error() { locked = false }", test[2])
         self.assertNotIn("request-changes", test[2])
+        self.assertNotIn("Return only JSON with exactly one key edits", review[2])
+        self.assertNotIn("Return only JSON with exactly one key edits", test[2])
 
     def test_bad_route_blocks_chain(self):
         result, calls = self.simulate("routing")
@@ -51,6 +53,9 @@ class DeliveryTests(unittest.TestCase):
         result, calls = self.simulate("research")
         self.assertFalse(result["team_exact"])
         self.assertEqual(calls[7][3]["next"], "return-for-correction")
+
+    def test_oversized_handoff_is_not_forwarded(self):
+        self.assertIsNone(d.parse(json.dumps({"text": "x" * 20000})))
 
     def test_missing_role_and_usage_unknown(self):
         with self.assertRaises(ValueError):

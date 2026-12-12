@@ -52,6 +52,8 @@ def encode(value):
 
 
 def parse(answer):
+    if not isinstance(answer, str) or len(answer.encode("utf-8")) > 16384:
+        return None
     try:
         value = json.loads(answer, object_pairs_hook=ab._unique_pairs)
         return value if isinstance(value, dict) else None
@@ -65,7 +67,7 @@ def patch_artifact(answer, fixture):
     if not score["checks"]["applicable"]:
         return None, score
     files = dict(fixture["before"])
-    for edit in parse(answer)["edits"]:
+    for edit in json.loads(answer, object_pairs_hook=ab._unique_pairs)["edits"]:
         name = edit["file"]
         files[name] = files[name].replace(edit["old"], edit["new"], 1)
     return files, score
@@ -79,6 +81,7 @@ def evaluate_case(case_id, ask, order):
     case = CASES[case_id]
     fixture = next(e["__patch__"] for n, _, e in ab.TASKS["code-repair"] if n == case_id)
     original_task = next(p for n, p, _ in ab.TASKS["code-repair"] if n == case_id)
+    requirement = next(req for n, _, _, req in ab.PATCH_FIXTURES if n == case_id)
     rows = []
     def call(stage, role, prompt, expected):
         row = ask(stage, role, prompt, expected)
@@ -110,7 +113,7 @@ def evaluate_case(case_id, ask, order):
         files, patch_score = patch_artifact(implementation["answer"], fixture)
         good = patch_score["exact"]
         # Review and testing get the same proposed source, but not each other's verdict or the oracle.
-        evidence = "\nOriginal requirements and source:\n" + original_task + "\nProposed source: " + encode(files)
+        evidence = "\nRequirement: " + requirement + "\nOriginal source: " + encode(fixture["before"]) + "\nProposed source: " + encode(files)
         if files is None:
             evidence += "\nThe proposed edit could not be applied."
         revision = ab.hash_text(encode(files))
@@ -131,6 +134,9 @@ def evaluate_case(case_id, ask, order):
             "Static exact-target check: " + ("pass" if good else "fail") +
             "\nResearch matches fixture: " + str(research["score"]["exact"]) +
             "\nArchitecture matches fixture: " + str(architecture["score"]["exact"]) +
+            "\nImplementation response complete and exact: " + str(implementation["score"]["exact"]) +
+            "\nReview response matches independent evaluator: " + str(review["score"]["exact"]) +
+            "\nTest response matches independent evaluator: " + str(testing["score"]["exact"]) +
             "\nRevision: " + revision + "\nReview: " + encode(review["artifact"]) +
             "\nTest plan: " + encode(testing["artifact"]),
             {"next": ["request-human-acceptance", "return-for-correction"], "hr": ["wait", "run"]}),
