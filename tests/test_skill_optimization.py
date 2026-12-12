@@ -35,6 +35,7 @@ class SkillOptimizationTests(unittest.TestCase):
         rows[-1]["exact"] = True
         self.assertEqual(s.verdict(rows, 2)["status"], "observed_gain")
         self.assertEqual(s.verdict(rows[:-1], 2)["status"], "incomplete")
+        self.assertEqual(s.verdict([rows[0], rows[0], rows[2], rows[3]], 2)["status"], "incomplete")
         rows[-1]["success"] = False
         self.assertEqual(s.verdict(rows, 2)["status"], "incomplete")
 

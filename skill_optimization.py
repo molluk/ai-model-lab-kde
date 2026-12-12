@@ -138,7 +138,11 @@ def diff(record):
 def verdict(rows, planned):
     if len(rows) != planned * 2 or any(not r["success"] for r in rows):
         return {"status": "incomplete", "paired": 0}
-    pair = analytics.paired([dict(r, pair=tuple(r["pair"])) for r in rows], "original", "candidate")
+    normalized = [dict(r, pair=tuple(r["pair"])) for r in rows]
+    if (any(r["variant"] not in ("original", "candidate") for r in normalized)
+            or len({(r["variant"], r["pair"]) for r in normalized}) != len(normalized)):
+        return {"status": "incomplete", "paired": 0}
+    pair = analytics.paired(normalized, "original", "candidate")
     if pair["paired"] != planned:
         return dict(pair, status="incomplete")
     # Any regression blocks a positive recommendation, even if aggregate improves.
@@ -179,6 +183,8 @@ def run(ident, alias, suite, *, repeats=1, timeout=120, max_tokens=1024, cancel=
                   "status": "running", "planned_pairs": planned, "rows": [], "report_path": str(path)}
         def persist():
             report["summary"] = verdict(report["rows"], planned)
+            if report["status"] != "complete":
+                report["summary"]["status"] = "incomplete"
             core.atomic_json(path, report)
         persist()
         try:
@@ -208,6 +214,10 @@ def run(ident, alias, suite, *, repeats=1, timeout=120, max_tokens=1024, cancel=
                             "failed_checks": [k for k, ok in score["checks"].items() if not ok]})
                         # Pair keys are lists for JSON; verdict converts them before comparing.
                         persist()
+            final_profile, final_original = current(r["role"], r["skill"])
+            if (ab.hash_text(final_original) != r["base_hash"] or
+                    ab.hash_text(sm._json_text(final_profile)) != r["profile_hash"]):
+                raise RuntimeError("Installed Skill or role changed during experiment")
             report["status"] = "complete"
         except Exception as exc:
             report.update(status="error", error=type(exc).__name__)
