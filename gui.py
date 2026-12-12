@@ -509,7 +509,7 @@ class SkillManagerDialog(QDialog):
             self.run_job(skill_manager.install_studio_skills, self.show_import_report)
 
     def apply_profiles(self):
-        if self.confirmed(T('Установить собственные Skills, дополнить роли студии и добавить недостающие команды? Существующие модели, инструкции и сторонние Skills сохраняются.')):
+        if self.confirmed(T('Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.')):
             self.run_job(skill_manager.apply_studio_profiles, self.show_import_report)
 
     def profile_matrix(self):
@@ -884,7 +884,7 @@ class AgentCatalogDialog(QDialog):
         self.run_job(lambda: skill_manager.agent_memory_workspace(p["key"]), done)
 
     def apply_profiles(self):
-        if self.confirmed(T('Установить собственные Skills, дополнить роли студии и добавить недостающие команды? Существующие модели, инструкции и сторонние Skills сохраняются.')):
+        if self.confirmed(T('Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.')):
             self.run_job(skill_manager.apply_studio_profiles, self.refresh)
 
     def profile_matrix(self):
@@ -3476,6 +3476,7 @@ class Window(QMainWindow):
         layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
         layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
         layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
+        layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
         layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
         layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         self.refresh_agent_tools()
@@ -3489,6 +3490,24 @@ class Window(QMainWindow):
 
     def open_agent_dashboard(self):
         AgentDashboardDialog(self).exec()
+
+    def sequential_agents(self):
+        def loaded(value):
+            message = T('Текущий лимит LLM-запросов: ') + str(value)
+            if value == 1:
+                QMessageBox.information(self, 'DreamTeam', message + "\n" + T('Однопоточный режим уже установлен.'))
+                return
+            if QMessageBox.question(self, 'DreamTeam', message + "\n" +
+                    T('Установить глобальный лимит 1? Настройки отдельной сессии могут отличаться.')) == QMessageBox.StandardButton.Yes:
+                self.async_call('DreamTeam', lambda: json.dumps(skill_manager.set_sequential_execution(value),
+                                ensure_ascii=False))
+        def done(ok, text):
+            if ok:
+                try:
+                    loaded(int(text))
+                except Exception as exc:
+                    QMessageBox.warning(self, 'DreamTeam', str(exc))
+        self.async_call('DreamTeam', lambda: str(skill_manager.execution_settings()), after=done)
 
     def configure_career_sources(self):
         if self.career_job is not None:

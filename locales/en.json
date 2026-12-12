@@ -801,6 +801,11 @@
     "Задачи: ": "Tasks: ",
     "Ревью пользователя: ": "User reviews: ",
     "Включены автоответы: техническая приёмка не гарантирует реальное подтверждение.": "Auto replies are active: technical acceptance does not prove human approval.",
-    "Режим обсуждения: граф задач недоступен.": "Discussion mode: no task board."
+    "Режим обсуждения: граф задач недоступен.": "Discussion mode: no task board.",
+    "Установить собственные Skills, дополнить роли и команды, установить лимит одного LLM-запроса в DreamTeam? Модели, пользовательские инструкции и сторонние Skills сохраняются.": "Install first-party Skills, extend roles and teams, and set a one-request DreamTeam LLM limit? Models, custom instructions and third-party Skills are preserved.",
+    "Однопоточный режим DreamTeam": "Sequential DreamTeam execution",
+    "Текущий лимит LLM-запросов: ": "Current LLM request limit: ",
+    "Однопоточный режим уже установлен.": "Sequential mode already enabled.",
+    "Установить глобальный лимит 1? Настройки отдельной сессии могут отличаться.": "Set the global limit to 1? Session overrides may differ."
   }
 }

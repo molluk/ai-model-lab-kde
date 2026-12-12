@@ -514,7 +514,7 @@ class SkillManagerTests(unittest.TestCase):
     def test_studio_assignments_cover_all_roles_and_are_first_party(self):
         assignments = sm.studio_assignments()
         self.assertEqual(len(assignments), 19)
-        self.assertEqual(len(sm.STUDIO_SKILLS), 36)
+        self.assertEqual(len(sm.STUDIO_SKILLS), 41)
         self.assertEqual({n for skills in assignments.values() for n in skills}, set(sm.STUDIO_SKILLS))
         self.assertTrue(all(0 < len(skills) <= 20 for skills in assignments.values()))
 
@@ -669,6 +669,28 @@ class SkillManagerTests(unittest.TestCase):
     def test_external_developer_recommendations_preserved(self):
         self.assertIn("receiving-code-review", sm.EXTERNAL_ROLE_SKILLS["developer"])
         self.assertIn("context-engineering", sm.EXTERNAL_ROLE_SKILLS["developer"])
+
+    def test_feature_research_required_before_implementation(self):
+        snap = self.full_roster_fixture()
+        team = {"name": "Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}
+        nodes = {n["id"]: n for n in sm.development_workflow(snap, team)}
+        self.assertIn("feature", nodes["research"]["required_for"])
+        self.assertIn("research", nodes["implement"]["depends_on"])
+        self.assertIn("research", nodes["architecture"]["depends_on"])
+        self.assertIn("studio-feature-discovery", sm.studio_assignments()["researcher"])
+        self.assertIn("Every new feature MUST", sm.workflow_text(snap, team))
+
+    def test_sequential_execution_preserves_other_settings(self):
+        before = {"settings": {"agents": {"max_parallel_llm_calls": 8, "default_model": "local", "context_tokens": 32768}}}
+        after = {"settings": {"agents": dict(before["settings"]["agents"], max_parallel_llm_calls=1)}}
+        with mock.patch.object(sm, "request", side_effect=[before, {}, after]) as req:
+            result = sm.set_sequential_execution(8)
+            self.assertEqual(result["max_parallel_llm_calls"], 1)
+            self.assertEqual(req.call_args_list[1], mock.call("PUT", "/api/settings", after))
+        with mock.patch.object(sm, "request", return_value=before) as req:
+            with self.assertRaises(RuntimeError):
+                sm.set_sequential_execution(2)
+            req.assert_called_once()
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
