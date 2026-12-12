@@ -20,7 +20,7 @@
 
 ## Рекомендуемые источники (2026-12-12)
 
-Кнопка «Рекомендуемые Skills» открывает локальный каталог 30 источников. S — приоритет, A — специализированные, B — экспериментальные, C — отложенные. Это не список доверия: репозитории не проверены полностью, версии не закреплены. Отдельные программы открываются в браузере, а не импортируются как Skills. Импорт требует подтверждения, при наличии нескольких кандидатов флажки изначально сняты. Автоматического назначения, установки пакетов и запуска кода нет.
+Кнопка «Рекомендуемые Skills» открывает локальный каталог 34 источников. S — приоритет, A — специализированные, B — экспериментальные, C — отложенные. Это не список доверия: репозитории не проверены полностью, версии не закреплены. Отдельные программы открываются в браузере, а не импортируются как Skills. Импорт требует подтверждения, при наличии нескольких кандидатов флажки изначально сняты. Автоматического назначения, установки пакетов и запуска кода нет.
 
 | Приоритет | Источник | Назначение | Действие |
 |---|---|---|---|
@@ -52,9 +52,22 @@
 | B | [elementalsouls/Claude-OSINT](https://github.com/elementalsouls/Claude-OSINT) | Restricted research; no automatic use on external targets | Изучить |
 | C | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | Marketing, optional for launch | Изучить |
 | C | [Snowflake-Labs/cocoplus](https://github.com/Snowflake-Labs/cocoplus) | Snowflake-specific data engineering workflows | Изучить |
-| C | [career-ops-hq/career-ops](https://github.com/career-ops-hq/career-ops) | Job search workflows | Изучить |
-| C | [vaibhavarora14/job-application-agent](https://github.com/vaibhavarora14/job-application-agent) | Job applications | Изучить |
+| A | [career-ops-hq/career-ops](https://github.com/career-ops-hq/career-ops) | Job search workflows | Изучить |
+| A | [vaibhavarora14/job-application-agent](https://github.com/vaibhavarora14/job-application-agent) | Job applications | Изучить |
 
 Начальная подборка для локальной Android-команды: инженерные навыки addyosmani (debugging-and-error-recovery, code-review-and-quality, planning-and-task-breakdown, test-driven-development); Android (android-architecture, android-coroutines, gradle-build-logic, gradle-build-performance, android-testing); QA (mobile-testing, api-testing, bug-reproduction); codexqa (codexqa-rootcause-analyzer, codexqa-change-analysis). Не подключай несколько конфликтующих workflow к одной роли. SkillSpector и ручной аудит до назначения; соблюдай лимиты DreamTeam. Для Android TV проверяй совместимость с legacy Java/XML/Leanback, не мигрируй на Compose без отдельной задачи. Сравнивай результаты на одинаковой модели и задачах с выключенными/включёнными Skills.
 
 Дополнительный поиск: [agent-skills-tools](https://github.com/topics/agent-skills-tools), [agents](https://github.com/topics/agents). Не устанавливай результаты поиска автоматически.
+
+
+## Студия: быстрый старт
+
+- «Импорт локальных Skills»: обнаружение глобальных каталогов OpenCode, Pi, Agents и Claude. Библиотека DreamTeam уже показана в менеджере; повторно импортировать ее не нужно. Проектные Skills импортируй через «Импорт папки». Никаких замен; ошибки по источникам видны в отчете.
+- «Импорт стартового набора»: заранее выбранные 21 навыков из 7 источников (включая новые android/skills, obra/superpowers и vignzpie/resume-agent-skills). Уже имеющиеся имена пропускаются. Это импорт в библиотеку, не активация и не аудит. Репозитории могут измениться, лимиты DreamTeam могут препятствовать импорту. Проверь содержимое и SkillSpector перед назначением.
+- «Skills студии»: 10 собственных Markdown-only Skills, без внешних зависимостей.
+- «Роли студии»: 6 новых ролей, только если их собственные Skills соответствуют поставляемым текстам. Существующие роли, модели и конфигурация не перезаписываются. Новый агент использует профиль DreamTeam по умолчанию.
+- «Карьерная память»: создает приватный каталог ~/.local/share/ai-model-lab/career и career-memory.md (0700/0600), не перезаписывает данные. Открой этот каталог как постоянный отдельный workspace HR в DreamTeam (не копию в временную сессию). Отключи Git для карьерной сессии, не добавляй remote, не используй облачные модели. Сама кнопка не создает сессию и не переносит историю чатов.
+
+HR получает четыре навыка: накопление доказанного опыта, анализ вакансий, ATS-резюме и письма. Память заполняется из подтвержденных пользователем фактов. По завершении задачи в другом проекте разработчик составляет обезличенную карточку достижения; передай ее HR в отдельном workspace. Только пользователь подтверждает статус и разрешение на раскрытие. Автоматическая межпроектная синхронизация и чтение чужих папок не предусмотрены. Локальные модели и документы не гарантируют прохождения конкретного ATS.
+
+Дополнительные источники: [официальные Android Skills](https://github.com/android/skills), [Superpowers](https://github.com/obra/superpowers), [Android engineering skills](https://github.com/GuillemRoca/agent-skills-android), [Resume Agent Skills](https://github.com/vignzpie/resume-agent-skills). Не включай дублирующиеся workflow одновременно.

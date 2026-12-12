@@ -359,7 +359,11 @@ class SkillManagerDialog(QDialog):
         for specs in [
             [(T('Обновить'), self.refresh), (T('Импорт папки'), lambda: self.start_import('folder')),
              (T('Импорт ZIP'), lambda: self.start_import('zip')), (T('Импорт GitHub'), lambda: self.start_import('git'))],
-            [(T('Рекомендуемые Skills'), self.open_curated_sources)],
+            [(T('Рекомендуемые Skills'), self.open_curated_sources),
+             (T('Импорт стартового набора'), self.import_starter),
+             (T('Импорт локальных Skills'), self.import_local_skills)],
+            [(T('Skills студии'), self.import_studio), (T('Роли студии'), self.create_studio_roles),
+             (T('Карьерная память'), self.open_career_workspace)],
             [(T('Показать SKILL.md'), self.show_skill), (T('Проверить SkillSpector'), self.scan),
              (T('Назначить ролям'), self.assign), (T('Удалить из библиотеки'), self.delete_skill)],
             [(T('Экспорт в OpenCode'), lambda: self.export_client('opencode')),
@@ -473,6 +477,41 @@ class SkillManagerDialog(QDialog):
 
     def confirmed(self, message):
         return QMessageBox.question(self, 'Skills', message) == QMessageBox.StandardButton.Yes
+
+    def import_starter(self):
+        if self.confirmed(T('Загрузить выбранный стартовый набор GitHub Skills? Существующие не заменяются. Перед назначением проверь новые Skills.')):
+            self.run_job(skill_manager.starter_import, self.show_import_report)
+
+    def show_import_report(self, result):
+        self.refresh()
+        self.preview.setPlainText(json.dumps(result, ensure_ascii=False, indent=2))
+
+    def import_local_skills(self):
+        if not self.local_library:
+            QMessageBox.warning(self, 'Skills', T('Локальная библиотека недоступна. Используй DreamTeam WebUI.'))
+            return
+        def loaded(rows):
+            picked = self.choose(T('Выбери Skills для импорта'),
+                                 [(r['path'], r['name'] + ' · ' + r['path'], False) for r in rows])
+            if picked and self.confirmed(T('Импортировать выбранные локальные Skills без замены?')):
+                self.run_job(lambda: skill_manager.import_local_selection(picked), self.show_import_report)
+        self.run_job(skill_manager.local_skill_candidates, loaded)
+
+    def import_studio(self):
+        if self.confirmed(T('Импортировать собственные Markdown Skills студии без замены?')):
+            self.run_job(skill_manager.install_studio_skills, self.show_import_report)
+
+    def create_studio_roles(self):
+        if self.confirmed(T('Создать недостающие роли студии? Существующие роли не меняются. Сначала импортируй Skills студии.')):
+            self.run_job(skill_manager.register_studio_roles,
+                         lambda result: self.preview.setPlainText(json.dumps(result, ensure_ascii=False, indent=2)))
+
+    def open_career_workspace(self):
+        if self.confirmed(T('Создать или открыть приватную карьерную папку? Выбери ее как отдельный workspace HR в DreamTeam. Не публикуй память.')):
+            def done(path):
+                self.preview.setPlainText(path)
+                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            self.run_job(skill_manager.career_workspace, done)
 
     def open_curated_sources(self):
         sources = skill_manager.curated_sources()

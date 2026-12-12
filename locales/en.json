@@ -607,6 +607,16 @@
     "Рекомендуемые Skills": "Recommended Skills",
     "Выбери источник Skills": "Select a Skills source",
     "Это отдельный инструмент или каталог. Открыть GitHub для изучения?": "This is a separate tool or catalog. Open GitHub to learn more?",
-    "Источник не проверен на безопасность. DreamTeam загрузит репозиторий. Выбирай только нужные Skills, затем проверь их перед назначением ролям.": "This source has not been security-audited. DreamTeam will download the repository. Select only necessary Skills and review them before assigning to roles."
+    "Источник не проверен на безопасность. DreamTeam загрузит репозиторий. Выбирай только нужные Skills, затем проверь их перед назначением ролям.": "This source has not been security-audited. DreamTeam will download the repository. Select only necessary Skills and review them before assigning to roles.",
+    "Импорт стартового набора": "Import starter pack",
+    "Импорт локальных Skills": "Import local Skills",
+    "Skills студии": "Studio Skills",
+    "Роли студии": "Studio roles",
+    "Карьерная память": "Career memory",
+    "Загрузить выбранный стартовый набор GitHub Skills? Существующие не заменяются. Перед назначением проверь новые Skills.": "Download selected GitHub starter Skills? Existing Skills are not replaced. Audit new Skills before assignment.",
+    "Импортировать выбранные локальные Skills без замены?": "Import selected local Skills without replacement?",
+    "Импортировать собственные Markdown Skills студии без замены?": "Import first-party studio Markdown Skills without replacement?",
+    "Создать недостающие роли студии? Существующие роли не меняются. Сначала импортируй Skills студии.": "Create missing studio roles? Existing roles are unchanged. Import studio Skills first.",
+    "Создать или открыть приватную карьерную папку? Выбери ее как отдельный workspace HR в DreamTeam. Не публикуй память.": "Create or open a private career folder? Choose it as a separate HR workspace in DreamTeam. Do not publish the memory."
   }
 }

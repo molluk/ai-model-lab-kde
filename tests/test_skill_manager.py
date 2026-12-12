@@ -78,7 +78,7 @@ class SkillManagerTests(unittest.TestCase):
         with mock.patch.object(sm, "request") as req:
             sources = sm.curated_sources()
             req.assert_not_called()
-        self.assertEqual(len(sources), 30)
+        self.assertEqual(len(sources), 34)
         self.assertEqual(len({s["repo"] for s in sources}), len(sources))
         for s in sources:
             self.assertIn(s["priority"], ("S", "A", "B", "C"))
@@ -90,6 +90,43 @@ class SkillManagerTests(unittest.TestCase):
             self.assertFalse(by_repo[repo]["importable"])
         sources[0]["repo"] = "changed"
         self.assertNotEqual(sm.curated_sources()[0]["repo"], "changed")
+
+    def test_studio_bundle_has_only_markdown(self):
+        import base64
+        import io
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(sm.studio_bundle()["zip"]))) as z:
+            self.assertEqual(set(z.namelist()), {n + "/SKILL.md" for n in sm.STUDIO_SKILLS})
+            for n in sm.STUDIO_SKILLS:
+                self.assertEqual(z.read(n + "/SKILL.md").decode(), sm.studio_skill_text(n))
+
+    def test_career_memory_is_private_and_preserved(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(sm.core, "HOME", Path(td)):
+            root = Path(sm.career_workspace())
+            p = root / "career-memory.md"
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+            p.write_text("my confirmed experience")
+            self.assertEqual(sm.career_workspace(), str(root))
+            self.assertEqual(p.read_text(), "my confirmed experience")
+
+    def test_register_studio_roles_preserves_existing(self):
+        snapshot = {"entries": [{"name": "HR / Career Agent", "description": "custom"}],
+                    "catalog": [{"key": "hr / career agent"}]}
+        with mock.patch.object(sm, "roles", return_value=snapshot), \
+             mock.patch.object(sm, "show", side_effect=lambda n: {"skill_md": sm.studio_skill_text(n)}), \
+             mock.patch.object(sm, "request") as req:
+            report = sm.register_studio_roles()
+            self.assertIn("HR / Career Agent", report["skipped"])
+            entries = req.call_args.args[2]["settings"]["roles"]
+            self.assertEqual(entries[0], snapshot["entries"][0])
+            self.assertEqual(len(report["created"]), 5)
+        with mock.patch.object(sm, "roles", return_value=snapshot), \
+             mock.patch.object(sm, "show", return_value={"skill_md": "untrusted"}), \
+             mock.patch.object(sm, "request") as req:
+            with self.assertRaises(RuntimeError):
+                sm.register_studio_roles()
+            req.assert_not_called()
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
