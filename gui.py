@@ -6066,6 +6066,38 @@ class Window(QMainWindow):
         timeout_grid.addWidget(self.bench_v2_tool_timeout, 2, 1)
         v2_layout.addLayout(timeout_grid)
 
+        advanced = QGroupBox(T('Расширенные параметры Benchmark v2'))
+        advanced.setCheckable(True)
+        advanced.setChecked(False)
+        advanced_layout = QVBoxLayout(advanced)
+        advanced_fields = QWidget()
+        form_advanced = QFormLayout(advanced_fields)
+        self.bench_v2_advanced = {}
+        for key, label, default, low, high in (
+                ('startup_timeout', T('Ожидание запуска модели, с'), 180, 10, 3600),
+                ('speed_timeout', T('Таймаут теста скорости, с'), 90, 10, 3600),
+                ('compile_timeout', T('Таймаут компиляции, с'), 120, 10, 3600),
+                ('speed_tokens', T('Токены теста скорости'), 128, 32, 2048),
+                ('speed_repeats', T('Повторы теста скорости'), 2, 1, 5),
+                ('di_tokens', T('Токены генерации Kotlin + DI'), 2400, 128, 8192)):
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setValue(int(self.settings_data.get('benchmark_v2_' + key, default)))
+            self.bench_v2_advanced[key] = spin
+            form_advanced.addRow(label, spin)
+        interval = QDoubleSpinBox()
+        interval.setRange(0.25, 10.0)
+        interval.setDecimals(2)
+        interval.setSingleStep(0.25)
+        interval.setValue(float(self.settings_data.get('benchmark_v2_sample_interval', 1.0)))
+        self.bench_v2_advanced['sample_interval'] = interval
+        form_advanced.addRow(T('Интервал телеметрии, с'), interval)
+        advanced_fields.setVisible(False)
+        advanced.toggled.connect(advanced_fields.setVisible)
+        advanced_layout.addWidget(advanced_fields)
+        v2_layout.addWidget(advanced)
+        self.bench_v2_advanced_group = advanced
+
         self.bench_v2_allow_network = QCheckBox(T('Разрешить Gradle загружать зависимости из сети'))
         self.bench_v2_allow_network.setChecked(bool(self.settings_data.get('benchmark_v2_allow_network', False)))
         v2_layout.addWidget(self.bench_v2_allow_network)
@@ -6148,6 +6180,17 @@ class Window(QMainWindow):
         self.budget.setRange(1, 200)
         self.budget.setValue(int(self.settings_data.get('tool_budget', 24)))
         form.addWidget(self.budget, 3, 3)
+        self.test_output_tokens = QSpinBox()
+        self.test_output_tokens.setRange(32, 2048)
+        self.test_target_tokens = QSpinBox()
+        self.test_target_tokens.setRange(1024, 262144)
+        self.test_target_tokens.setSingleStep(1024)
+        form.addWidget(QLabel(T('Токены ответа (скорость)')), 4, 0)
+        form.addWidget(self.test_output_tokens, 4, 1)
+        form.addWidget(QLabel(T('Целевой контекст (приблизительно)')), 4, 2)
+        form.addWidget(self.test_target_tokens, 4, 3)
+        self.test_kind.currentIndexChanged.connect(self.reset_test_token_preset)
+        self.reset_test_token_preset()
         row = QHBoxLayout()
         self.run_btn = btn(T('▶ Запустить испытание'), self.launch_test, True)
         row.addWidget(self.run_btn)
@@ -6251,6 +6294,14 @@ class Window(QMainWindow):
             'benchmark_v2_allow_network': allow_network,
             'benchmark_v2_run_code': run_generated_code,
         })
+        # Collapsing advanced fields restores the historical default behavior.
+        advanced_defaults = {'startup_timeout': 180,
+                             'speed_timeout': max(90, self.bench_v2_request_timeout.value()),
+                             'compile_timeout': 120, 'speed_tokens': 128,
+                             'speed_repeats': 2, 'di_tokens': 2400, 'sample_interval': 1.0}
+        advanced_values = ({key: field.value() for key, field in self.bench_v2_advanced.items()}
+                           if self.bench_v2_advanced_group.isChecked() else advanced_defaults)
+        settings.update({'benchmark_v2_' + key: value for key, value in advanced_values.items()})
         core.atomic_json(core.SETTINGS, settings)
         self.settings_data = settings
 
@@ -6259,18 +6310,13 @@ class Window(QMainWindow):
             args.extend(['--profile', alias])
         args += [
             '--profile-budget', str(self.bench_v2_profile_budget.value()),
-            '--startup-timeout', '180',
             '--request-timeout', str(self.bench_v2_request_timeout.value()),
-            '--speed-timeout', str(max(90, self.bench_v2_request_timeout.value())),
             '--context-timeout', str(self.bench_v2_context_timeout.value()),
             '--di-timeout', str(self.bench_v2_di_timeout.value()),
-            '--compile-timeout', '120',
             '--tool-timeout', str(self.bench_v2_tool_timeout.value()),
-            '--speed-tokens', '128',
-            '--speed-repeats', '2',
-            '--di-tokens', '2400',
-            '--sample-interval', '1',
         ]
+        for key, value in advanced_values.items():
+            args.extend(['--' + key.replace('_', '-'), str(value)])
         if allow_network:
             args.append('--allow-network-deps')
         if run_generated_code:
@@ -6425,6 +6471,13 @@ class Window(QMainWindow):
                     self.test_instance.setCurrentIndex(i)
                     break
 
+    def reset_test_token_preset(self, *_):
+        kind = self.test_kind.currentData()
+        self.test_output_tokens.setValue(512 if kind == 'speed512' else 256)
+        self.test_target_tokens.setValue(32768 if kind == 'context32' else 8192)
+        self.test_output_tokens.setEnabled(bool(kind and kind.startswith('speed')))
+        self.test_target_tokens.setEnabled(bool(kind and kind.startswith('context')))
+
     def launch_test(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             return
@@ -6452,8 +6505,8 @@ class Window(QMainWindow):
         args = [
             str(core.ROOT / 'bench.py'), '--kind', actual, '--model', alias, '--port', str(port), '--gpu', str(profile.get('gpu','')), '--timeout', str(self.timeout.value()),
             '--budget', str(self.budget.value()), '--project', self.project.text(),
-            '--output-tokens', str(512 if kind == 'speed512' else 256),
-            '--target-tokens', str(32768 if kind == 'context32' else 8192)
+            '--output-tokens', str(self.test_output_tokens.value()),
+            '--target-tokens', str(self.test_target_tokens.value())
         ]
         self.test_output.append(T('▶ Тест ') + kind + ' · ' + alias)
         self.proc = QProcess(self)

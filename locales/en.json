@@ -1008,6 +1008,16 @@
     "Выбери хотя бы один доступный каталог.": "Choose at least one accessible directory.",
     "Добавить или обновить стандартный профиль Ultra? Пользовательские настройки сохраняются; модель не запускается.": "Add or update the default Ultra profile? User settings are preserved; the model will not start.",
     "Сначала останови управляемые модели.": "Stop managed models first.",
-    "При ограниченном сканировании удаление отсутствующих профилей недоступно.": "Missing-profile removal is unavailable during a restricted scan."
+    "При ограниченном сканировании удаление отсутствующих профилей недоступно.": "Missing-profile removal is unavailable during a restricted scan.",
+    "Расширенные параметры Benchmark v2": "Advanced Benchmark v2 settings",
+    "Ожидание запуска модели, с": "Model startup timeout, s",
+    "Таймаут теста скорости, с": "Speed test timeout, s",
+    "Таймаут компиляции, с": "Compile timeout, s",
+    "Токены теста скорости": "Speed test tokens",
+    "Повторы теста скорости": "Speed test repeats",
+    "Токены генерации Kotlin + DI": "Kotlin + DI generation tokens",
+    "Интервал телеметрии, с": "Telemetry interval, s",
+    "Токены ответа (скорость)": "Output tokens (speed)",
+    "Целевой контекст (приблизительно)": "Target context (approximate)"
   }
 }
