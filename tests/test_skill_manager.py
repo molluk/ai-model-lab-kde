@@ -514,7 +514,7 @@ class SkillManagerTests(unittest.TestCase):
     def test_studio_assignments_cover_all_roles_and_are_first_party(self):
         assignments = sm.studio_assignments()
         self.assertEqual(len(assignments), 19)
-        self.assertEqual(len(sm.STUDIO_SKILLS), 26)
+        self.assertEqual(len(sm.STUDIO_SKILLS), 32)
         self.assertEqual({n for skills in assignments.values() for n in skills}, set(sm.STUDIO_SKILLS))
         self.assertTrue(all(0 < len(skills) <= 20 for skills in assignments.values()))
 
@@ -576,6 +576,20 @@ class SkillManagerTests(unittest.TestCase):
         self.assertIn("reviewer=user", sm.studio_skill_text(sm.HR_AUDIT_SKILL))
         self.assertIn("явной технической приемки", sm.HR_MODE_RULE)
         self.assertNotEqual(sm.HR_MODE_RULE_V1, sm.HR_MODE_RULE)
+
+    def test_development_workflow_human_gate_and_missing_roles(self):
+        snapshot = {"entries": [], "catalog": [
+            {"key": "developer", "name": {"ru": "Разработчик", "en": "Developer"}},
+            {"key": sm.HR_KEY, "name": {"ru": sm.HR_NAME, "en": sm.HR_NAME}},
+            {"key": "tester", "name": {"ru": "Тестировщик", "en": "Tester"}}], "teams": []}
+        team = {"name": "Dev", "roles": ["developer", "tester", sm.HR_NAME]}
+        stages = {s["id"]: s for s in sm.development_workflow(snapshot, team)}
+        self.assertEqual(stages["accept"]["depends_on"], ["review", "test"])
+        self.assertEqual(stages["accept"]["roles"], ["user"])
+        self.assertEqual(stages["career"]["depends_on"], ["accept"])
+        self.assertTrue(stages["review"]["needs_role"])
+        self.assertIn("reviewer=user", sm.workflow_text(snapshot, team))
+        self.assertEqual(sm.development_workflow(snapshot, {"name": "Career", "roles": [sm.HR_NAME]}), [])
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

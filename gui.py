@@ -1371,7 +1371,8 @@ class TeamBuilderDialog(QDialog):
              (T('Импорт команды'), self.import_team), (T('Открыть DreamTeam'), self.open_hub)],
             [(T('Копировать имя команды'), self.copy_name),
              (T('Копировать команду запуска'), self.copy_launch), (T('Закрыть'), self.reject)],
-            [(T('Включить карьерный аудит'), self.enable_career_audit)],
+            [(T('Включить карьерный аудит'), self.enable_career_audit),
+             (T('Порядок работы команды'), self.copy_workflow)],
         ]:
             row = QHBoxLayout()
             for title, action in specs:
@@ -1515,6 +1516,14 @@ class TeamBuilderDialog(QDialog):
         extra = [team["name"]] if team else []
         if self.confirmed(T('Добавить HR во все распознанные команды разработки и в выбранную команду?')):
             self.run_job(lambda: skill_manager.enable_career_audit(extra), self.refresh)
+
+    def copy_workflow(self):
+        team = self.selected()
+        if team:
+            text = skill_manager.workflow_text(self.snapshot, team)
+            self.preview.setPlainText(text)
+            QApplication.clipboard().setText(text)
+            self.status.setText(T('Порядок работы скопирован'))
 
     def copy_launch(self):
         team = self.selected()

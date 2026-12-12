@@ -655,15 +655,90 @@ STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
     for name, desc, instructions, skills in STUDIO_ROLES)
 
 
+# Workflow skills fill gaps between specialist roles; keep their scope compact.
+STUDIO_SKILLS.update({
+    "studio-delivery-gate": (
+        "Enforce independent verification and human acceptance before career audit.",
+        """For development create separate implementation, independent review and test tasks.
+Review and testing may run concurrently on a stable revision. Return failures to the author
+and rerun affected checks; never let a failed revision pass. Create a technical acceptance
+task depending on verified checks, with reviewer=user in DreamTeam board mode. Present
+the revision, exact commands/results, unresolved limitations and acceptance criteria.
+Require explicit user approval of that result, not automatic approval, silence, or status done.
+HR audit depends on human acceptance; if absent, no career audit or career card.
+Do not invent completion or bypass the gate using generic memory. For simple questions
+without implemented development, no career audit is required.
+"""),
+    "studio-agent-handoff": (
+        "Transfer bounded tasks with evidence and independent ownership.",
+        """Give each agent a precise goal, relevant paths/symbols, constraints, dependencies,
+expected output and checks. Share only necessary context, no secrets or private career data.
+Use actual available coordination tools, never simulated hires. Run parallel tasks only
+if independent and not editing the same files. Hand off exact changed revision, results
+and remaining risks. Escalate incompatible changes to the architect. No fabricated results.
+"""),
+    "studio-api-contract": (
+        "Verify API contracts and backward compatibility with targeted integration tests.",
+        """Map client/server contracts, status codes, schema, nullability, retries, idempotency,
+authentication and error handling. Verify against real code or supplied API spec.
+Test success, malformed data, empty results, timeouts, cancellation and version mismatch.
+Use mocks/fixtures unless live access authorized. Preserve existing clients; document
+migration and incompatible changes. For streaming check Range, Content-Range and MIME.
+"""),
+    "studio-android-device-qa": (
+        "Verify Android TV on approved devices with reproducible adb and media scenarios.",
+        """Select the authorized device explicitly. Record OS, firmware, build variant and app version.
+Check install/startup, focus/back, lifecycle, low-memory/4K playback, seek and network interruption.
+Use logcat and bounded dumps; redact device IDs, tokens and private URLs. Report exact commands
+and observed results; distinguish emulator, real device and not-run tests.
+Do not alter device settings, sideload or clear data without authorization.
+"""),
+    "studio-analytics-validation": (
+        "Validate Android analytics event contracts and lifecycle correctness.",
+        """Map actual event names, parameters, IDs, trigger timing and destinations from project code.
+Test no duplicate playback/start/finish events, ad transitions, invalid IDs, retries and consent.
+Use approved local fixtures or test analytics sink; never send test events to production without permission.
+Separate observed telemetry from inferred behavior, redact identifiers, verify expected counts.
+"""),
+    "studio-dependency-audit": (
+        "Inspect dependency changes, compatibility, licenses and supply-chain risk.",
+        """Inspect declared and resolved versions, transitive dependencies, integrity and licenses.
+Prioritize actual reachability, compatibility and security evidence. Distinguish known findings
+from unverified risk; use network scanners only after permission. Do not blindly upgrade
+or execute downloaded scripts. Propose minimal remediation and reproducible checks.
+"""),
+})
+BUILTIN_STUDIO_ASSIGNMENTS = {
+    key: tuple(dict.fromkeys((*skills, *{
+        "generalist": ("studio-agent-handoff",),
+        "developer": ("studio-agent-handoff", "studio-api-contract"),
+        "architect": ("studio-api-contract", "studio-agent-handoff"),
+        "reviewer": ("studio-delivery-gate", "studio-dependency-audit"),
+        "tester": ("studio-delivery-gate", "studio-api-contract", "studio-android-device-qa"),
+        "analyst": ("studio-api-contract",),
+    }.get(key, ())))) for key, skills in BUILTIN_STUDIO_ASSIGNMENTS.items()
+}
+STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys((*skills, *{
+    HR_NAME: ("studio-delivery-gate",),
+    "Оркестратор": ("studio-delivery-gate", "studio-agent-handoff"),
+    "Android-инженер": ("studio-api-contract", "studio-android-device-qa", "studio-analytics-validation"),
+    "UX/UI-инженер": ("studio-android-device-qa",),
+    "Безопасник": ("studio-dependency-audit",),
+    "Инженер релизов": ("studio-delivery-gate", "studio-dependency-audit"),
+    "Инженер диагностики": ("studio-android-device-qa", "studio-analytics-validation"),
+    "Инженер знаний": ("studio-agent-handoff",),
+    "Инженер ИИ": ("studio-agent-handoff",),
+}.get(name, ()))))) for name, desc, instructions, skills in STUDIO_ROLES)
+
 # Names explicitly selected from the upstream SKILL.md trees. No replacement or activation.
 STARTER_SOURCES = (
-    ("addyosmani/agent-skills", ("debugging-and-error-recovery", "code-review-and-quality", "planning-and-task-breakdown", "test-driven-development")),
+    ("addyosmani/agent-skills", ("debugging-and-error-recovery", "code-review-and-quality", "planning-and-task-breakdown", "test-driven-development", "api-and-interface-design")),
     ("pablitoarango/android-skills", ("android-architecture", "android-coroutines", "gradle-build-logic", "gradle-build-performance", "android-testing")),
     ("petrkindlmann/qa-skills", ("mobile-testing", "api-testing", "bug-reproduction")),
     ("openqa-cn/codexqa", ("codexqa-rootcause-analyzer", "codexqa-change-analysis")),
-    ("android/skills", ("anr-audit-and-fix", "r8-analyzer", "android-cli")),
+    ("android/skills", ("anr-audit-and-fix", "r8-analyzer", "android-cli", "android-intent-security", "android-permissions-security", "android-profiler")),
     ("vignzpie/resume-agent-skills", ("career-profile-builder", "resume-tailor")),
-    ("obra/superpowers", ("systematic-debugging", "verification-before-completion")),
+    ("obra/superpowers", ("systematic-debugging", "verification-before-completion", "dispatching-parallel-agents", "receiving-code-review")),
 )
 
 
@@ -1947,7 +2022,9 @@ def career_team_launch_command(snapshot, record):
     import shlex
     goal = "Описание задачи"
     resolved = resolve_team(snapshot, record)
-    if len(record["roles"]) > 1 and any(r["key"] == HR_KEY for r in resolved["roles"]):
+    if is_development_team(snapshot, record):
+        goal += "\n\n" + workflow_text(snapshot, record)
+    elif len(record["roles"]) > 1 and any(r["key"] == HR_KEY for r in resolved["roles"]):
         goal += "\n\n" + CAREER_AUDIT_GOAL
     return "dreamteam --team " + shlex.quote(_team_name(record["name"])) + " " + shlex.quote(goal)
 
@@ -2245,6 +2322,16 @@ EXTERNAL_ROLE_SKILLS = {
     "reverse engineer": ("codexqa-rootcause-analyzer",),
     HR_KEY: ("career-profile-builder", "resume-tailor"),
 }
+for _key, _extra in {
+    "оркестратор": ("dispatching-parallel-agents",),
+    "developer": ("receiving-code-review", "api-and-interface-design"),
+    "architect": ("api-and-interface-design",),
+    "android-инженер": ("android-intent-security", "android-permissions-security"),
+    "безопасник": ("android-intent-security", "android-permissions-security"),
+    "инженер производительности": ("android-profiler",),
+    "инженер диагностики": ("android-profiler",),
+}.items():
+    EXTERNAL_ROLE_SKILLS[_key] += _extra
 
 
 def _reviewable_markdown(root, name):
@@ -2359,3 +2446,43 @@ def decide_career_audit(identifier, decision, *, user_confirmed=False):
     if decision == "accepted":
         import_memory_card(HR_KEY, career_audit_to_memory(row["audit"]))
     return {"id": identifier, "status": decision}
+
+
+def development_workflow(snapshot, record):
+    """A recommended dependency graph, not a trace of actual tool invocations."""
+    resolved = resolve_team(snapshot, record)
+    active = {r["key"]: r["name"]["ru"] for r in resolved["roles"]}
+    def pick(*keys):
+        return [active[k] for k in keys if k in active]
+    if not is_development_team(snapshot, record):
+        return []
+    definitions = [
+        ("plan", (), ("оркестратор", "analyst", "architect", "researcher"), "planning", True),
+        ("implement", ("plan",), ("developer", "android-инженер", "ux/ui-инженер", "инженер релизов", "инженер ии", "инженер диагностики", "generalist"), "implementation", True),
+        ("review", ("implement",), ("reviewer", "безопасник"), "independent review", True),
+        ("test", ("implement",), ("tester",), "independent tests", True),
+        ("accept", ("review", "test"), (), "explicit user acceptance; reviewer=user", True),
+        ("knowledge", ("accept",), ("инженер знаний", "writer"), "project knowledge", False),
+        ("career", ("accept",), (HR_KEY,), "career audit", True),
+    ]
+    return [{"id": name, "depends_on": list(deps), "roles": ["user"] if name == "accept" else pick(*keys),
+             "purpose": purpose, "required": required,
+             "needs_role": required and name != "accept" and not pick(*keys)}
+            for name, deps, keys, purpose, required in definitions]
+
+
+def workflow_text(snapshot, record):
+    stages = development_workflow(snapshot, record)
+    if not stages:
+        return "Use the task-specific team; no development workflow inferred."
+    lines = ["Development dependency plan (use actual board tools; not a fixed call trace):"]
+    for stage in stages:
+        if not stage["required"] and not stage["roles"]:
+            continue
+        assignees = ", ".join(stage["roles"]) or "select/hire an appropriate independent role or report blocked"
+        lines.append(stage["id"] + " <- " + (", ".join(stage["depends_on"]) or "start") +
+                     " | " + assignees + " | " + stage["purpose"])
+    lines.append("If review or tests fail, return to implementation and reverify the changed revision. "
+                 "Do not claim success from missing tests. Never review or test your own work as independent.")
+    lines.append(CAREER_AUDIT_GOAL)
+    return "\n".join(lines)

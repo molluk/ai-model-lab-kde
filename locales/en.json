@@ -777,6 +777,8 @@
     "Карточки попадут в отдельную очередь приёмки, не в память HR.": "Cards enter a separate acceptance inbox, not HR memory.",
     "Только разрешенные папки .scratch/ai-model-lab-career. Сбор раз в минуту в очередь приёмки; память HR не меняется.": "Only approved handoff folders. Poll every minute into acceptance inbox; HR memory is unchanged.",
     "Разрешить постоянный локальный сбор JSON в очередь приёмки? Не помещай туда секреты и код. Никаких сетевых запросов.": "Allow ongoing local JSON collection into the acceptance inbox? Do not place secrets or code there. No network requests.",
-    "Ожидают карьерной приёмки: ": "Awaiting career acceptance: "
+    "Ожидают карьерной приёмки: ": "Awaiting career acceptance: ",
+    "Порядок работы команды": "Team workflow",
+    "Порядок работы скопирован": "Workflow copied"
   }
 }
