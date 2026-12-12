@@ -17,3 +17,44 @@
 3. Knowledge/Obsidian: проверка Markdown-ссылок, Mermaid, индекс классов и методов, инкрементальное обновление документации по Git diff.
 4. Agent benchmark: проверка tool calls, контекста, сохранения контрольных точек и качества изменений.
 5. Безопасность: проверка новых Skills перед импортом и управление доверенными источниками; никаких автоматических установок сторонних пакетов.
+
+## Рекомендуемые источники (2026-12-12)
+
+Кнопка «Рекомендуемые Skills» открывает локальный каталог 30 источников. S — приоритет, A — специализированные, B — экспериментальные, C — отложенные. Это не список доверия: репозитории не проверены полностью, версии не закреплены. Отдельные программы открываются в браузере, а не импортируются как Skills. Импорт требует подтверждения, при наличии нескольких кандидатов флажки изначально сняты. Автоматического назначения, установки пакетов и запуска кода нет.
+
+| Приоритет | Источник | Назначение | Действие |
+|---|---|---|---|
+| S | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Engineering lifecycle; select debugging, review, planning, testing | Выборочный импорт |
+| S | [pablitoarango/android-skills](https://github.com/pablitoarango/android-skills) | Android Kotlin, Gradle, architecture; Compose is optional | Выборочный импорт |
+| S | [petrkindlmann/qa-skills](https://github.com/petrkindlmann/qa-skills) | Mobile/API testing, bug reproduction, test strategy | Выборочный импорт |
+| S | [openqa-cn/codexqa](https://github.com/openqa-cn/codexqa) | Change impact, defect analysis, root cause, code wiki | Выборочный импорт |
+| S | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | Simplification and scope control; avoid duplicate copies | Выборочный импорт |
+| S | [backnotprop/pstack](https://github.com/backnotprop/pstack) | Architecture, evidence, root causes and context discipline | Выборочный импорт |
+| S | [darkrishabh/agent-skills-eval](https://github.com/darkrishabh/agent-skills-eval) | Separate evaluation runner; compare baseline versus skills | Изучить |
+| A | [tt-a1i/archify](https://github.com/tt-a1i/archify) | Architecture diagrams; check tool dependencies | Выборочный импорт |
+| A | [cathrynlavery/diagram-design](https://github.com/cathrynlavery/diagram-design) | HTML/SVG diagrams and documentation | Выборочный импорт |
+| A | [anthropics/skills](https://github.com/anthropics/skills) | Select skill-creator, mcp-builder, document skills; check per-skill licenses | Выборочный импорт |
+| A | [Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill) | UI design review, primarily web | Выборочный импорт |
+| A | [erkamyaman/unslop-anything](https://github.com/erkamyaman/unslop-anything) | UI/UX quality review | Выборочный импорт |
+| A | [emilkowalski/skills](https://github.com/emilkowalski/skills) | UI motion and interaction design | Выборочный импорт |
+| A | [product-on-purpose/pm-skills](https://github.com/product-on-purpose/pm-skills) | Requirements, discovery, acceptance criteria | Выборочный импорт |
+| A | [obsidianmd/obsidian-skills](https://github.com/obsidianmd/obsidian-skills) | Knowledge base, Markdown and Canvas | Выборочный импорт |
+| A | [blader/humanizer](https://github.com/blader/humanizer) | Editorial review, not a factuality check | Выборочный импорт |
+| A | [WenyuChiou/ai-research-skills](https://github.com/WenyuChiou/ai-research-skills) | Research methods and evidence synthesis | Выборочный импорт |
+| B | [morluto/rea](https://github.com/morluto/rea) | Separate CLI/MCP; authorized local inspection only | Изучить |
+| B | [alibaba/open-code-review](https://github.com/alibaba/open-code-review) | Separate review engine; test endpoint and privacy | Изучить |
+| B | [garrytan/gstack](https://github.com/garrytan/gstack) | Workflow/tool bundle; check dependencies and client assumptions | Изучить |
+| B | [paperclipai/paperclip](https://github.com/paperclipai/paperclip) | Separate agent orchestration application | Изучить |
+| B | [rohitg00/skillkit](https://github.com/rohitg00/skillkit) | Separate portable skill manager; integration reference | Изучить |
+| B | [skillhub-club/skillhub-desktop](https://github.com/skillhub-club/skillhub-desktop) | Separate GUI; integration reference | Изучить |
+| B | [LeoYeAI/agent-master-skills](https://github.com/LeoYeAI/agent-master-skills) | Large discovery catalog; audit individual upstream sources | Изучить |
+| B | [K-Dense-AI/scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills) | Large specialized research library; select only relevant methods | Изучить |
+| B | [elementalsouls/Claude-OSINT](https://github.com/elementalsouls/Claude-OSINT) | Restricted research; no automatic use on external targets | Изучить |
+| C | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | Marketing, optional for launch | Изучить |
+| C | [Snowflake-Labs/cocoplus](https://github.com/Snowflake-Labs/cocoplus) | Snowflake-specific data engineering workflows | Изучить |
+| C | [career-ops-hq/career-ops](https://github.com/career-ops-hq/career-ops) | Job search workflows | Изучить |
+| C | [vaibhavarora14/job-application-agent](https://github.com/vaibhavarora14/job-application-agent) | Job applications | Изучить |
+
+Начальная подборка для локальной Android-команды: инженерные навыки addyosmani (debugging-and-error-recovery, code-review-and-quality, planning-and-task-breakdown, test-driven-development); Android (android-architecture, android-coroutines, gradle-build-logic, gradle-build-performance, android-testing); QA (mobile-testing, api-testing, bug-reproduction); codexqa (codexqa-rootcause-analyzer, codexqa-change-analysis). Не подключай несколько конфликтующих workflow к одной роли. SkillSpector и ручной аудит до назначения; соблюдай лимиты DreamTeam. Для Android TV проверяй совместимость с legacy Java/XML/Leanback, не мигрируй на Compose без отдельной задачи. Сравнивай результаты на одинаковой модели и задачах с выключенными/включёнными Skills.
+
+Дополнительный поиск: [agent-skills-tools](https://github.com/topics/agent-skills-tools), [agents](https://github.com/topics/agents). Не устанавливай результаты поиска автоматически.

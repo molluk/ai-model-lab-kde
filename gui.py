@@ -359,6 +359,7 @@ class SkillManagerDialog(QDialog):
         for specs in [
             [(T('Обновить'), self.refresh), (T('Импорт папки'), lambda: self.start_import('folder')),
              (T('Импорт ZIP'), lambda: self.start_import('zip')), (T('Импорт GitHub'), lambda: self.start_import('git'))],
+            [(T('Рекомендуемые Skills'), self.open_curated_sources)],
             [(T('Показать SKILL.md'), self.show_skill), (T('Проверить SkillSpector'), self.scan),
              (T('Назначить ролям'), self.assign), (T('Удалить из библиотеки'), self.delete_skill)],
             [(T('Экспорт в OpenCode'), lambda: self.export_client('opencode')),
@@ -473,6 +474,25 @@ class SkillManagerDialog(QDialog):
     def confirmed(self, message):
         return QMessageBox.question(self, 'Skills', message) == QMessageBox.StandardButton.Yes
 
+    def open_curated_sources(self):
+        sources = skill_manager.curated_sources()
+        labels = [f"{s['priority']} · {s['repo']} · {s['note']}" for s in sources]
+        label, ok = QInputDialog.getItem(self, T('Рекомендуемые Skills'),
+                                          T('Выбери источник Skills'), labels, 0, False)
+        if not ok or label not in labels:
+            return
+        source = sources[labels.index(label)]
+        if not source['importable']:
+            if self.confirmed(T('Это отдельный инструмент или каталог. Открыть GitHub для изучения?')
+                              + '\n' + source['url']):
+                QDesktopServices.openUrl(QUrl(source['url']))
+            return
+        if not self.confirmed(T('Источник не проверен на безопасность. DreamTeam загрузит репозиторий. Выбирай только нужные Skills, затем проверь их перед назначением ролям.')
+                              + '\n' + source['url']):
+            return
+        self.run_job(lambda: skill_manager.import_body('git', source['url']),
+                     lambda body: self.import_round(body, select_all=False))
+
     def start_import(self, kind):
         if kind == 'folder':
             value = QFileDialog.getExistingDirectory(self, 'Skills', str(Path.home()))
@@ -489,16 +509,16 @@ class SkillManagerDialog(QDialog):
         self.run_job(lambda: skill_manager.import_body(kind, value),
                      lambda body: self.import_round(body))
 
-    def import_round(self, body, pick=None, replace=False):
+    def import_round(self, body, pick=None, replace=False, *, select_all=True):
         def done(result):
             if result.get('need_pick'):
                 names = [r['name'] for r in result.get('candidates', []) if not r.get('error')]
-                chosen = self.choose(T('Выбери Skills для импорта'), [(n, n, True) for n in names])
+                chosen = self.choose(T('Выбери Skills для импорта'), [(n, n, select_all) for n in names])
                 if chosen:
-                    self.import_round(body, chosen, replace)
+                    self.import_round(body, chosen, replace, select_all=select_all)
             elif result.get('exists'):
                 if not replace and self.confirmed(T('Заменить существующие Skills?') + '\n' + ', '.join(result['exists'])):
-                    self.import_round(body, pick, True)
+                    self.import_round(body, pick, True, select_all=select_all)
             else:
                 self.preview.setPlainText(json.dumps(result.get('imported', []), ensure_ascii=False, indent=2))
                 self.refresh()

@@ -236,3 +236,46 @@ def export_markdown(root, name, client):
         shutil.rmtree(target)
         raise
     return str(target)
+
+
+# Curated source discovery, not a trust list or an installation manifest.
+# Entries are repository-level recommendations; review each individual skill.
+CURATED_SOURCES = (
+    ("S", "addyosmani/agent-skills", "Engineering lifecycle; select debugging, review, planning, testing", True),
+    ("S", "pablitoarango/android-skills", "Android Kotlin, Gradle, architecture; Compose is optional", True),
+    ("S", "petrkindlmann/qa-skills", "Mobile/API testing, bug reproduction, test strategy", True),
+    ("S", "openqa-cn/codexqa", "Change impact, defect analysis, root cause, code wiki", True),
+    ("S", "DietrichGebert/ponytail", "Simplification and scope control; avoid duplicate copies", True),
+    ("S", "backnotprop/pstack", "Architecture, evidence, root causes and context discipline", True),
+    ("S", "darkrishabh/agent-skills-eval", "Separate evaluation runner; compare baseline versus skills", False),
+    ("A", "tt-a1i/archify", "Architecture diagrams; check tool dependencies", True),
+    ("A", "cathrynlavery/diagram-design", "HTML/SVG diagrams and documentation", True),
+    ("A", "anthropics/skills", "Select skill-creator, mcp-builder, document skills; check per-skill licenses", True),
+    ("A", "Leonxlnx/taste-skill", "UI design review, primarily web", True),
+    ("A", "erkamyaman/unslop-anything", "UI/UX quality review", True),
+    ("A", "emilkowalski/skills", "UI motion and interaction design", True),
+    ("A", "product-on-purpose/pm-skills", "Requirements, discovery, acceptance criteria", True),
+    ("A", "obsidianmd/obsidian-skills", "Knowledge base, Markdown and Canvas", True),
+    ("A", "blader/humanizer", "Editorial review, not a factuality check", True),
+    ("A", "WenyuChiou/ai-research-skills", "Research methods and evidence synthesis", True),
+    ("B", "morluto/rea", "Separate CLI/MCP; authorized local inspection only", False),
+    ("B", "alibaba/open-code-review", "Separate review engine; test endpoint and privacy", False),
+    ("B", "garrytan/gstack", "Workflow/tool bundle; check dependencies and client assumptions", False),
+    ("B", "paperclipai/paperclip", "Separate agent orchestration application", False),
+    ("B", "rohitg00/skillkit", "Separate portable skill manager; integration reference", False),
+    ("B", "skillhub-club/skillhub-desktop", "Separate GUI; integration reference", False),
+    ("B", "LeoYeAI/agent-master-skills", "Large discovery catalog; audit individual upstream sources", False),
+    ("B", "K-Dense-AI/scientific-agent-skills", "Large specialized research library; select only relevant methods", False),
+    ("B", "elementalsouls/Claude-OSINT", "Restricted research; no automatic use on external targets", False),
+    ("C", "coreyhaines31/marketingskills", "Marketing, optional for launch", False),
+    ("C", "Snowflake-Labs/cocoplus", "Snowflake-specific data engineering workflows", False),
+    ("C", "career-ops-hq/career-ops", "Job search workflows", False),
+    ("C", "vaibhavarora14/job-application-agent", "Job applications", False),
+)
+
+
+def curated_sources():
+    """Return independent source records; this function performs no I/O."""
+    return [{"priority": rank, "repo": repo, "url": "https://github.com/" + repo,
+             "note": note, "importable": importable}
+            for rank, repo, note, importable in CURATED_SOURCES]

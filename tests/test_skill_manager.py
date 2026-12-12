@@ -74,6 +74,23 @@ class SkillManagerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sm.source_dir(root, "audit")
 
+    def test_curated_sources_are_unique_and_offline(self):
+        with mock.patch.object(sm, "request") as req:
+            sources = sm.curated_sources()
+            req.assert_not_called()
+        self.assertEqual(len(sources), 30)
+        self.assertEqual(len({s["repo"] for s in sources}), len(sources))
+        for s in sources:
+            self.assertIn(s["priority"], ("S", "A", "B", "C"))
+            self.assertEqual(sm.import_body("git", s["url"]), {"git": s["url"]})
+        by_repo = {s["repo"]: s for s in sources}
+        self.assertTrue(by_repo["pablitoarango/android-skills"]["importable"])
+        for repo in ("paperclipai/paperclip", "morluto/rea", "elementalsouls/Claude-OSINT",
+                     "darkrishabh/agent-skills-eval"):
+            self.assertFalse(by_repo[repo]["importable"])
+        sources[0]["repo"] = "changed"
+        self.assertNotEqual(sm.curated_sources()[0]["repo"], "changed")
+
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:
             sm.show("audit")

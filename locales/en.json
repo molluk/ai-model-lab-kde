@@ -603,6 +603,10 @@
     "Заменить существующие Skills?": "Replace existing skills?",
     "Роли для Skill: ": "Roles for skill: ",
     "Удалить Skill из библиотеки? Копии активных сессий и ссылки ролей не удаляются.": "Remove skill from the library? Session copies and role references remain.",
-    "Скопировать Markdown Skill в глобальный каталог клиента? Существующие файлы не заменяются.": "Copy Markdown skill into the global client directory? Existing files are not replaced."
+    "Скопировать Markdown Skill в глобальный каталог клиента? Существующие файлы не заменяются.": "Copy Markdown skill into the global client directory? Existing files are not replaced.",
+    "Рекомендуемые Skills": "Recommended Skills",
+    "Выбери источник Skills": "Select a Skills source",
+    "Это отдельный инструмент или каталог. Открыть GitHub для изучения?": "This is a separate tool or catalog. Open GitHub to learn more?",
+    "Источник не проверен на безопасность. DreamTeam загрузит репозиторий. Выбирай только нужные Skills, затем проверь их перед назначением ролям.": "This source has not been security-audited. DreamTeam will download the repository. Select only necessary Skills and review them before assigning to roles."
   }
 }
