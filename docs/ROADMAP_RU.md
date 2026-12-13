@@ -87,6 +87,8 @@
 - [x] Подготовлен приватный scope launch journal и диагностический checkpoint;
   резерв блокирует legacy checkpoint/finish/recovery и повторный запуск в том же boot.
 - [x] Сверка cgroup с активным systemd unit и InvocationID; проверка в probe.
+- [x] Scope journal: prepared/dispatching/checkpointed, сохранение InvocationID,
+  подтверждаемая отмена только до dispatch, GUI/CLI; тесты добавлены, не прогнаны.
 - [ ] Runtime Recovery: реальный smoke-test scope на CachyOS, opt-in launcher
   с проверяемой идентичностью cgroup, потомки вне сессии, пробел до checkpoint,
   приватные записи, неизвестный результат POST, остановка/отмена.

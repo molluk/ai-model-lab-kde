@@ -320,8 +320,31 @@ def begin_scope_launch(path, argv, *, port=None, opted_in=False):
     if not intent['boot_id']:
         raise RuntimeError('Current boot identity unavailable')
     # No command line or environment in the scope journal.
-    atomic_json(launch_journal(path), {**intent, 'scope_unit': plan['unit']})
+    atomic_json(launch_journal(path), {**intent, 'scope_unit': plan['unit'], 'scope_phase': 'prepared'})
     return plan
+
+
+def scope_prepared(intent):
+    """Only new, explicitly undispatched journals qualify for cancellation."""
+    return (intent.get('scope_phase') == 'prepared'
+            and not any(key in intent for key in
+                        ('scope_identity', 'scope_invocation', 'candidate', 'dispatch_at')))
+
+
+def mark_scope_dispatch(path, token):
+    """Persist dispatch boundary before handing the command to systemd.
+
+    Caller holds the lifecycle lock. No retry after this boundary.
+    This function itself never starts a process.
+    """
+    intent = pending_launch(path)
+    if (not intent or intent.get('launch_id') != token
+            or 'scope_unit' not in intent or not scope_prepared(intent)
+            or not boot_id() or intent.get('boot_id') != boot_id()
+            or core_scope_prior_changed(path, intent)):
+        raise RuntimeError('Scope dispatch reservation changed or already dispatched')
+    atomic_json(launch_journal(path), {**intent, 'scope_phase': 'dispatching',
+                                      'dispatch_at': dt.datetime.now().isoformat()})
 
 
 def checkpoint_scope_launch(path, token, pid):
@@ -335,6 +358,8 @@ def checkpoint_scope_launch(path, token, pid):
     if (not intent or intent.get('launch_id') != token or not boot
             or intent.get('boot_id') != boot
             or intent.get('scope_unit') != runtime_isolation.runtime_scope_unit(token)
+            or intent.get('scope_phase') not in ('dispatching', 'checkpointed')
+            or not intent.get('dispatch_at')
             or core_scope_prior_changed(path, intent)):
         raise RuntimeError('Scope launch journal changed or is invalid')
     identity = runtime_isolation.capture_process_scope(pid, intent['scope_unit'])
@@ -343,7 +368,18 @@ def checkpoint_scope_launch(path, token, pid):
     old = intent.get('scope_identity')
     if old is not None and old != identity:
         raise RuntimeError('Scope checkpoint already has a different identity')
-    atomic_json(launch_journal(path), {**intent, 'scope_identity': identity})
+    invocation = runtime_isolation.scope_invocation(identity)
+    if not invocation:
+        raise RuntimeError('Scope systemd invocation cannot be confirmed')
+    old_invocation = intent.get('scope_invocation')
+    if old_invocation is not None and old_invocation != invocation:
+        raise RuntimeError('Scope systemd invocation changed')
+    if runtime_isolation.capture_process_scope(pid, intent['scope_unit']) != identity:
+        raise RuntimeError('Scope process membership changed')
+    if runtime_isolation.scope_invocation(identity) != invocation:
+        raise RuntimeError('Scope systemd invocation changed')
+    atomic_json(launch_journal(path), {**intent, 'scope_identity': identity,
+                'scope_invocation': invocation, 'scope_phase': 'checkpointed'})
     return identity
 
 

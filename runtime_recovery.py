@@ -31,9 +31,16 @@ def inventory():
                 if 'scope_unit' in pending:
                     row['state'] = 'scope_pending'
                     identity = pending.get('scope_identity')
+                    row['scope_phase'] = pending.get('scope_phase', 'unknown')
                     row['scope_state'] = 'unconfirmed'
+                    row['can_cancel_prepared'] = core.scope_prepared(pending)
                     if isinstance(identity, dict) and identity.get('unit') == pending['scope_unit'] and identity.get('boot_id') == pending.get('boot_id'):
-                        row['scope_state'] = runtime_isolation.scope_state(identity)
+                        state = runtime_isolation.scope_state(identity)
+                        if state == 'populated':
+                            invocation = pending.get('scope_invocation')
+                            if not invocation or runtime_isolation.scope_invocation(identity) != invocation:
+                                state = 'unconfirmed'
+                        row['scope_state'] = state
                 else:
                     row['state'] = 'launch_unconfirmed'
             elif not meta:
@@ -106,7 +113,15 @@ def _plan(kind, ident, path, verify):
     if not intent:
         raise RuntimeError('No unresolved local launch journal')
     if 'scope_unit' in intent:
-        raise RuntimeError('Scope launch requires separate recovery; reservation retained')
+        boot = core.boot_id()
+        if (not core.scope_prepared(intent) or not boot or intent.get('boot_id') != boot
+                or core.core_scope_prior_changed(path, intent)):
+            raise RuntimeError('Scope launch requires separate recovery; reservation retained')
+        current = core.runtime_record(path)
+        if verify(current) or (kind == 'model' and multi.launch_reserved(current)):
+            raise RuntimeError('A different runtime or reservation is present')
+        return {'kind': kind, 'id': ident, 'action': 'cancel_prepared_scope',
+                'revision': core.runtime_revision(intent)}
     candidate = intent.get('candidate')
     boot = core.boot_id()
     if not isinstance(candidate, dict) or not boot or intent.get('boot_id') != boot:
@@ -167,6 +182,11 @@ def resolve(kind, ident, expected_revision, expected_action, *, confirmed=False)
         intent = core.pending_launch(path)
         if core.runtime_revision(intent) != expected_revision:
             raise RuntimeError('Recovery journal changed')
+        if plan['action'] == 'cancel_prepared_scope':
+            # Only a pre-dispatch reservation under the same lifecycle lock.
+            # Never use legacy finish or touch a process or runtime record.
+            core.launch_journal(path).unlink()
+            return plan
         if plan['action'] == 'restore_record':
             candidate = intent['candidate']
             # Pin the exact child during the final ownership recheck and commit.
@@ -184,7 +204,7 @@ def main(argv=None):
     group.add_argument('--plan', nargs=2, metavar=('KIND', 'ID'))
     group.add_argument('--apply', nargs=2, metavar=('KIND', 'ID'))
     parser.add_argument('--revision')
-    parser.add_argument('--action', choices=('restore_record', 'release_reservation'))
+    parser.add_argument('--action', choices=('restore_record', 'release_reservation', 'cancel_prepared_scope'))
     parser.add_argument('--confirm', action='store_true')
     args = parser.parse_args(argv)
     try:

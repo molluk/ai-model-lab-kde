@@ -5535,6 +5535,8 @@ class Window(QMainWindow):
                       'record_error': T('Ошибка runtime-записи'),
                       'session_remaining': T('Остались процессы сессии'),
                       'scope_pending': T('Резерв scope сохранён')}
+            phase_labels = {'prepared': T('До отправки запуска'), 'dispatching': T('Запуск отправляется'),
+                            'checkpointed': T('Checkpoint сохранён'), 'unknown': T('Не подтверждена')}
             scope_labels = {'populated': T('Cgroup содержит процессы'),
                             'empty': T('Cgroup пуста'),
                             'previous_boot': T('Предыдущая загрузка ОС'),
@@ -5544,7 +5546,9 @@ class Window(QMainWindow):
                 values = [kinds.get(row['kind'], row['kind']), row['id'],
                           labels.get(row['state'], row['state']), row.get('pid', ''),
                           ', '.join(map(str, row.get('remaining_pids', []))),
-                          scope_labels.get(row.get('scope_state'), ''), row.get('error', '')]
+                          ' / '.join(filter(None, (phase_labels.get(row.get('scope_phase'), ''),
+                                                    scope_labels.get(row.get('scope_state'), '')))),
+                          row.get('error', '')]
                 for column, value in enumerate(values):
                     table.setItem(index, column, QTableWidgetItem(str(value)))
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -5555,19 +5559,22 @@ class Window(QMainWindow):
             if not rows:
                 layout.addWidget(QLabel(T('Сохранённых runtime-записей нет.')))
             selected = []
+            def recoverable(index):
+                return index >= 0 and (rows[index]['state'] == 'launch_unconfirmed'
+                                       or rows[index].get('can_cancel_prepared') is True)
             def choose():
                 index = table.currentRow()
-                if index < 0 or rows[index]['state'] != 'launch_unconfirmed':
+                if not recoverable(index):
                     return
                 selected.append(rows[index])
                 dialog.accept()
             action = btn(T('Проверить возможность восстановления'), choose)
             action.setEnabled(False)
             table.itemSelectionChanged.connect(lambda: action.setEnabled(
-                table.currentRow() >= 0 and rows[table.currentRow()]['state'] == 'launch_unconfirmed'))
+                recoverable(table.currentRow())))
             layout.addWidget(action)
             if any(row['state'] == 'scope_pending' for row in rows):
-                scope_note = QLabel(T('Резерв scope пока доступен только для диагностики; автоматическое восстановление отключено.'))
+                scope_note = QLabel(T('Резерв до отправки запуска можно снять после проверки; остальные scope доступны только для диагностики.'))
                 scope_note.setWordWrap(True)
                 layout.addWidget(scope_note)
             layout.addWidget(btn(T('Закрыть'), dialog.accept))
@@ -5584,8 +5591,11 @@ class Window(QMainWindow):
                 return
             plan = json.loads(message)
             labels = {'restore_record': T('Восстановить подтверждённую runtime-запись'),
-                      'release_reservation': T('Снять резерв завершённого запуска')}
-            detail = labels[plan['action']] + '\n' + ident + ' / PID ' + str(plan['pid'])
+                      'release_reservation': T('Снять резерв завершённого запуска'),
+                      'cancel_prepared_scope': T('Отменить неотправленный запуск scope')}
+            detail = labels[plan['action']] + '\n' + ident
+            if 'pid' in plan:
+                detail += ' / PID ' + str(plan['pid'])
             detail += '\n\n' + T('Процессы не запускаются и не останавливаются. Применить проверенный план?')
             if QMessageBox.question(self, T('Диагностика Runtime Recovery'), detail) != QMessageBox.StandardButton.Yes:
                 return

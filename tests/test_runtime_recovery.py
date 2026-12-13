@@ -163,8 +163,14 @@ class RecoveryInventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'separate checkpoint'):
                 core.checkpoint_local_launch(path, plan['launch_id'], {})
             self.assertEqual(runtime_recovery.inventory(), [
-                {'kind': 'model', 'id': 'scope', 'state': 'scope_pending', 'scope_state': 'unconfirmed'}])
+                {'kind': 'model', 'id': 'scope', 'state': 'scope_pending', 'scope_state': 'unconfirmed',
+                 'scope_phase': 'prepared', 'can_cancel_prepared': True}])
             self.assertTrue(runtime_recovery.unresolved(runtime_recovery.inventory()))
+            cancel_plan = runtime_recovery.resolution_plan('model', 'scope')
+            self.assertEqual(cancel_plan['action'], 'cancel_prepared_scope')
+            core.mark_scope_dispatch(path, plan['launch_id'])
+            with self.assertRaises(RuntimeError):
+                runtime_recovery.resolve('model', 'scope', cancel_plan['revision'], cancel_plan['action'], confirmed=True)
             with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
                 runtime_recovery.resolution_plan('model', 'scope')
             # A matching legacy record must not hide the pending scope.
@@ -179,9 +185,23 @@ class RecoveryInventoryTests(unittest.TestCase):
             plan = core.begin_scope_launch(path, ['/bin/true'], opted_in=True)
             token = plan['launch_id']
             identity = {'unit': plan['unit'], 'boot_id': core.boot_id(), 'uid': 1000, 'device': 1, 'inode': 42, 'cgroup': '/' + plan['unit']}
-            with mock.patch.object(core.runtime_isolation, 'capture_process_scope', return_value=identity) as capture:
+            with mock.patch.object(core.runtime_isolation, 'capture_process_scope', return_value=identity) as capture, mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='a' * 32) as invocation:
+                with self.assertRaises(RuntimeError):
+                    core.checkpoint_scope_launch(path, token, 123)
+                core.mark_scope_dispatch(path, token)
+                with self.assertRaises(RuntimeError):
+                    core.mark_scope_dispatch(path, token)
+                invocation.return_value = None
+                with self.assertRaisesRegex(RuntimeError, 'cannot be confirmed'):
+                    core.checkpoint_scope_launch(path, token, 123)
+                self.assertEqual(core.pending_launch(path)['scope_phase'], 'dispatching')
+                invocation.return_value = 'a' * 32
                 self.assertEqual(core.checkpoint_scope_launch(path, token, 123), identity)
-                capture.assert_called_once_with(123, plan['unit'])
+                capture.assert_called_with(123, plan['unit'])
+                invocation.return_value = 'b' * 32
+                with self.assertRaisesRegex(RuntimeError, 'invocation changed'):
+                    core.checkpoint_scope_launch(path, token, 123)
+                invocation.return_value = 'a' * 32
                 with self.assertRaises(RuntimeError):
                     core.checkpoint_scope_launch(path, '0' * 32, 123)
                 capture.return_value = {**identity, 'inode': 43}
@@ -192,12 +212,41 @@ class RecoveryInventoryTests(unittest.TestCase):
                 core.stop('office')
             self.assertEqual(core.pending_launch(path)['scope_identity'], identity)
             for state in ('populated', 'empty', 'unconfirmed'):
-                with mock.patch.object(core.runtime_isolation, 'scope_state', return_value=state):
+                with mock.patch.object(core.runtime_isolation, 'scope_state', return_value=state), mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='a' * 32):
                     rows = runtime_recovery.inventory()
                     self.assertEqual(rows[0]['scope_state'], state)
                     self.assertEqual(runtime_recovery.unresolved(rows), rows)
+            with mock.patch.object(core.runtime_isolation, 'scope_state', return_value='populated'), mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='b' * 32):
+                self.assertEqual(runtime_recovery.inventory()[0]['scope_state'], 'unconfirmed')
             with mock.patch.object(core, 'boot_id', return_value='other-boot'):
                 self.assertIsNone(core.pending_launch(path))
+
+    def test_cancel_undispatched_scope_requires_fresh_confirmation(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)):
+            path = core.pid_file('office')
+            plan = core.begin_scope_launch(path, ['/bin/true'], opted_in=True)
+            cancel = runtime_recovery.resolution_plan('service', 'office')
+            self.assertEqual(cancel['action'], 'cancel_prepared_scope')
+            with self.assertRaises(ValueError):
+                runtime_recovery.resolve('service', 'office', cancel['revision'], cancel['action'])
+            with self.assertRaises(RuntimeError):
+                runtime_recovery.resolve('service', 'office', 'stale', cancel['action'], confirmed=True)
+            self.assertIsNotNone(core.pending_launch(path))
+            runtime_recovery.resolve('service', 'office', cancel['revision'], cancel['action'], confirmed=True)
+            self.assertFalse(core.launch_journal(path).exists())
+            self.assertFalse(path.exists())
+            with self.assertRaises(RuntimeError):
+                core.mark_scope_dispatch(path, plan['launch_id'])
+
+    def test_legacy_scope_journal_not_cancellable(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)):
+            path = core.pid_file('office')
+            core.begin_scope_launch(path, ['/bin/true'], opted_in=True)
+            intent = core.pending_launch(path)
+            del intent['scope_phase']
+            core.atomic_json(core.launch_journal(path), intent)
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                runtime_recovery.resolution_plan('service', 'office')
 
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]

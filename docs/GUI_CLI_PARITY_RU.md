@@ -248,3 +248,17 @@ InvocationID уникального scope через systemctl --user show с т
 Probe требует совпадения обеих сторон; GUI уточняет название проверки.
 Это диагностическое свидетельство, не разрешение на остановку, adoption или
 снятие резерва. Реальный smoke-test пользовательского systemd остаётся гейтом.
+
+### Scope Launcher: граница dispatch и отмена до запуска
+
+Новые scope journal имеют фазу prepared; `mark_scope_dispatch` под lifecycle
+lock записывает dispatching до будущего вызова systemd. Повторный dispatch
+отклоняется. Checkpoint требует dispatching/checkpointed, сверяет членство PID
+и InvocationID дважды и сохраняет их в фазе checkpointed. Смена InvocationID
+не подтверждается даже при совпадении cgroup. GUI/CLI показывают фазу; только
+явно prepared journal без признаков dispatch допускает `cancel_prepared_scope`
+через существующий plan/apply с revision и подтверждением под той же блокировкой.
+Старые журналы без фазы, dispatching и checkpointed не освобождаются этим путём.
+Штатный запуск пока не подключён; будущий dispatcher обязан соблюдать границу
+и не исполнять команду из builder напрямую. Полная транзакция runtime и stop
+остаются отдельными задачами. Новые тесты требуют фактического прогона.
