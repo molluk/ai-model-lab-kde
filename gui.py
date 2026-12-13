@@ -3985,6 +3985,11 @@ class Window(QMainWindow):
         self.browser_mode_controls = {sid: [] for sid in service_browser.SERVICES}
         self.jobs = []
         self._monitor_snapshot = {}
+        self._monitor_background = None
+        self._process_monitor = ui_monitor.MonitorChannel(ui_monitor.ProcessUsageSampler(), interval=3)
+        self._process_usage = None
+        self._process_usage_error = None
+        self._process_sample_at = None
         self._monitor = ui_monitor.SnapshotPoller(ui_monitor.collect_runtime_snapshot)
         self._resource_channels = {
             'gpus': ui_monitor.MonitorChannel(core.all_gpu_metrics),
@@ -4143,6 +4148,7 @@ class Window(QMainWindow):
         self.monitor_result_timer = QTimer(self)
         self.monitor_result_timer.timeout.connect(self.apply_monitor_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_resource_snapshots)
+        self.monitor_result_timer.timeout.connect(self.apply_process_usage)
         self.monitor_result_timer.timeout.connect(self.apply_service_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_log_tail)
         self.monitor_result_timer.timeout.connect(self.apply_agent_tool_snapshot)
@@ -4173,6 +4179,7 @@ class Window(QMainWindow):
         self.gui_load_timer = QTimer(self)
         self.gui_load_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.gui_load_timer.timeout.connect(self.gui_load_step)
+        self.sync_monitor_activity()
 
 
     def switch_language(self, _index):
@@ -4221,6 +4228,7 @@ class Window(QMainWindow):
         self.exit_requested = True
         # Closing a Qt window normally hides it without destroying its timers.
         self._monitor.close()
+        self._process_monitor.close()
         self._service_monitor.close()
         for channel in self._resource_channels.values():
             channel.close()
@@ -4793,6 +4801,42 @@ class Window(QMainWindow):
     def tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self.show_from_tray()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_monitor_activity()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.sync_monitor_activity()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.sync_monitor_activity()
+
+    def sync_monitor_activity(self):
+        if not hasattr(self, 'gui_load_timer') or self._monitor.closed:
+            return
+        background = not self.isVisible() or self.isMinimized()
+        if background == self._monitor_background:
+            return
+        self._monitor_background = background
+        poll_ms, results_ms = ui_monitor.monitor_intervals(background)
+        self.timer.setInterval(poll_ms)
+        self.monitor_result_timer.setInterval(results_ms)
+        if background:
+            self.finish_gui_load('window_unavailable', restore=False)
+            self.log_timer.stop()
+            self.gui_diag_timer.stop()
+        else:
+            # Hidden time must not be interpreted as an event-loop stall.
+            self._gui_diagnostics.last_pulse = time.monotonic()
+            self.gui_diag_timer.start(250)
+            self.log_timer.start(1000)
+            self.render_selected_model()
+            self.refresh_status()
+            self.update_live_log()
 
     def show_from_tray(self):
         self.showNormal()
@@ -5536,7 +5580,8 @@ class Window(QMainWindow):
         self.update_strata_metrics()
 
     def apply_model_details_snapshot(self):
-        if self._model_details_cache.poll():
+        visible = self._monitor_background is not True
+        if self._model_details_cache.poll(request=visible) and visible:
             self._gui_diagnostics.measure('gui.models.details', self.render_selected_model)
 
     def render_selected_model(self):
@@ -9381,7 +9426,8 @@ class Window(QMainWindow):
         capture = self._gui_diagnostics.capture
         self._gui_diagnostics.capture = None
         self._gui_load_report = dict(scenario=plan.summary(), reason=reason,
-                                     diagnostics=capture.snapshot(), error=error)
+                                     diagnostics=capture.snapshot(), error=error,
+                                     process_usage=self.process_usage_report())
         original, self._gui_load_original = self._gui_load_original, None
         if restore and original is not None:
             tab, key, vertical, horizontal = original
@@ -9419,6 +9465,7 @@ class Window(QMainWindow):
         def refresh():
             report = self._gui_diagnostics.snapshot()
             report['gui_load'] = self._gui_load_report
+            report['process_usage'] = self.process_usage_report()
             output.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
 
         def start_test():
@@ -9494,9 +9541,11 @@ class Window(QMainWindow):
         self._gui_diagnostics.record('gui.log.live', time.monotonic() - started)
 
     def refresh_status(self):
-        self.refresh_agent_tools()
-        self.update_client_hint()
-        self.refresh_benchmark_v2_profiles()
+        if self._monitor_background is not True:
+            self.refresh_agent_tools()
+            self.update_client_hint()
+            self.refresh_benchmark_v2_profiles()
+        self._process_monitor.request()
         for channel in self._resource_channels.values():
             channel.request()
         self._service_monitor.request()
@@ -9568,6 +9617,27 @@ class Window(QMainWindow):
         measure('gui.services.builtin', self.update_builtin_services, self._monitor_snapshot.get('builtins', {}))
         measure('gui.services.custom', self.refresh_custom_services)
 
+    def apply_process_usage(self):
+        result = self._process_monitor.take()
+        if result is None:
+            if self._process_monitor.slow():
+                self._process_usage_error = 'Process usage probe is slow'
+            return
+        self._gui_diagnostics.record('worker.process_usage', result['elapsed'], threshold=1)
+        self._process_usage_error = result['error']
+        if result['error'] is None:
+            self._process_usage = result['data']
+            self._process_sample_at = time.monotonic()
+
+    def process_usage_report(self):
+        age = None if self._process_sample_at is None else round(
+            max(0, time.monotonic() - self._process_sample_at), 2)
+        return dict(sample=self._process_usage, sample_age_s=age,
+                    error=self._process_usage_error,
+                    background_mode=self._monitor_background,
+                    poll_ms=self.timer.interval(),
+                    result_poll_ms=self.monitor_result_timer.interval())
+
     def apply_resource_snapshots(self):
         changed = False
         for key, channel in self._resource_channels.items():
@@ -9631,7 +9701,8 @@ class Window(QMainWindow):
                                   T('Работают: ')+(', '.join(running) if running else T('нет')))
         measure('gui.models.tree', self.update_model_status_cells)
         measure('gui.models.instances', self.update_instances_table)
-        measure('gui.models.details', self.render_selected_model)
+        if self._monitor_background is not True:
+            measure('gui.models.details', self.render_selected_model)
         measure('gui.models.strata_metrics', self.update_strata_metrics)
         measure('gui.models.action', self.refresh_model_action_button)
         measure('gui.tests.instances', self.refresh_test_instances)
@@ -9655,6 +9726,7 @@ class Window(QMainWindow):
                 self.exit_requested=False; event.ignore(); return
             if self.tray: self.tray.hide()
             self._monitor.close()
+            self._process_monitor.close()
             self._service_monitor.close()
             for channel in self._resource_channels.values():
                 channel.close()
@@ -9696,6 +9768,7 @@ class Window(QMainWindow):
             self.exit_requested=True
             if self.tray: self.tray.hide()
             self._monitor.close()
+            self._process_monitor.close()
             self._service_monitor.close()
             for channel in self._resource_channels.values():
                 channel.close()

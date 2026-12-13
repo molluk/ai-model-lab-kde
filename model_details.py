@@ -59,13 +59,14 @@ class ModelDetailsCache:
         if self.profile is not None:
             self.poller.request(self.profile)
 
-    def poll(self):
+    def poll(self, *, request=True):
         result = self.poller.take()
         if result is not None and self.profile is not None:
             self.error = result['error']
             self.data = result['data'] if not self.error else None
         # An invalidated in-flight job may have just released its slot.
-        self.request()
+        if request:
+            self.request()
         return result is not None and self.profile is not None
 
     def close(self):

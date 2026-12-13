@@ -419,3 +419,43 @@ class MonitorChannel:
 
     def close(self):
         self.poller.close()
+
+
+def monitor_intervals(background):
+    """Only presentation polling changes; jobs and server lifecycles do not."""
+    return (15000, 1000) if background else (3000, 200)
+
+
+class ProcessUsageSampler:
+    """Read only the current process (Linux); CPU percent is per logical core."""
+    def __init__(self, *, clock=time.monotonic, cpu_clock=time.process_time, read_status=None):
+        self.clock = clock
+        self.cpu_clock = cpu_clock
+        self.read_status = read_status or self._read_status
+        self.previous = None
+
+    @staticmethod
+    def _read_status():
+        from pathlib import Path
+        return Path('/proc/self/status').read_text(encoding='utf-8')
+
+    def __call__(self):
+        fields = dict(line.split(':', 1) for line in self.read_status().splitlines() if ':' in line)
+        def memory(key):
+            value, unit = fields[key].split()
+            if unit != 'kB' or int(value) < 0:
+                raise ValueError('Invalid process memory field: ' + key)
+            return round(int(value) / 1024, 2)
+        rss = memory('VmRSS')
+        peak = memory('VmHWM')
+        threads = int(fields['Threads'].strip())
+        if threads < 1:
+            raise ValueError('Invalid process thread count')
+        now, cpu = self.clock(), self.cpu_clock()
+        percent = None
+        if self.previous is not None:
+            old_now, old_cpu = self.previous
+            if now > old_now and cpu >= old_cpu:
+                percent = round((cpu - old_cpu) / (now - old_now) * 100, 2)
+        self.previous = (now, cpu)
+        return dict(cpu_percent_one_core=percent, rss_mib=rss, peak_rss_mib=peak, threads=threads)
