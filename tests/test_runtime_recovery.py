@@ -347,6 +347,42 @@ class RecoveryInventoryTests(unittest.TestCase):
             self.assertEqual(core.runtime_record(path), prior)
             self.assertIsNone(core.pending_launch(path))
 
+    def test_scope_stop_intent_is_persisted_before_request_and_never_retried(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)):
+            path = core.pid_file('office')
+            plan = core.begin_scope_launch(path, ['/bin/true'], opted_in=True)
+            core.mark_scope_dispatch(path, plan['launch_id'])
+            identity = {'unit': plan['unit'], 'boot_id': core.boot_id()}
+            with mock.patch.object(core.runtime_isolation, 'capture_process_scope', return_value=identity), mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='a' * 32):
+                core.checkpoint_scope_launch(path, plan['launch_id'], 123)
+            record = core.scope_runtime_record(core.pending_launch(path))
+            core.atomic_json(path, record)
+            core.launch_journal(path).unlink()
+            def send(*args, **kwargs):
+                self.assertEqual(core.runtime_record(path)['scope_stop']['state'], 'dispatching')
+                return 'unconfirmed'
+            with mock.patch.object(runtime_recovery.runtime_isolation, 'scope_finished', return_value=False) as finished, mock.patch.object(runtime_recovery.runtime_isolation, 'scope_stop_ready', return_value=True) as ready, mock.patch.object(runtime_recovery.runtime_isolation, 'request_scope_stop', side_effect=send) as request:
+                action = runtime_recovery.resolution_plan('service', 'office')
+                self.assertEqual(action['action'], 'stop_scope')
+                with self.assertRaises(ValueError):
+                    runtime_recovery.resolve('service', 'office', action['revision'], action['action'])
+                ready.return_value = False
+                with self.assertRaises(RuntimeError):
+                    runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+                request.assert_not_called()
+                ready.return_value = True
+                result = runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+                self.assertEqual(result['stop_result'], 'unconfirmed')
+                self.assertEqual(core.runtime_record(path)['scope_stop']['state'], 'unconfirmed')
+                with self.assertRaises(RuntimeError):
+                    runtime_recovery.resolution_plan('service', 'office')
+                request.assert_called_once()
+                finished.return_value = True
+                release = runtime_recovery.resolution_plan('service', 'office')
+                self.assertEqual(release['action'], 'release_finished_scope')
+                runtime_recovery.resolve('service', 'office', release['revision'], release['action'], confirmed=True)
+                self.assertFalse(path.exists())
+
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / 'gui.py').read_text(encoding='utf-8')

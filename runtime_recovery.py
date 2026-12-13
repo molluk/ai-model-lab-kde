@@ -50,6 +50,8 @@ def inventory():
                     row['state'] = 'scope_recorded'
                     row['scope_phase'] = 'recorded'
                     row['scope_state'] = core.recorded_scope_state(meta)
+                    if 'scope_stop' in meta:
+                        row['scope_stop'] = meta['scope_stop'].get('state', 'unconfirmed') if isinstance(meta['scope_stop'], dict) else 'unconfirmed'
             elif meta.get('backend_kind') == 'strata-cli' and multi.launch_reserved(meta):
                 row['state'] = 'launch_unconfirmed'
             elif verify(meta):
@@ -131,14 +133,30 @@ def _release_scope_candidate(meta):
     return port is None or not core.port_open(port)
 
 
+def _stop_scope_candidate(meta):
+    if (meta.get('scope_phase') != 'recorded' or meta.get('state') != 'scope_recorded'
+            or 'scope_stop' in meta or not core.scope_record_reserved(meta)
+            or meta.get('boot_id') != core.boot_id()
+            or meta.get('scope_unit') != runtime_isolation.runtime_scope_unit(meta.get('launch_id'))
+            or not isinstance(meta.get('scope_identity'), dict)
+            or meta['scope_identity'].get('unit') != meta['scope_unit']
+            or meta['scope_identity'].get('boot_id') != meta['boot_id']):
+        return False
+    return runtime_isolation.scope_stop_ready(meta['scope_identity'], meta.get('scope_invocation'))
+
+
 def _plan(kind, ident, path, verify):
     intent = core.pending_launch(path)
     if not intent:
         current = core.runtime_record(path)
         if 'scope_unit' in current:
-            if not _release_scope_candidate(current):
-                raise RuntimeError('Scope completion cannot be confirmed; reservation retained')
-            return {'kind': kind, 'id': ident, 'action': 'release_finished_scope',
+            if _release_scope_candidate(current):
+                action = 'release_finished_scope'
+            elif _stop_scope_candidate(current):
+                action = 'stop_scope'
+            else:
+                raise RuntimeError('Scope completion or stop policy cannot be confirmed; reservation retained')
+            return {'kind': kind, 'id': ident, 'action': action,
                     'revision': core.runtime_revision(current)}
         raise RuntimeError('No unresolved local launch journal')
     if 'scope_unit' in intent:
@@ -224,6 +242,19 @@ def resolve(kind, ident, expected_revision, expected_action, *, confirmed=False)
         if plan['revision'] != expected_revision or plan['action'] != expected_action:
             raise RuntimeError('Recovery plan changed; inspect and confirm again')
         intent = core.pending_launch(path)
+        if plan['action'] == 'stop_scope':
+            current = core.runtime_record(path)
+            if intent or core.runtime_revision(current) != expected_revision or not _stop_scope_candidate(current):
+                raise RuntimeError('Scope stop plan changed; reservation retained')
+            # Write before dispatch. Any crash or uncertain result keeps the
+            # record reserved and prohibits a second automatic stop request.
+            marker = {'state': 'dispatching'}
+            saved = {**current, 'scope_stop': marker}
+            core.atomic_json(path, saved)
+            result = runtime_isolation.request_scope_stop(current['scope_identity'],
+                                                          current['scope_invocation'], confirmed=True)
+            core.atomic_json(path, {**saved, 'scope_stop': {'state': result}})
+            return {**plan, 'stop_result': result}
         if plan['action'] == 'release_finished_scope':
             current = core.runtime_record(path)
             if intent:
@@ -280,7 +311,7 @@ def main(argv=None):
     group.add_argument('--plan', nargs=2, metavar=('KIND', 'ID'))
     group.add_argument('--apply', nargs=2, metavar=('KIND', 'ID'))
     parser.add_argument('--revision')
-    parser.add_argument('--action', choices=('restore_record', 'release_reservation', 'cancel_prepared_scope', 'record_scope', 'release_finished_scope'))
+    parser.add_argument('--action', choices=('restore_record', 'release_reservation', 'cancel_prepared_scope', 'record_scope', 'release_finished_scope', 'stop_scope'))
     parser.add_argument('--confirm', action='store_true')
     args = parser.parse_args(argv)
     try:

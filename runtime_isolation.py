@@ -106,7 +106,10 @@ def runtime_scope_plan(launch_id, argv, *, opted_in=False):
     if opted_in is not True:
         raise ValueError('Experimental scope launcher requires explicit opt-in')
     unit = runtime_scope_unit(launch_id)
-    return {'launch_id': launch_id, 'unit': unit, 'argv': _scope_argv(unit, argv)}
+    command = _scope_argv(unit, argv)
+    command[5:5] = ['--property=KillMode=control-group', '--property=KillSignal=SIGTERM',
+                    '--property=SendSIGKILL=no', '--property=SendSIGHUP=no']
+    return {'launch_id': launch_id, 'unit': unit, 'argv': command}
 
 
 def _boot_id():
@@ -188,6 +191,63 @@ def scope_invocation(identity, root=CGROUP_ROOT):
         return invocation
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
         return None
+
+
+def scope_stop_ready(identity, invocation, root=CGROUP_ROOT):
+    """Verify the exact active transient scope and its graceful stop policy."""
+    if (not isinstance(invocation, str) or not LAUNCH_ID_RE.fullmatch(invocation)
+            or invocation == '0' * 32):
+        return False
+    try:
+        unit = identity['unit']
+        if not RUNTIME_SCOPE_RE.fullmatch(unit) or scope_state(identity, root) != 'populated':
+            return False
+        fields = ('Id', 'LoadState', 'ActiveState', 'ControlGroup', 'InvocationID',
+                  'Transient', 'KillMode', 'KillSignal', 'SendSIGKILL', 'SendSIGHUP',
+                  'Job', 'RequiredBy', 'RequisiteOf', 'BoundBy', 'ConsistsOf', 'PropagatesStopTo')
+        reply = subprocess.run(['systemctl', '--user', '--no-pager', 'show',
+                                *('--property=' + key for key in fields), '--', unit],
+                               capture_output=True, text=True, timeout=5, check=False)
+        if reply.returncode:
+            return False
+        values = {}
+        for line in reply.stdout.splitlines():
+            key, sep, value = line.partition('=')
+            if not sep or key not in fields or key in values:
+                return False
+            values[key] = value
+        return (set(values) == set(fields) and values['Id'] == unit
+                and values['LoadState'] == 'loaded' and values['ActiveState'] == 'active'
+                and values['ControlGroup'] == identity['cgroup'] and values['InvocationID'] == invocation
+                and values['Transient'] == 'yes' and values['KillMode'] == 'control-group'
+                and values['KillSignal'] in ('15', 'SIGTERM')
+                and values['SendSIGKILL'] == 'no' and values['SendSIGHUP'] == 'no'
+                and values['Job'] in ('', '0')
+                and all(not values[key] for key in ('RequiredBy', 'RequisiteOf', 'BoundBy',
+                                                    'ConsistsOf', 'PropagatesStopTo'))
+                and scope_state(identity, root) == 'populated')
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return False
+
+
+def request_scope_stop(identity, invocation, *, confirmed=False):
+    """Submit exactly one graceful stop job; acceptance is not completion.
+
+    Caller must have persisted a stop intent under the lifecycle lock.
+    systemd's StopUnit is name-based, so verification is not an atomic
+    compare-and-stop against an independent actor reusing that name.
+    """
+    if confirmed is not True:
+        raise ValueError('Explicit scope stop confirmation required')
+    if not scope_stop_ready(identity, invocation):
+        raise RuntimeError('Scope stop identity or policy cannot be confirmed')
+    try:
+        reply = subprocess.run(['systemctl', '--user', '--no-pager', '--no-block',
+                                '--job-mode=fail', 'stop', '--', identity['unit']],
+                               capture_output=True, text=True, timeout=8, check=False)
+        return 'requested' if reply.returncode == 0 else 'unconfirmed'
+    except (OSError, subprocess.TimeoutExpired):
+        return 'unconfirmed'
 
 
 def _finished_cgroup(identity, root):

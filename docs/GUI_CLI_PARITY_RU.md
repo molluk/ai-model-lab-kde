@@ -287,3 +287,21 @@ revision; при наличии журнала сначала удаляется
 runtime до следующего шага. Старый runtime не удаляется. Dispatch без checkpoint
 по-прежнему не разрешается. Активные процессы не останавливаются. Новые тесты
 добавлены, реальный systemd и полный набор unittest пока не прогнаны.
+
+### Scope Launcher: экспериментальный graceful stop
+
+План runtime scope задаёт KillMode=control-group, KillSignal=SIGTERM,
+SendSIGKILL=no и SendSIGHUP=no. Stop доступен только для записанного runtime
+после повторной сверки transient unit, InvocationID, cgroup, политики сигналов,
+отсутствия Job и проверяемых обратных зависимостей/PropagatesStopTo.
+Подтверждённый `stop_scope` сначала сохраняет stop intent, затем отправляет
+один systemctl --user --no-block --job-mode=fail stop. Принятие job не равно
+завершению; резерв сохраняется, освобождение — отдельным проверенным действием.
+Неопределённый результат и crash запрещают повторный stop автоматически.
+GUI/CLI используют тот же plan/apply; full exit не вызывает новый stop.
+Проверка и StopUnit не атомарны относительно независимого клиента systemd,
+повторно использующего уникальное имя; внешние изменения политик и зависимостей
+не блокируются. Потомки вне cgroup не охватываются. Штатный launcher пока не
+подключён, реальный smoke-test и новые регрессии не прогнаны. Документация:
+https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html
+https://www.freedesktop.org/software/systemd/man/latest/systemd.scope.html

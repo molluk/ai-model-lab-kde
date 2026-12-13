@@ -81,7 +81,8 @@ class IsolationTests(unittest.TestCase):
             plan = iso.runtime_scope_plan(token, argv, opted_in=True)
             self.assertEqual(plan['unit'], 'ai-model-lab-runtime-' + token + '.scope')
             self.assertEqual(plan['argv'][-3:], argv)
-            self.assertEqual(plan['argv'][5], '--')
+            self.assertEqual(plan['argv'][9], '--')
+            self.assertIn('--property=SendSIGKILL=no', plan['argv'])
             for bad in ('../bad', 'B' * 32, '', None):
                 with self.assertRaises(ValueError):
                     iso.runtime_scope_plan(bad, argv, opted_in=True)
@@ -186,6 +187,40 @@ class IsolationTests(unittest.TestCase):
                 group.unlink()
                 run.side_effect = subprocess.TimeoutExpired('systemctl', 5)
                 self.assertFalse(iso.scope_finished(identity, invocation, root))
+
+    def test_scope_stop_requires_exact_transient_graceful_policy(self):
+        import subprocess
+        unit = iso.runtime_scope_unit('a' * 32)
+        invocation = 'b' * 32
+        identity = {'unit': unit, 'cgroup': '/' + unit}
+        fields = {'Id': unit, 'LoadState': 'loaded', 'ActiveState': 'active',
+                  'ControlGroup': '/' + unit, 'InvocationID': invocation,
+                  'Transient': 'yes', 'KillMode': 'control-group', 'KillSignal': '15',
+                  'SendSIGKILL': 'no', 'SendSIGHUP': 'no', 'Job': '',
+                  'RequiredBy': '', 'RequisiteOf': '', 'BoundBy': '', 'ConsistsOf': '',
+                  'PropagatesStopTo': ''}
+        def response(data):
+            return subprocess.CompletedProcess([], 0, ''.join(
+                key + '=' + value + '\n' for key, value in data.items()), '')
+        with mock.patch.object(iso, 'scope_state', return_value='populated'), mock.patch.object(iso.subprocess, 'run') as run:
+            run.return_value = response(fields)
+            self.assertTrue(iso.scope_stop_ready(identity, invocation))
+            for key, value in (('InvocationID', 'c' * 32), ('Transient', 'no'),
+                               ('KillMode', 'process'), ('SendSIGKILL', 'yes'),
+                               ('KillSignal', '9'), ('Job', '123'), ('BoundBy', 'other.service')):
+                run.return_value = response({**fields, key: value})
+                self.assertFalse(iso.scope_stop_ready(identity, invocation))
+            run.reset_mock()
+            with self.assertRaises(ValueError):
+                iso.request_scope_stop(identity, invocation)
+            run.assert_not_called()
+            run.return_value = response(fields)
+            self.assertEqual(iso.request_scope_stop(identity, invocation, confirmed=True), 'requested')
+            self.assertEqual(run.call_args.args[0][-3:], ['stop', '--', unit])
+            self.assertIn('--no-block', run.call_args.args[0])
+            with mock.patch.object(iso, 'scope_stop_ready', return_value=True):
+                run.side_effect = subprocess.TimeoutExpired('systemctl', 8)
+                self.assertEqual(iso.request_scope_stop(identity, invocation, confirmed=True), 'unconfirmed')
 
     def test_install_and_gui_contract(self):
         root = Path(__file__).resolve().parents[1]

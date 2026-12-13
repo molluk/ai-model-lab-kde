@@ -5535,7 +5535,7 @@ class Window(QMainWindow):
                       'record_error': T('Ошибка runtime-записи'),
                       'session_remaining': T('Остались процессы сессии'),
                       'scope_pending': T('Резерв scope сохранён'),
-                      'scope_recorded': T('Scope записан; управление недоступно')}
+                      'scope_recorded': T('Scope записан')}
             phase_labels = {'prepared': T('До отправки запуска'), 'dispatching': T('Запуск отправляется'),
                             'checkpointed': T('Checkpoint сохранён'), 'recorded': T('Runtime записан'),
                             'unknown': T('Не подтверждена')}
@@ -5543,13 +5543,17 @@ class Window(QMainWindow):
                             'empty': T('Cgroup пуста'),
                             'previous_boot': T('Предыдущая загрузка ОС'),
                             'unconfirmed': T('Не подтверждена')}
+            stop_labels = {'dispatching': T('Остановка отправляется'),
+                           'requested': T('Остановка запрошена'),
+                           'unconfirmed': T('Остановка не подтверждена')}
             kinds = {'model': T('Модель'), 'service': T('Сервис'), 'custom': T('Пользовательский сервис')}
             for index, row in enumerate(rows):
                 values = [kinds.get(row['kind'], row['kind']), row['id'],
                           labels.get(row['state'], row['state']), row.get('pid', ''),
                           ', '.join(map(str, row.get('remaining_pids', []))),
                           ' / '.join(filter(None, (phase_labels.get(row.get('scope_phase'), ''),
-                                                    scope_labels.get(row.get('scope_state'), '')))),
+                                                    scope_labels.get(row.get('scope_state'), ''),
+                                                    stop_labels.get(row.get('scope_stop'), '')))),
                           row.get('error', '')]
                 for column, value in enumerate(values):
                     table.setItem(index, column, QTableWidgetItem(str(value)))
@@ -5580,7 +5584,7 @@ class Window(QMainWindow):
                 recoverable(table.currentRow())))
             layout.addWidget(action)
             if any(row['state'] in ('scope_pending', 'scope_recorded') for row in rows):
-                scope_note = QLabel(T('Резерв завершённого scope можно снять после проверки. Остановка активного scope пока недоступна.'))
+                scope_note = QLabel(T('Записанный scope можно остановить после проверки; резерв снимается отдельно после подтверждения завершения.'))
                 scope_note.setWordWrap(True)
                 layout.addWidget(scope_note)
             layout.addWidget(btn(T('Закрыть'), dialog.accept))
@@ -5600,11 +5604,15 @@ class Window(QMainWindow):
                       'release_reservation': T('Снять резерв завершённого запуска'),
                       'cancel_prepared_scope': T('Отменить неотправленный запуск scope'),
                       'record_scope': T('Сохранить подтверждённую запись scope'),
-                      'release_finished_scope': T('Снять резерв завершённого scope')}
+                      'release_finished_scope': T('Снять резерв завершённого scope'),
+                      'stop_scope': T('Остановить дерево процессов scope')}
             detail = labels[plan['action']] + '\n' + ident
             if 'pid' in plan:
                 detail += ' / PID ' + str(plan['pid'])
-            detail += '\n\n' + T('Процессы не запускаются и не останавливаются. Применить проверенный план?')
+            if plan['action'] == 'stop_scope':
+                detail += '\n\n' + T('Будет отправлен запрос остановки всех процессов проверенного scope без принудительного SIGKILL. Резерв останется до подтверждения завершения. Продолжить?')
+            else:
+                detail += '\n\n' + T('Процессы не запускаются и не останавливаются. Применить проверенный план?')
             if QMessageBox.question(self, T('Диагностика Runtime Recovery'), detail) != QMessageBox.StandardButton.Yes:
                 return
             def applied(success, _message):
