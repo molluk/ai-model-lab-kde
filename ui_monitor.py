@@ -85,3 +85,39 @@ def collect_snapshot(selected, builtin_state):
         data["telemetry"] = {}
     data["errors"] = errors
     return data
+
+
+def read_log_tail(path, cursor=None, *, initial_bytes=50_000, chunk_bytes=32_000, max_backlog=256_000):
+    """Read a bounded increment; cursor is immutable and belongs to one view."""
+    import codecs
+    import os
+    import stat
+
+    with open(path, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError('Log is not a regular file')
+        identity = (str(path), info.st_dev, info.st_ino)
+        reset = cursor is None or cursor[:3] != identity or cursor[3] > info.st_size
+        offset = max(0, info.st_size - initial_bytes) if reset else cursor[3]
+        if info.st_size - offset > max_backlog:
+            reset = True
+            offset = max(0, info.st_size - initial_bytes)
+        decoder = codecs.getincrementaldecoder('utf-8')('replace')
+        if not reset:
+            decoder.setstate(cursor[4])
+        stream.seek(offset)
+        data = stream.read(min(chunk_bytes, info.st_size - offset))
+        text = decoder.decode(data, final=False)
+        return {'cursor': (*identity, stream.tell(), decoder.getstate()),
+                'reset': reset, 'text': text}
+
+
+def collect_log_tail(generation, alias, state, cursor):
+    import multi
+    path = multi.log_path(alias, state=state)
+    try:
+        tail = read_log_tail(path, cursor) if path else None
+    except FileNotFoundError:
+        tail = None
+    return {"generation": generation, "tail": tail}

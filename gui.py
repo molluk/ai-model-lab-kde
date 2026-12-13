@@ -3966,7 +3966,9 @@ class Window(QMainWindow):
         self._monitor_error = None
         self._monitor_started = None
         self._monitor_slow = False
-        self._live_log_key = None
+        self._log_poller = ui_monitor.SnapshotPoller(ui_monitor.collect_log_tail)
+        self._log_generation = 0
+        self._log_cursor = None
         self.proc = None
         self.benchmark_v2_buffer = ""
         self.benchmark_v2_decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -3983,7 +3985,6 @@ class Window(QMainWindow):
         self.shutdown_job = None
         self.shutdown_report = None
         self.tray = None
-        self.log_offsets = {}
         self.selected_log_alias = ''
         self.log_timer = QTimer(self)
         self.log_timer.timeout.connect(self.update_live_log)
@@ -4091,6 +4092,7 @@ class Window(QMainWindow):
         self.timer.start(3000)
         self.monitor_result_timer = QTimer(self)
         self.monitor_result_timer.timeout.connect(self.apply_monitor_snapshot)
+        self.monitor_result_timer.timeout.connect(self.apply_log_tail)
         self.monitor_result_timer.start(200)
 
         self.setup_tray()
@@ -4153,6 +4155,7 @@ class Window(QMainWindow):
         self.exit_requested = True
         # Closing a Qt window normally hides it without destroying its timers.
         self._monitor.close()
+        self._log_poller.close()
         for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
@@ -4781,16 +4784,11 @@ class Window(QMainWindow):
         self.close()
 
     def choose_log(self):
-        aliases = list(multi.all_states())
-        selected = self.selected_alias()
-        if selected:
-            self.selected_log_alias = selected
-        if self.selected_log_alias not in aliases and aliases:
-            self.selected_log_alias = aliases[0]
+        aliases = self._monitor_snapshot.get("states", {})
+        return self.selected_alias() or next(iter(aliases), None)
 
     def open_full_log(self):
-        self.choose_log()
-        self.show_log_dialog(self.selected_log_alias)
+        self.show_log_dialog(self.choose_log())
 
     def show_log_dialog(self, alias):
         path = multi.log_path(alias) if alias else None
@@ -5602,8 +5600,10 @@ class Window(QMainWindow):
 
     def reset_log_view(self):
         self.selected_log_alias = self.selected_alias() or ''
+        self._log_generation += 1
+        self._log_cursor = None
         self.live_logs.clear()
-        self._live_log_key = None
+        self.live_logs.setToolTip('')
         self.update_live_log()
 
     def clone_selected_model(self):
@@ -6398,7 +6398,6 @@ class Window(QMainWindow):
         item = self.instances_table.item(row, 0) if row >= 0 else None
         if not item:
             return
-        self.selected_log_alias = item.text()
         self.show_log_dialog(item.text())
 
     def stop_selected_instance(self):
@@ -9036,37 +9035,51 @@ class Window(QMainWindow):
     def append_log(self,text):
         if hasattr(self,'test_output'):self.test_output.append('\n'+text)
 
+    def live_log_visible(self):
+        return (hasattr(self, 'live_logs') and self.isVisible() and not self.isMinimized()
+                and self.tabs.currentWidget() is getattr(self, 'tab_models', None))
+
     def update_live_log(self):
-        if not hasattr(self,'live_logs'):return
-        alias=self.selected_log_alias or self.selected_alias()
-        if not alias:return
-        state = self._monitor_snapshot.get("states", {}).get(alias)
-        if state is None:
+        if not self.live_log_visible():
             return
-        path=multi.log_path(alias, state=state)
-        if not path or not path.is_file():return
-        key=str(path)
-        try:
-            size=path.stat().st_size
-            if self._live_log_key != key:
-                self._live_log_key = key
-                self.live_logs.clear()
-                self.log_offsets[key] = max(0, size-50000)
-            offset=self.log_offsets.get(key,max(0,size-50000))
-            if offset>size:
-                self.live_logs.clear()
-                offset=0
-            if offset==size:return
-            with path.open('rb') as stream:
-                stream.seek(offset)
-                data=stream.read(min(128000,size-offset))
-                next_offset=stream.tell()
-            self.log_offsets[key]=next_offset
-            if data:
+        alias = self.selected_log_alias or self.selected_alias()
+        state = self._monitor_snapshot.get("states", {}).get(alias)
+        if alias and state is not None:
+            self._log_poller.request(self._log_generation, alias, dict(state), self._log_cursor)
+
+    def apply_log_tail(self):
+        if not self.live_log_visible():
+            return
+        result = self._log_poller.take()
+        if result is None:
+            return
+        if result["error"]:
+            self.live_logs.setToolTip(result["error"])
+            return
+        data = result["data"]
+        if data["generation"] != self._log_generation:
+            return
+        self.live_logs.setToolTip('')
+        tail = data["tail"]
+        if tail is None:
+            return
+        self._log_cursor = tail["cursor"]
+        bar = self.live_logs.verticalScrollBar()
+        position = bar.value()
+        follow = tail["reset"] or position == bar.maximum()
+        if tail["reset"]:
+            self.live_logs.clear()
+        if tail["text"]:
+            cursor = QTextCursor(self.live_logs.document())
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.insertText(tail["text"])
+            # maximumBlockCount alone does not bound a single enormous line.
+            if self.live_logs.document().characterCount() > 250_000:
+                self.live_logs.setPlainText(self.live_logs.toPlainText()[-100_000:])
+            if follow:
                 self.live_logs.moveCursor(QTextCursor.MoveOperation.End)
-                self.live_logs.insertPlainText(data.decode('utf-8','replace'))
-                self.live_logs.moveCursor(QTextCursor.MoveOperation.End)
-        except OSError:pass
+            else:
+                bar.setValue(position)
 
     def refresh_status(self):
         if self._monitor.request(self.selected_alias()):
@@ -9147,6 +9160,7 @@ class Window(QMainWindow):
                 self.exit_requested=False; event.ignore(); return
             if self.tray: self.tray.hide()
             self._monitor.close()
+            self._log_poller.close()
             event.accept()
             return
         dialog=QMessageBox(self)
@@ -9179,6 +9193,7 @@ class Window(QMainWindow):
             self.exit_requested=True
             if self.tray: self.tray.hide()
             self._monitor.close()
+            self._log_poller.close()
             event.accept()
         elif clicked==shutdown_btn:
             event.ignore()
