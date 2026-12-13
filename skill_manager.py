@@ -1809,6 +1809,9 @@ def team_cleanup_plan(snapshot):
     if len(canonical) != 1 or keys(canonical[0]) != expected:
         raise RuntimeError("Deploy the canonical Studio Full team before removing duplicates")
     old_names = {_role_key(n) for n in LEGACY_DEVELOPMENT_PRESETS}
+    names = [_role_key(t["name"]) for t in snapshot["teams"]]
+    if len(names) != len(set(names)):
+        raise RuntimeError("Duplicate team names; review manually")
     # Match the exact 23-member migration of the original Android team,
     # including its four custom specialists; preserve any other roster.
     original = ["Оркестратор", "Оркестратор — Orchestrator", "architect", "analyst",
@@ -1829,8 +1832,6 @@ def team_cleanup_plan(snapshot):
                 remove.append(name)
             else:
                 preserved.append(name)
-    if len({_role_key(n) for n in remove}) != len(remove):
-        raise RuntimeError("Duplicate team names; review manually")
     return {"canonical": FULL_STUDIO_TEAM, "remove": remove, "preserved": preserved}
 
 
@@ -1848,10 +1849,13 @@ def cleanup_duplicate_teams(snapshot, expected, *, confirmed=False):
                                  "created_at": _utc_now(), "teams": snapshot["teams"],
                                  "removed": expected["remove"]})
     entries = [t for t in snapshot["teams"] if t["name"] not in expected["remove"]]
-    _commit_teams(snapshot, entries)
-    actual = team_snapshot()["teams"]
-    if actual != entries:
-        raise RuntimeError("Team cleanup readback differs; backup: " + str(backup))
+    try:
+        _commit_teams(snapshot, entries)
+        actual = team_snapshot()["teams"]
+        if actual != entries:
+            raise RuntimeError("Team cleanup readback differs")
+    except Exception as exc:
+        raise RuntimeError("Team cleanup not confirmed; backup: " + str(backup)) from exc
     return {**expected, "backup": str(backup)}
 
 
@@ -2826,7 +2830,7 @@ def apply_studio_profiles():
         report["execution_error"] = str(exc)
     try:
         snapshot = team_snapshot()
-        teams, changed = full_roster_plan(snapshot)
+        teams, changed = full_roster_plan(snapshot, preserve_presets=True)
         _commit_teams(snapshot, teams)
         report["teams_updated"] = changed
     except Exception as exc:
@@ -3064,11 +3068,14 @@ def expand_development_roster(snapshot, record):
     return _team_record(record["name"], [first, *ordered, *missing])
 
 
-def full_roster_plan(snapshot, extra=()):
+def full_roster_plan(snapshot, extra=(), *, preserve_presets=False):
     selected = {_role_key(n) for n in extra}
+    protected = {_role_key(n) for n in (*LEGACY_DEVELOPMENT_PRESETS, FULL_STUDIO_TEAM,
+                                        "Android Development Team")} if preserve_presets else set()
     entries, changed = [], []
     for team in snapshot["teams"]:
-        wanted = is_development_team(snapshot, team) or _role_key(team["name"]) in selected
+        key = _role_key(team["name"])
+        wanted = key not in protected and (is_development_team(snapshot, team) or key in selected)
         new = expand_development_roster(snapshot, team) if wanted else team
         entries.append(new)
         if new != team:

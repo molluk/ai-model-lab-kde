@@ -687,6 +687,13 @@ class SkillManagerTests(unittest.TestCase):
             req.assert_not_called()
         with self.assertRaises(RuntimeError):
             sm.team_cleanup_plan({**snap, "teams": [obsolete]})
+        with self.assertRaises(RuntimeError):
+            sm.team_cleanup_plan({**snap, "teams": [*snap["teams"], dict(obsolete)]})
+        modified = {"name": "Studio Bugfix", "roles": ["developer"]}
+        modified_full = {"name": sm.FULL_STUDIO_TEAM, "roles": ["developer"]}
+        protected = {**snap, "teams": [modified, modified_full]}
+        self.assertEqual(sm.full_roster_plan(protected, preserve_presets=True),
+                         (protected["teams"], []))
 
     def test_full_studio_readiness_checks_actual_assignments_and_limits(self):
         snap = self.full_roster_fixture()
