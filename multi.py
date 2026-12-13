@@ -731,10 +731,14 @@ def stop_all():
     return '\n'.join(result) if result else 'Работающих управляемых моделей нет'
 
 
-def log_path(alias):
-    if inspect(alias).get("state") == "invalid_profile":
+def log_path(alias, *, state=None):
+    try:
+        validate_alias(alias)
+    except (ValueError, TypeError):
         return None
-    m = inspect(alias)
+    m = inspect(alias) if state is None else state
+    if m.get("state") == "invalid_profile":
+        return None
     engine_log = m.get('engine_log')
     path = engine_log if engine_log and Path(engine_log).is_file() else m.get('log')
     if not path:

@@ -37,6 +37,7 @@ except ImportError:
         raise SystemExit(2)
 
 import core
+import ui_monitor
 import multi
 import backend_manager
 import model_catalog
@@ -3958,6 +3959,11 @@ class Window(QMainWindow):
         set_language(self.settings_data.get("language", "ru"))
         self.browser_mode_controls = {sid: [] for sid in service_browser.SERVICES}
         self.jobs = []
+        self._monitor_snapshot = {}
+        self._monitor = ui_monitor.SnapshotPoller(
+            lambda selected: ui_monitor.collect_snapshot(selected, Window.builtin_state))
+        self._monitor_error = None
+        self._live_log_key = None
         self.proc = None
         self.benchmark_v2_buffer = ""
         self.benchmark_v2_decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -4080,6 +4086,9 @@ class Window(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_status)
         self.timer.start(3000)
+        self.monitor_result_timer = QTimer(self)
+        self.monitor_result_timer.timeout.connect(self.apply_monitor_snapshot)
+        self.monitor_result_timer.start(200)
 
         self.setup_tray()
         self.apply_retention_cleanup(startup=True)
@@ -5289,14 +5298,17 @@ class Window(QMainWindow):
             'stopped': (T('● Остановлена'), '#a1b4cf'),
             'unstarted': (T('○ Не запущена'), '#91a4bc'),
         }
-        states = multi.all_states()
+        states = self._monitor_snapshot.get("states", {})
         # The tree remains structurally stable during status changes.
         for item in self.iter_model_items():
             alias = item.data(0, Qt.ItemDataRole.UserRole)
             profile = self.profile_lookup(alias) or {}
             state = states.get(alias, {})
-            status, color = palette.get(state.get('state', 'unstarted'),
-                                        (T('○ Не запущена'), '#91a4bc'))
+            try:
+                multi.validate_alias(alias)
+                status, color = palette.get(state.get('state'), (T('Ожидается проверка'), '#91a4bc'))
+            except (ValueError, TypeError):
+                status, color = palette['invalid_profile']
             item.setText(2, status)
             item.setForeground(2, QBrush(QColor(color)))
             live = bool(state.get('managed') and state.get('alive'))
@@ -5336,7 +5348,7 @@ class Window(QMainWindow):
             self.model_action_btn.setEnabled(True)
         try: path = str(core.resolve_gguf(p)); presence = T('✓ GGUF найден')
         except Exception as exc: path = str(exc); presence = T('⚠ Проверить GGUF')
-        state = multi.inspect(p['id'])
+        state = self._monitor_snapshot.get("states", {}).get(p['id'], {})
         selected_backend = None
         kv_display = str(p.get('cache_type_k','q8_0')) + ' / ' + str(p.get('cache_type_v','q8_0'))
         try:
@@ -5389,14 +5401,17 @@ class Window(QMainWindow):
         if not hasattr(self,'strata_metrics_label'):
             return
         alias=self.selected_alias()
-        state=multi.inspect(alias) if alias else {}
+        state=self._monitor_snapshot.get("states", {}).get(alias, {})
         if state.get('backend_kind')!='strata-cli':
             self.strata_metrics_label.setText('')
             return
         if not state.get('managed') or not state.get('alive'):
             self.strata_metrics_label.setText(str(state.get('error') or ''))
             return
-        m=multi.strata_telemetry(state)
+        m=self._monitor_snapshot.get("telemetry", {}).get(alias)
+        if not m:
+            self.strata_metrics_label.setText('')
+            return
         ram='—' if m['ram_mib'] is None else f"{m['ram_mib']:.0f} MiB RSS"
         vram='—' if m['vram_mib'] is None else f"{m['vram_mib']:.0f} MiB"
         self.strata_metrics_label.setText(
@@ -5471,10 +5486,13 @@ class Window(QMainWindow):
             self.model_action_btn.setEnabled(False)
             return
         self.model_action_btn.setEnabled(True)
-        state = multi.inspect(selected)
+        state = self._monitor_snapshot.get("states", {}).get(selected, {})
         status = state.get('state')
         if self.model_action_busy:
             text, style = T('⏳ Выполняется операция…'), 'background:#675225;border:1px solid #d0a13c;'
+            self.model_action_btn.setEnabled(False)
+        elif not status or self._monitor_error or status == 'invalid_profile':
+            text, style = T('Ожидается проверка'), 'background:#202736;'
             self.model_action_btn.setEnabled(False)
         elif status == 'running':
             text, style = T('🟢 Запущена — остановить эту модель'), 'background:#255b47;border:1px solid #56b790;'
@@ -5548,7 +5566,7 @@ class Window(QMainWindow):
     def reset_log_view(self):
         self.selected_log_alias = self.selected_alias() or ''
         self.live_logs.clear()
-        self.log_offsets.pop(self.selected_log_alias, None)
+        self._live_log_key = None
         self.update_live_log()
 
     def clone_selected_model(self):
@@ -6104,7 +6122,8 @@ class Window(QMainWindow):
                 return
         self.agent_tool_job('Open Code Review', lambda: agent_tools.review(alias, directory))
 
-    def builtin_state(self, sid, snapshot=None):
+    @staticmethod
+    def builtin_state(sid, snapshot=None):
         snapshot = snapshot if snapshot is not None else core.get_status()
         if sid == 'webui':
             # A listening :3000 is not proof that AI Lab owns it.
@@ -6140,14 +6159,16 @@ class Window(QMainWindow):
             return 'external' if snapshot.get('comfy') else 'stopped'
         return 'stopped'
 
-    def update_builtin_services(self, snapshot):
+    def update_builtin_services(self, snapshot, *, cached=False):
         for sid, lab in self.service_labels.items():
             button = self.service_buttons[sid]
             if sid in self.service_busy:
                 label, caption, color, enabled = T('⏳ Выполняется…'), T('⏳ Выполняется…'), '#ffc578', False
             else:
-                state = self.builtin_state(sid, snapshot)
-                if state == 'running':
+                state = snapshot.get(sid) if cached else self.builtin_state(sid, snapshot)
+                if state is None:
+                    label, caption, color, enabled = T('Ожидается проверка'), T('Ожидается проверка'), '#91a4bc', False
+                elif state == 'running':
                     label, caption, color, enabled = T('● Работает'), T('■ Остановить'), '#63d6ac', True
                 elif state == 'external':
                     label, caption, color, enabled = T('● Внешний процесс'), T('Запущено извне'), '#ffc578', False
@@ -6194,14 +6215,21 @@ class Window(QMainWindow):
             return
         selected = self.selected_custom_service()
         profiles = custom_services.list_profiles()
+        statuses = self._monitor_snapshot.get("custom", {})
+        signature = (tuple((p['id'], p['name'], p.get('open_url'), statuses.get(p['id'], {}).get('state'),
+                            statuses.get(p['id'], {}).get('pid'), statuses.get(p['id'], {}).get('managed'))
+                           for p in profiles), tuple(sorted(getattr(self, 'custom_busy', set()))))
+        if signature == getattr(self, '_custom_table_signature', None):
+            return
+        self._custom_table_signature = signature
         self.custom_services_table.setRowCount(len(profiles))
         for row, p in enumerate(profiles):
-            status = custom_services.inspect(p['id'])
-            state = status['state']
+            status = statuses.get(p['id'], {})
+            state = status.get('state')
             label = {
                 'running': T('● Работает'), 'starting': T('● Загружается'),
                 'error': T('● Ошибка'), 'stopped': T('○ Остановлен'),
-            }.get(state, T('○ Остановлен'))
+            }.get(state, T('Ожидается проверка'))
             for column, value in enumerate((p['name'], label, status.get('pid') if status.get('managed') else '—')):
                 item = cell(value)
                 if column == 0:
@@ -6209,7 +6237,7 @@ class Window(QMainWindow):
                 self.custom_services_table.setItem(row, column, item)
             action = btn(T('■ Остановить') if status.get('managed') else T('▶ Запустить'),
                          lambda _checked=False, sid=p['id']: self.toggle_custom_service(sid))
-            action.setEnabled(p['id'] not in getattr(self, 'custom_busy', set()))
+            action.setEnabled(bool(status) and p['id'] not in getattr(self, 'custom_busy', set()))
             self.custom_services_table.setCellWidget(row, 3, action)
             open_btn = btn(T('Открыть'), lambda _checked=False, url=p.get('open_url', ''): self.open_url(url))
             open_btn.setEnabled(bool(p.get('open_url')))
@@ -6307,7 +6335,7 @@ class Window(QMainWindow):
         from datetime import datetime
         previous = self.instances_table.item(self.instances_table.currentRow(), 0)
         selected_alias = previous.text() if previous else None
-        items = list(multi.active_instances().items())
+        items = list(ui_monitor.active_states(self._monitor_snapshot.get("states", {})).items())
         self.instances_table.setRowCount(len(items))
         self.no_instances.setVisible(not items)
         for i, (alias, state) in enumerate(items):
@@ -6804,9 +6832,15 @@ class Window(QMainWindow):
             self.project.setText(chosen)
 
     def refresh_test_instances(self):
+        states = ui_monitor.active_states(self._monitor_snapshot.get("states", {}))
+        signature = tuple((alias, state.get('gpu'), state.get('port')) for alias, state in states.items()
+                          if state.get('state') == 'running')
+        if signature == getattr(self, '_test_instances_signature', None):
+            return
+        self._test_instances_signature = signature
         previous = self.test_instance.currentData() if self.test_instance.count() else None
         self.test_instance.clear()
-        for alias, state in multi.active_instances().items():
+        for alias, state in states.items():
             if state.get('state') == 'running':
                 self.test_instance.addItem(T(f"{alias} · GPU {state.get('gpu') or 'авто'} · :{state.get('port')}"), (alias, state['port']))
         if previous:
@@ -8969,13 +9003,22 @@ class Window(QMainWindow):
         if not hasattr(self,'live_logs'):return
         alias=self.selected_log_alias or self.selected_alias()
         if not alias:return
-        path=multi.log_path(alias)
+        state = self._monitor_snapshot.get("states", {}).get(alias)
+        if state is None:
+            return
+        path=multi.log_path(alias, state=state)
         if not path or not path.is_file():return
         key=str(path)
         try:
             size=path.stat().st_size
+            if self._live_log_key != key:
+                self._live_log_key = key
+                self.live_logs.clear()
+                self.log_offsets[key] = max(0, size-50000)
             offset=self.log_offsets.get(key,max(0,size-50000))
-            if offset>size:offset=0
+            if offset>size:
+                self.live_logs.clear()
+                offset=0
             if offset==size:return
             with path.open('rb') as stream:
                 stream.seek(offset)
@@ -8989,7 +9032,30 @@ class Window(QMainWindow):
         except OSError:pass
 
     def refresh_status(self):
-        gpu=core.gpu_metrics(); ram=core.ram_metrics()
+        self._monitor.request(self.selected_alias())
+
+    def apply_monitor_snapshot(self):
+        result = self._monitor.take()
+        if result is None:
+            return
+        if result["error"]:
+            self._monitor_error = result["error"]
+            self.status_label.setText(T('Мониторинг: ошибка обновления'))
+            self.status_label.setToolTip(self._monitor_error)
+            self.refresh_model_action_button()
+            return
+        snapshot = result["data"]
+        errors = snapshot.pop("errors", {})
+        self._monitor_error = errors.get("states")
+        self._monitor_snapshot.update(snapshot)
+        self.status_label.setToolTip("\n".join(errors.values()))
+        self.render_monitor_snapshot()
+
+    def render_monitor_snapshot(self):
+        snapshot = self._monitor_snapshot
+        all_gpus = snapshot.get("gpus", [])
+        gpu = next((row for row in all_gpus if row.get("index") == 0), all_gpus[0] if all_gpus else {})
+        ram = snapshot.get("ram", {})
         if gpu:
             self.graph_gpu.add(gpu.get('gpu'))
             self.graph_vram.maximum=max(22,float(gpu.get('vram_total',22))/1024)
@@ -8997,19 +9063,18 @@ class Window(QMainWindow):
         if ram:
             self.graph_ram.maximum=max(1,ram.get('ram_total',64))
             self.graph_ram.add(ram.get('ram'))
-        all_gpus = core.all_gpu_metrics()
         details = [f"GPU {g['index']}: {g['gpu']:.0f}% · VRAM {g['vram']/1024:.1f}/{g['vram_total']/1024:.1f} GiB · {g['temp']:.0f}°C · {g['power']:.0f} W"
                    for g in all_gpus]
         if not details: details = [T('Нет данных NVIDIA')]
         details.append(f"RAM {ram.get('ram',0):.1f}/{ram.get('ram_total',0):.1f} GiB · Swap {ram.get('swap',0):.1f} GiB")
         self.metrics_label.setText('\n'.join(details))
-        state=core.get_status()
-        self.update_builtin_services(state)
+        self.update_builtin_services(snapshot.get("builtins", {}), cached=True)
         self.refresh_custom_services()
         self.refresh_agent_tools()
-        running=[k for k,v in multi.all_states().items() if v.get('state')=='running' and v.get('managed')]
+        running=[k for k,v in snapshot.get("states", {}).items() if v.get('state')=='running' and v.get('managed')]
         self.setWindowTitle(T(f'AI Model Lab — KDE · работающих моделей: {len(running)}'))
-        self.status_label.setText(T('Работают: ')+(', '.join(running) if running else T('нет')))
+        self.status_label.setText(T('Мониторинг: ошибка обновления') if self._monitor_error else
+                                  T('Работают: ')+(', '.join(running) if running else T('нет')))
         self.update_model_status_cells()
         self.update_instances_table()
         self.update_strata_metrics()
@@ -9034,6 +9099,7 @@ class Window(QMainWindow):
                 QMessageBox.information(self,T('Активный тест'),T('Сначала останови активное испытание.'))
                 self.exit_requested=False; event.ignore(); return
             if self.tray: self.tray.hide()
+            self._monitor.close()
             event.accept()
             return
         dialog=QMessageBox(self)
@@ -9065,6 +9131,7 @@ class Window(QMainWindow):
                 event.ignore(); return
             self.exit_requested=True
             if self.tray: self.tray.hide()
+            self._monitor.close()
             event.accept()
         elif clicked==shutdown_btn:
             event.ignore()
