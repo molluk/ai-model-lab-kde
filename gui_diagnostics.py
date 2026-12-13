@@ -12,6 +12,7 @@ class GuiDiagnostics:
         self.clock = clock
         self.sample_limit = sample_limit
         self.events = deque(maxlen=event_limit)
+        self.capture = None
         self.reset()
 
     def reset(self):
@@ -33,6 +34,8 @@ class GuiDiagnostics:
             metric['slow_count'] += 1
             self.events.append(dict(metric=name, elapsed_s=round(self.clock() - self.started, 3),
                                     duration_ms=round(milliseconds, 2)))
+        if self.capture is not None:
+            self.capture.record(name, seconds, threshold=threshold)
         return milliseconds
 
     def pulse(self):

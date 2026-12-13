@@ -40,6 +40,7 @@ except ImportError:
 import core
 import ui_monitor
 from gui_diagnostics import GuiDiagnostics
+from gui_load import GuiLoadPlan
 import multi
 import backend_manager
 import model_catalog
@@ -3973,6 +3974,9 @@ class Window(QMainWindow):
         super().__init__()
         self._gui_diagnostics = GuiDiagnostics()
         self._gui_diag_label_at = 0.0
+        self._gui_load_plan = None
+        self._gui_load_report = None
+        self._gui_load_original = None
         core.prepare()
         self.cfg = core.config()
         self.settings_data = core.settings()
@@ -4145,6 +4149,9 @@ class Window(QMainWindow):
         self.gui_diag_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.gui_diag_timer.timeout.connect(self.gui_diagnostic_pulse)
         self.gui_diag_timer.start(250)
+        self.gui_load_timer = QTimer(self)
+        self.gui_load_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.gui_load_timer.timeout.connect(self.gui_load_step)
 
 
     def switch_language(self, _index):
@@ -4152,6 +4159,7 @@ class Window(QMainWindow):
         language = self.language_combo.currentData()
         if not language or language == get_language():
             return
+        self.finish_gui_load('language_changed', restore=False)
         if self.image_tool_running():
             QMessageBox.information(self, T('Генерация SVG'),
                                     T('Сначала дождись завершения генерации SVG или останови её.'))
@@ -9207,9 +9215,98 @@ class Window(QMainWindow):
         now = time.monotonic()
         if now - self._gui_diag_label_at >= 1:
             self._gui_diag_label_at = now
-            label = f'GUI: {delay:.0f} ms'
+            plan = self._gui_load_plan
+            label = (f'GUI: {plan.completed}/{plan.total}' if plan else f'GUI: {delay:.0f} ms')
             if self.gui_diag_button.text() != label:
                 self.gui_diag_button.setText(label)
+
+    def eventFilter(self, watched, event):
+        if getattr(self, '_gui_load_plan', None) is not None and event.type() in (
+                QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel,
+                QEvent.Type.TouchBegin):
+            self.finish_gui_load('user_input', restore=False)
+        return super().eventFilter(watched, event)
+
+    def start_gui_load(self):
+        if self._gui_load_plan is not None:
+            return
+        item = self.tree.currentItem()
+        key = (item.data(0, Qt.ItemDataRole.UserRole), item.data(0, FOLDER_ROLE)) if item else None
+        self._gui_load_original = (self.tabs.currentIndex(), key,
+                                   self.tree.verticalScrollBar().value(),
+                                   self.tree.horizontalScrollBar().value())
+        self._gui_load_plan = GuiLoadPlan(cycles=10)
+        self._gui_load_report = None
+        self._gui_diagnostics.capture = GuiDiagnostics(sample_limit=512, event_limit=200)
+        QApplication.instance().installEventFilter(self)
+        self.gui_load_timer.start(500)
+
+    def gui_load_step(self):
+        plan = self._gui_load_plan
+        if plan is None:
+            return
+        if not self.isVisible() or self.isMinimized() or QApplication.activeModalWidget() is not None:
+            self.finish_gui_load('window_unavailable', restore=False)
+            return
+        action = plan.next_action
+        if action is None:
+            self.finish_gui_load('completed')
+            return
+
+        def perform():
+            if action == 'models':
+                self.tabs.setCurrentWidget(self.tab_models)
+            elif action == 'services':
+                self.tabs.setCurrentWidget(self.tab_services)
+            elif action == 'tests':
+                self.tabs.setCurrentWidget(self.tab_tests)
+            elif action == 'select':
+                items = [item for item in self.iter_model_items()
+                         if not item.isHidden() and not item.parent().isHidden()
+                         and item.parent().isExpanded()]
+                if len(items) < 2:
+                    return False
+                current = self.tree.currentItem()
+                index = items.index(current) if current in items else -1
+                self.tree.setCurrentItem(items[(index + 1) % len(items)])
+            elif action == 'refresh':
+                return self.refresh_status()
+            return True
+
+        try:
+            executed = self._gui_diagnostics.measure('load.' + action, perform)
+            if self._gui_load_plan is plan:
+                plan.complete(action, executed=executed)
+        except Exception as exc:
+            self.finish_gui_load('error', restore=False, error=type(exc).__name__)
+
+    def finish_gui_load(self, reason, *, restore=True, error=None):
+        plan = self._gui_load_plan
+        if plan is None:
+            return
+        self.gui_load_timer.stop()
+        QApplication.instance().removeEventFilter(self)
+        self._gui_load_plan = None
+        capture = self._gui_diagnostics.capture
+        self._gui_diagnostics.capture = None
+        self._gui_load_report = dict(scenario=plan.summary(), reason=reason,
+                                     diagnostics=capture.snapshot(), error=error)
+        original, self._gui_load_original = self._gui_load_original, None
+        if restore and original is not None:
+            tab, key, vertical, horizontal = original
+            if key is not None:
+                items = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+                items.extend(self.iter_model_items())
+                for item in items:
+                    if (item.data(0, Qt.ItemDataRole.UserRole), item.data(0, FOLDER_ROLE)) == key:
+                        if not item.isHidden() and (item.parent() is None or not item.parent().isHidden()):
+                            self.tree.setCurrentItem(item)
+                        break
+            self.tabs.setCurrentIndex(tab)
+            self.tree.verticalScrollBar().setValue(vertical)
+            self.tree.horizontalScrollBar().setValue(horizontal)
+        self.gui_diag_button.setText(T('Диагностика GUI'))
+        self.gui_diag_button.setToolTip(T('Диагностика GUI'))
 
     def show_gui_diagnostics(self):
         dialog = QDialog(self)
@@ -9223,9 +9320,20 @@ class Window(QMainWindow):
         output.setReadOnly(True)
         output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         layout.addWidget(output, 1)
+        start_requested = False
+        workload_note = QLabel(T('Тест GUI: 60 шагов, интервал 500 мс. Переключает вкладки и видимые модели, запрашивает мониторинг. Не запускает модели и не меняет профили. Ввод пользователя отменяет тест.'))
+        workload_note.setWordWrap(True)
+        layout.addWidget(workload_note)
 
         def refresh():
-            output.setPlainText(json.dumps(self._gui_diagnostics.snapshot(), ensure_ascii=False, indent=2))
+            report = self._gui_diagnostics.snapshot()
+            report['gui_load'] = self._gui_load_report
+            output.setPlainText(json.dumps(report, ensure_ascii=False, indent=2))
+
+        def start_test():
+            nonlocal start_requested
+            start_requested = True
+            dialog.accept()
 
         def reset():
             self._gui_diagnostics.reset()
@@ -9235,10 +9343,13 @@ class Window(QMainWindow):
         row.addWidget(btn(T('↻ Обновить'), refresh))
         row.addWidget(btn(T('Копировать отчёт'), lambda: QApplication.clipboard().setText(output.toPlainText())))
         row.addWidget(btn(T('Сбросить измерения'), reset))
+        row.addWidget(btn(T('Запустить тест GUI'), start_test))
         row.addWidget(btn(T('Закрыть'), dialog.accept))
         layout.addLayout(row)
         refresh()
         dialog.exec()
+        if start_requested:
+            self.start_gui_load()
 
     def append_log(self,text):
         if hasattr(self,'test_output'):self.test_output.append('\n'+text)
@@ -9295,6 +9406,8 @@ class Window(QMainWindow):
         self.refresh_agent_tools()
         if self._monitor.request(self.selected_alias()):
             self._monitor_started = time.monotonic()
+            return True
+        return False
 
     def apply_monitor_snapshot(self):
         result = self._monitor.take()
@@ -9361,6 +9474,7 @@ class Window(QMainWindow):
         measure('gui.tests.profiles', self.refresh_benchmark_v2_profiles)
 
     def closeEvent(self,event):
+        self.finish_gui_load('window_closing', restore=False)
         if self.image_tool_running():
             QMessageBox.information(self,T('Генерация SVG'),T('Сначала дождись завершения генерации SVG или останови её.'))
             self.exit_requested=False; event.ignore(); return
