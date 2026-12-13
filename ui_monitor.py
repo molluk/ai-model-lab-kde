@@ -154,3 +154,53 @@ def checked_service_action(displayed, inspect, start, stop, *, custom=False,
     if identity(current) != identity(displayed):
         raise RuntimeError(changed_message)
     return (stop if intent == 'stop' else start)()
+
+
+def model_profile_index(profiles):
+    """Preserve the former first-match lookup without a scan per row."""
+    result = {}
+    for profile in profiles:
+        result.setdefault(profile.get('id'), profile)
+    return result
+
+
+def model_row_cells(profile, state, status, color, *, auto='auto', gpu_label='GPU: ',
+                    actual_port_label='Actual port', profile_port_label='Profile port'):
+    """Immutable display values: text, foreground, tooltip, numeric sort key."""
+    live = bool(state.get('managed') and state.get('alive'))
+    gpu = str(state.get('gpu') or profile.get('gpu') or auto)
+    port = state.get('port') if live else profile.get('port', 8080)
+    pid = state.get('pid') if live else None
+    foreground = '#e9f0fb' if live else '#8295b1'
+
+    def integer(value, default):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        2: (status, color, None, None),
+        4: (gpu if len(gpu) < 23 else gpu[:18] + '…', foreground, gpu_label + gpu, None),
+        5: (str(port), foreground, actual_port_label if live else profile_port_label,
+            integer(port, -1)),
+        6: (str(pid) if pid else '—', foreground, None,
+            integer(pid or 0, -1) if live else -1),
+    }
+
+
+def model_row_changes(previous, current, sort_column, filter_columns):
+    """A tooltip/color-only update must not trigger a sort or filter pass."""
+    changed = tuple(column for column, cell in current.items()
+                    if previous.get(column) != cell)
+    def sort_key(column, cell):
+        if cell is None:
+            return None
+        return cell[3] if column in (3, 5, 6) else cell[0].casefold()
+
+    resort = sort_column in changed and (
+        sort_key(sort_column, previous.get(sort_column)) != sort_key(sort_column, current[sort_column]))
+    refilter = any(column in filter_columns and (
+        column not in previous or previous[column][0] != current[column][0])
+        for column in changed)
+    return changed, resort, refilter

@@ -320,10 +320,25 @@ class ModelFolderTree(QTreeWidget):
             0 if item.data(0, FOLDER_ROLE) == FAVORITES_FOLDER else 1,
             (item.text(1).casefold() if item.data(0, FOLDER_ROLE) != model_folders.UNFILED else '\uffff')))
         if roots != ranked:
-            for item in roots:
-                self.takeTopLevelItem(self.indexOfTopLevelItem(item))
-            for idx, item in enumerate(ranked):
-                self.insertTopLevelItem(idx, item)
+            current = self.currentItem()
+            column = self.currentColumn()
+            selected = self.selectedItems()
+            expanded = [item.isExpanded() for item in ranked]
+            scroll = self.verticalScrollBar().value()
+            previous = self.blockSignals(True)
+            try:
+                for item in roots:
+                    self.takeTopLevelItem(self.indexOfTopLevelItem(item))
+                for idx, item in enumerate(ranked):
+                    self.insertTopLevelItem(idx, item)
+                    item.setExpanded(expanded[idx])
+                if current is not None:
+                    self.setCurrentItem(current, max(0, column))
+                for item in selected:
+                    item.setSelected(True)
+                self.verticalScrollBar().setValue(scroll)
+            finally:
+                self.blockSignals(previous)
 
     def dropEvent(self, event):
         source = self.currentItem()
@@ -4890,6 +4905,7 @@ class Window(QMainWindow):
         self.tree.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.tree.header().sectionClicked.connect(self.open_model_column_filter)
         self.column_filters = {}
+        self._model_row_cache = {}
         self.column_sort = (0, Qt.SortOrder.AscendingOrder)
         self.folder_expansion = {}
         left_layout.addWidget(self.tree, 4)
@@ -5178,13 +5194,18 @@ class Window(QMainWindow):
                 visible = all(
                     model.text(column) in accepted
                     for column, accepted in self.column_filters.items())
-                model.setHidden(not visible)
+                if model.isHidden() == visible:
+                    model.setHidden(not visible)
                 count += int(visible)
-            group.setHidden(active and count == 0)
+            hidden = active and count == 0
+            if group.isHidden() != hidden:
+                group.setHidden(hidden)
             shown += count
         if hasattr(self, 'status_label'):
             # Status label is owned by the existing runtime; do not overwrite it.
-            self.tree.setToolTip(T(f'Видимых моделей: {shown} / {len(self.cfg.get("models", []))}'))
+            tooltip = T(f'Видимых моделей: {shown} / {len(self.cfg.get("models", []))}')
+            if self.tree.toolTip() != tooltip:
+                self.tree.setToolTip(tooltip)
         current = self.tree.currentItem()
         if current is None or current.isHidden() or (current.parent() and current.parent().isHidden()):
             first = self.first_visible_model_item()
@@ -5232,6 +5253,7 @@ class Window(QMainWindow):
             expanded[folder_item.data(0, FOLDER_ROLE)] = folder_item.isExpanded()
         self._tree_loading = True
         self.tree.setSortingEnabled(False)
+        self._model_row_cache.clear()
         self.tree.clear()
         favorites = [p for p in self.cfg.get('models', [])
                      if p.get('favorite')]
@@ -5283,13 +5305,11 @@ class Window(QMainWindow):
                 root.addChild(item)
             root.setExpanded(expanded.get(folder, True))
         self._tree_loading = False
-        column, order = self.column_sort
-        self.tree.sortItems(column, order)
         if selected:
             self.select_tree_alias(self.tree, selected)
-        self.update_model_status_cells()
+        self.update_model_status_cells(force=True)
 
-    def update_model_status_cells(self):
+    def update_model_status_cells(self, *, force=False):
         palette = {
             'running': (T('● Запущена'), '#63d6ac'),
             'starting': (T('● Загрузка'), '#ffc578'),
@@ -5301,41 +5321,47 @@ class Window(QMainWindow):
             'unstarted': (T('○ Не запущена'), '#91a4bc'),
         }
         states = self._monitor_snapshot.get("states", {})
-        # The tree remains structurally stable during status changes.
+        profiles = ui_monitor.model_profile_index(self.cfg.get('models', []))
+        previous = self._model_row_cache
+        current = {}
+        sort_column, order = self.column_sort
+        resort = refilter = force
+        # Only mutate cells with changed display values or numeric sort keys.
         for item in self.iter_model_items():
             alias = item.data(0, Qt.ItemDataRole.UserRole)
-            profile = self.profile_lookup(alias) or {}
+            profile = profiles.get(alias, {})
             state = states.get(alias, {})
             try:
                 multi.validate_alias(alias)
                 status, color = palette.get(state.get('state'), (T('Ожидается проверка'), '#91a4bc'))
             except (ValueError, TypeError):
                 status, color = palette['invalid_profile']
-            item.setText(2, status)
-            item.setForeground(2, QBrush(QColor(color)))
-            live = bool(state.get('managed') and state.get('alive'))
-            gpu = str(state.get('gpu') or profile.get('gpu') or T('авто'))
-            item.setText(4, gpu if len(gpu) < 23 else gpu[:18] + '…')
-            item.setToolTip(4, T('GPU: ') + gpu)
-            port = state.get('port') if live else profile.get('port', 8080)
-            item.setText(5, str(port))
-            item.setText(6, str(state.get('pid')) if live and state.get('pid') else '—')
-            item.setToolTip(5, T('Фактический порт процесса') if live
-                            else T('Порт профиля'))
-            try:
-                numeric_port = int(port)
-            except (TypeError, ValueError):
-                numeric_port = -1
-            item.setData(5, Qt.ItemDataRole.UserRole, numeric_port)
-            item.setData(6, Qt.ItemDataRole.UserRole,
-                         int(state.get('pid') or 0) if live else -1)
-            for column in (4, 5, 6):
-                item.setForeground(column, QBrush(QColor(
-                    '#e9f0fb' if live else '#8295b1')))
-        if hasattr(self, 'column_sort'):
-            column, order = self.column_sort
-            self.tree.sortItems(column, order)
-        self.apply_model_filters()
+            cells = ui_monitor.model_row_cells(
+                profile, state, status, color, auto=T('авто'), gpu_label=T('GPU: '),
+                actual_port_label=T('Фактический порт процесса'), profile_port_label=T('Порт профиля'))
+            current[alias] = cells
+            old = {} if force else previous.get(alias, {})
+            changed, sort_changed, filter_changed = ui_monitor.model_row_changes(
+                old, cells, sort_column, self.column_filters)
+            resort |= sort_changed
+            refilter |= filter_changed
+            for column in changed:
+                text, foreground, tooltip, number = cells[column]
+                before = old.get(column)
+                if before is None or before[0] != text:
+                    item.setText(column, text)
+                if before is None or before[1] != foreground:
+                    item.setForeground(column, QBrush(QColor(foreground)))
+                if tooltip is not None and (before is None or before[2] != tooltip):
+                    item.setToolTip(column, tooltip)
+                if number is not None and (before is None or before[3] != number):
+                    item.setData(column, Qt.ItemDataRole.UserRole, number)
+        self._model_row_cache = current
+        if resort:
+            self.tree.sortItems(sort_column, order)
+        # Moving root items during sorting can reset their hidden flags.
+        if refilter or (resort and self.column_filters):
+            self.apply_model_filters()
 
     def on_model_selected(self, *_):
         self.render_selected_model()
