@@ -322,6 +322,8 @@ def check_local_journals(alias, port):
     # A dead leader does not release the port while workers remain.
     for record in INSTANCES.glob('*.json'):
         previous = core.runtime_record(record)
+        if core.scope_record_reserved(previous) and (record.stem == alias or previous.get('port') in (None, port)):
+            raise RuntimeError('Scope runtime reservation requires separate recovery')
         if (record.stem == alias or previous.get('port') == port) and not owned(previous):
             core.require_empty_session(previous)
     for journal in INSTANCES.glob('.*.json.launch'):

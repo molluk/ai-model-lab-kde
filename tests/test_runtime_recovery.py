@@ -260,7 +260,12 @@ class RecoveryInventoryTests(unittest.TestCase):
                 core.checkpoint_scope_launch(path, token, 123)
                 action = runtime_recovery.resolution_plan('service', 'office')
                 self.assertEqual(action['action'], 'record_scope')
-                with mock.patch.object(Path, 'unlink', side_effect=OSError('interrupted')):
+                original_unlink = Path.unlink
+                def interrupted(target, *args, **kwargs):
+                    if target == core.launch_journal(path):
+                        raise OSError('interrupted')
+                    return original_unlink(target, *args, **kwargs)
+                with mock.patch.object(Path, 'unlink', autospec=True, side_effect=interrupted):
                     with self.assertRaises(OSError):
                         runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
                 saved = core.runtime_record(path)
@@ -293,6 +298,9 @@ class RecoveryInventoryTests(unittest.TestCase):
             multi.check_local_journals('new', 8092)
             with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
                 multi.stop('old')
+            core.atomic_json(path, {'scope_unit': 'test', 'boot_id': core.boot_id(), 'port': None})
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                multi.check_local_journals('new', 8092)
 
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]
