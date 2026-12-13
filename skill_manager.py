@@ -3527,6 +3527,39 @@ def _llama_slot_properties(port):
             "slots": _positive_int(props.get("total_slots"))}
 
 
+def _strata_context_properties(port, expected_context, expected_model):
+    """Read only the verified STRATA server's advertised window, not a llama slot."""
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid local STRATA port")
+    if not _positive_int(expected_context) or not isinstance(expected_model, str) or not expected_model:
+        raise ValueError("STRATA runtime identity incomplete")
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
+    def get(path):
+        req = Request(f"http://127.0.0.1:{port}{path}", headers={"Accept": "application/json"})
+        with opener.open(req, timeout=3) as response:
+            raw = response.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise ValueError("STRATA response too large")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid STRATA response")
+        return data
+    health = get("/health")
+    if (health.get("service") != "strata" or health.get("status") != "ok"
+            or health.get("loaded") is not True or health.get("max_context") != expected_context
+            or health.get("model") != expected_model):
+        raise ValueError("STRATA health identity or context differs")
+    listing = get("/v1/models").get("data")
+    matches = [m for m in listing if isinstance(m, dict) and m.get("id") == expected_model] if isinstance(listing, list) else []
+    if len(matches) != 1:
+        raise ValueError("STRATA model identity not confirmed")
+    fields = [matches[0][key] for key in ("max_model_len", "context_length", "max_context_length") if key in matches[0]]
+    if not fields or any(type(value) is not int or value != expected_context for value in fields):
+        raise ValueError("STRATA advertised context differs")
+    return {"server_context": expected_context, "api_model": expected_model,
+            "context_source": "strata_health_and_models"}
+
+
 def resource_budget_view(config, members, servers):
     """Match effective DreamTeam profiles to local managed endpoint ports."""
     agent_settings = config.get("agents", {})
@@ -3544,7 +3577,11 @@ def resource_budget_view(config, members, servers):
         port = _loopback_port(profile.get("base_url"))
         matching = [server for server in servers if server.get("port") == port]
         server = matching[0] if len(matching) == 1 else {}
-        capacity = _positive_int(server.get("slot_context"))
+        slot_capacity = _positive_int(server.get("slot_context"))
+        server_capacity = _positive_int(server.get("server_context"))
+        if server_capacity and profile.get("model") != server.get("api_model"):
+            server_capacity = None
+        capacity = slot_capacity or server_capacity
         limit = _positive_int(profile.get("context_tokens")) or default
         output = _positive_int(profile.get("max_tokens"))
         seen = [m["context_tokens"] for m in members if m.get("model") == name and
@@ -3553,19 +3590,28 @@ def resource_budget_view(config, members, servers):
         # Advisory conservative target; DreamTeam reserves some output itself.
         # Never add the histories of all members as if all were simultaneously in VRAM.
         recommended = min(limit, capacity) if limit and capacity else None
+        # For a verified STRATA long-context endpoint, 32K is an initial
+        # performance experiment, not a capacity claim or automatic mutation.
+        if server_capacity and not slot_capacity and recommended:
+            recommended = min(recommended, 32768)
         warnings = []
         if port is None:
             warnings.append("nonlocal_or_unknown_endpoint")
         elif not capacity:
             warnings.append("slot_context_unverified")
         if capacity and limit and limit > capacity:
-            warnings.append("configured_context_exceeds_slot")
+            warnings.append("configured_context_exceeds_slot" if slot_capacity else "configured_context_exceeds_server")
         if capacity and largest is not None and largest >= capacity:
-            warnings.append("observed_context_at_or_over_slot")
+            warnings.append("observed_context_at_or_over_slot" if slot_capacity else "observed_context_at_or_over_server")
+        if server_capacity and not slot_capacity and limit and limit > 32768:
+            warnings.append("long_context_trial_32k")
+        if recommended and server_capacity and largest is not None and largest > recommended:
+            warnings.append("observed_context_above_trial_target")
         if capacity and output and output > capacity // 4:
             warnings.append("large_output_budget")
         models.append({"profile": name, "alias": server.get("alias"), "port": port,
-                       "slot_context": capacity, "slots": server.get("slots"),
+                       "slot_context": slot_capacity, "server_context": server_capacity,
+                       "slots": server.get("slots"),
                        "configured_context": limit, "max_output": output,
                        "largest_agent_context": largest, "recommended_context": recommended,
                        "members": sum(m.get("model") == name for m in members),
@@ -3589,6 +3635,11 @@ def session_resource_report(sid):
                      (server.get("backend_kind") is None and server.get("backend_id") == "upstream")):
             try:
                 row.update(_llama_slot_properties(port))
+            except (OSError, ValueError, RuntimeError) as exc:
+                row["probe_error"] = type(exc).__name__
+        elif port and server.get("backend_kind") == "strata-cli":
+            try:
+                row.update(_strata_context_properties(port, row["configured_context"], server.get("api_model")))
             except (OSError, ValueError, RuntimeError) as exc:
                 row["probe_error"] = type(exc).__name__
         servers.append(row)

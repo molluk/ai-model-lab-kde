@@ -923,7 +923,23 @@ class SkillManagerTests(unittest.TestCase):
         self.assertIsNone(sm._loopback_port("http://localhost.evil:8091/v1"))
         self.assertIsNone(sm._loopback_port("http://user@localhost:8091/v1"))
 
-    def test_resource_report_probes_legacy_upstream_not_strata(self):
+    def test_strata_verified_context_distinct_from_slot_and_trial_target(self):
+        config = {"agents": {"context_tokens": 114688}, "models": {
+            "ultra": {"base_url": "http://127.0.0.1:8099/v1", "model": "qwen4", "max_tokens": 8192}}}
+        members = [{"model": "ultra", "context_tokens": 46996}]
+        servers = [{"alias": "ultra128", "port": 8099, "server_context": 131072, "api_model": "qwen4"}]
+        row = sm.resource_budget_view(config, members, servers)[0]
+        self.assertIsNone(row["slot_context"])
+        self.assertEqual(row["server_context"], 131072)
+        self.assertEqual(row["recommended_context"], 32768)
+        self.assertIn("long_context_trial_32k", row["warnings"])
+        self.assertNotIn("slot_context_unverified", row["warnings"])
+        config["models"]["ultra"]["model"] = "other"
+        row = sm.resource_budget_view(config, members, servers)[0]
+        self.assertIsNone(row["server_context"])
+        self.assertIsNone(row["recommended_context"])
+
+    def test_resource_report_probes_legacy_upstream_and_strata_separately(self):
         from unittest.mock import patch
         import multi
         active = {"old": {"state": "running", "port": 8080, "backend_id": "upstream"},
@@ -932,6 +948,7 @@ class SkillManagerTests(unittest.TestCase):
              patch.object(sm, "session_dashboard", return_value={"agents": []}), \
              patch.object(sm, "_session_config", return_value={"agents": {"max_parallel_llm_calls": 1}}), \
              patch.object(sm, "_llama_slot_properties", return_value={"slot_context": 32768, "slots": 1}) as probe, \
+             patch.object(sm, "_strata_context_properties", return_value={"server_context": 131072, "api_model": "qwen4"}) as strata, \
              patch.object(sm.core, "all_gpu_metrics", return_value=[]), \
              patch.object(sm.core, "ram_metrics", return_value={}), \
              patch.object(sm, "dashboard_sessions", return_value=[]):
@@ -939,6 +956,8 @@ class SkillManagerTests(unittest.TestCase):
             probe.assert_called_once_with(8080)
             self.assertEqual(report["servers"][0]["slot_context"], 32768)
             self.assertNotIn("slot_context", report["servers"][1])
+            strata.assert_called_once_with(8092, None, None)
+            self.assertEqual(report["servers"][1]["server_context"], 131072)
 
     def test_show_remove_use_local_api(self):
         with mock.patch.object(sm, "request", return_value={}) as req:

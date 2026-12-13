@@ -876,6 +876,8 @@
     "Показатели всей системы. Контекст агента не равен объёму VRAM. Не меняет модель, KV-cache или настройки.": "Host-wide metrics. Agent context is not VRAM usage. Does not alter model, KV cache or settings.",
     "Работающие сессии: ": "Running sessions: ",
     "Контекст слота": "Slot context",
+    "Контекст сервера": "Server context",
+    "STRATA: начни с пробного лимита истории 32K в профиле DreamTeam; окно сервера можно сохранить. Это рекомендация для измерения скорости, не жёсткий лимит и не автоматическая настройка.": "STRATA: try a 32K history budget in the DreamTeam profile; the server window can stay unchanged. This is a performance trial recommendation, not a hard limit or automatic setting.",
     "Лимит агента": "Agent limit",
     "Макс. контекст": "Largest context",
     "Выход": "Output",

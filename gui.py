@@ -2810,14 +2810,18 @@ class AgentDashboardDialog(QDialog):
             layout.addWidget(QLabel(f"RAM · {ram['ram']:.2f}/{ram['ram_total']:.2f} GiB · available {ram['available_gib']:.2f} GiB · swap {ram.get('swap', 0):.2f} GiB"))
         layout.addWidget(QLabel(T('Лимит LLM сессии: ') + str(report["session_limit"]) +
                                 " · " + T('Работающие сессии: ') + str(report["running_sessions"])))
-        table = QTableWidget(0, 8)
-        table.setHorizontalHeaderLabels([T('Модель'), T('Сервер'), T('Контекст слота'), T('Лимит агента'),
+        table = QTableWidget(0, 9)
+        table.setHorizontalHeaderLabels([T('Модель'), T('Сервер'), T('Контекст слота'), T('Контекст сервера'), T('Лимит агента'),
                                          T('Макс. контекст'), T('Выход'), T('Рекомендуемый контекст'), T('Предупреждения')])
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.fill(table, [[row.get(k) for k in ("profile", "alias", "slot_context", "configured_context",
+        self.fill(table, [[row.get(k) for k in ("profile", "alias", "slot_context", "server_context", "configured_context",
                   "largest_agent_context", "max_output", "recommended_context", "warnings")] for row in report["models"]])
         layout.addWidget(table, 1)
+        if any("long_context_trial_32k" in row.get("warnings", []) for row in report["models"]):
+            advisory = QLabel(T('STRATA: начни с пробного лимита истории 32K в профиле DreamTeam; окно сервера можно сохранить. Это рекомендация для измерения скорости, не жёсткий лимит и не автоматическая настройка.'))
+            advisory.setWordWrap(True)
+            layout.addWidget(advisory)
         pressure_labels = {"normal": T('Нормально'), "monitor": T('Следить за контекстом'),
                            "review_context": T('Проверить необходимость сокращения'), "unknown": T('Неизвестно')}
         for model in report["models"]:
