@@ -374,7 +374,7 @@ def strata_model_path(profile: dict) -> Path:
         raise FileNotFoundError(f"STRATA model path недоступен: {path} ({exc})") from None
 
 
-def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0, log_path=None):
+def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0, log_path=None, cancel_event=None):
     """Run a STRATA CLI command and return (JSON payload, combined output, exit code)."""
     item = _normalise_backend(str(backend.get("id") or ""), backend)
     if item["kind"] != "strata-cli":
@@ -383,11 +383,14 @@ def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0, lo
     env = build_environment(item)
     cmd = [str(executable), *[str(arg) for arg in args]]
     if log_path is None:
+        if cancel_event is not None:
+            raise ValueError("Cancellable STRATA calls require a log path")
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, errors="replace", timeout=timeout,
                                 check=False, env=env)
     else:
-        result = strata_process.run_logged(cmd, env=env, timeout=timeout, log_path=log_path)
+        result = strata_process.run_logged(cmd, env=env, timeout=timeout, log_path=log_path,
+                                           cancel_event=cancel_event)
     output = (result.stdout or "") + (result.stderr or "")
     payload = _strata_json_payload(result.stdout or "")
     if payload is None:
@@ -709,9 +712,10 @@ def strata_launch_args(profile, preset):
     return args
 
 
-def strata_launch_preflight(backend, args, profile_id):
+def strata_launch_preflight(backend, args, profile_id, *, log_path=None, cancel_event=None):
     """The published launch plan is read-only. Refuse any missing downloads."""
-    payload, output, code = strata_cli_call(backend, [*args, "--plan"], timeout=120)
+    payload, output, code = strata_cli_call(backend, [*args, "--plan"], timeout=120,
+                                           log_path=log_path, cancel_event=cancel_event)
     plan = payload.get("plan") or {}
     download = plan.get("download") or {}
     if code or not payload.get("ok") or plan.get("profile") != profile_id:

@@ -42,7 +42,16 @@ def native_launcher_pids(preset, proc=Path('/proc')):
         return None
 
 
-def run_logged(cmd, *, env, timeout, log_path):
+class LaunchCancelled(RuntimeError):
+    """The local CLI operation was cancelled; runtime is not necessarily stopped."""
+
+
+def check_cancel(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise LaunchCancelled('STRATA launch cancelled')
+
+
+def run_logged(cmd, *, env, timeout, log_path, cancel_event=None):
     """Mirror stdout to the live log, keeping stderr out of the JSON parser.
 
     Wait for the direct CLI, not EOF from pipes inherited by detached runtimes.
@@ -50,7 +59,9 @@ def run_logged(cmd, *, env, timeout, log_path):
     """
     if timeout <= 0:
         raise ValueError('STRATA timeout must be positive')
+    check_cancel(cancel_event)
     with Path(log_path).open('ab', buffering=0) as log, tempfile.TemporaryFile() as stdout:
+        check_cancel(cancel_event)
         start = time.monotonic()
         process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stdout,
                                    stderr=log, env=env)
@@ -82,6 +93,14 @@ def run_logged(cmd, *, env, timeout, log_path):
                 code = process.poll()
                 if code is not None:
                     break
+                if cancel_event is not None and cancel_event.is_set():
+                    note('Cancellation requested; terminating direct CLI only')
+                    process.terminate()
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        note('CLI did not exit after SIGTERM; terminating direct CLI forcibly')
+                    raise LaunchCancelled('STRATA launch cancelled; runtime status is unconfirmed')
                 now = time.monotonic()
                 if now >= start + timeout:
                     note(f'CLI timeout after {timeout:g}s; runtime status is unconfirmed')

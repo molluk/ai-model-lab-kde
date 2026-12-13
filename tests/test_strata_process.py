@@ -58,6 +58,44 @@ class StrataProcessTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn('{"ok":true}', result.stdout)
 
+    def test_cancel_before_spawn(self):
+        from unittest import mock
+        event = threading.Event()
+        event.set()
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(sp.subprocess, 'Popen') as spawn:
+            with self.assertRaises(sp.LaunchCancelled):
+                sp.run_logged(['unused'], env=os.environ, timeout=30,
+                              log_path=Path(td) / 'run.log', cancel_event=event)
+            spawn.assert_not_called()
+
+    def test_cancel_live_cli_without_waiting_for_long_timeout(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / 'run.log'
+            event = threading.Event()
+            errors = []
+            def worker():
+                try:
+                    sp.run_logged([sys.executable, '-S', '-c', "import time; print('started',flush=True); time.sleep(30)"],
+                                  env=os.environ, timeout=60, log_path=log, cancel_event=event)
+                except Exception as exc:
+                    errors.append(exc)
+            thread = threading.Thread(target=worker)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    if log.exists() and 'started' in log.read_text():
+                        break
+                    time.sleep(.05)
+                self.assertIn('started', log.read_text())
+            finally:
+                event.set()
+                thread.join(8)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], sp.LaunchCancelled)
+            self.assertIn('Cancellation requested', log.read_text())
+
     def test_timeout_preserves_output_and_reports_unconfirmed(self):
         with tempfile.TemporaryDirectory() as td:
             log = Path(td) / 'run.log'

@@ -266,6 +266,40 @@ class NativeStrataTests(unittest.TestCase):
             self.assertEqual(state["state"], "stopped")
             self.assertFalse(multi.metadata(self.alias)["launch_unconfirmed"])
 
+    def test_cancel_native_launch_preserves_dispatch_reservation(self):
+        import threading
+        data = self.root / "cancel-app"
+        logs = data / "logs"
+        logs.mkdir(parents=True)
+        event = threading.Event()
+        def cancel(*args, **kwargs):
+            self.assertIs(kwargs["cancel_event"], event)
+            event.set()
+            raise multi.strata_process.LaunchCancelled("cancelled")
+        with ExitStack() as stack:
+            def patch(obj, name, **kw):
+                return stack.enter_context(mock.patch.object(obj, name, **kw))
+            patch(multi, "INSTANCES", new=data / "instances")
+            patch(core, "DATA", new=data)
+            patch(core, "LOGS", new=logs)
+            patch(core, "prepare", return_value=None)
+            patch(multi, "profile_by_id", return_value=self.profile)
+            patch(core, "verified", return_value=None)
+            patch(core, "port_open", return_value=False)
+            patch(bm, "resolve", return_value=self.backend)
+            patch(bm, "strata_launch_preflight", return_value={})
+            patch(bm, "strata_cli_runtime_status", return_value={"ok": True, "profile": self.runtime, "state": "stopped"})
+            patch(bm, "strata_cli_call", side_effect=cancel)
+            stop = patch(bm, "strata_cli_runtime_stop")
+            patch(multi.uuid, "uuid4", return_value=mock.Mock(hex="a"*32))
+            result = multi.launch(self.alias, cancel_event=event)
+            self.assertIn("отменён", result)
+            meta = multi.metadata(self.alias)
+            self.assertFalse(meta["launch_pending"])
+            self.assertTrue(meta["launch_unconfirmed"])
+            self.assertEqual(meta["state"], "error")
+            stop.assert_not_called()
+
     def test_delayed_stop_cannot_overwrite_a_new_runtime(self):
         data = self.root / "lease-app"
         old = {"alias": self.alias, "started_at": "old", "strata_profile": self.runtime,

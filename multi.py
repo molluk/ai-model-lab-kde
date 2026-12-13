@@ -345,10 +345,10 @@ def check_local_journals(alias, port):
             raise RuntimeError(f'{name}: неподтверждённый запуск; проверь Runtime Recovery')
 
 
-def _launch_strata_cli(alias, profile, backend, port, gpu):
+def _launch_strata_cli(alias, profile, backend, port, gpu, *, cancel_event=None):
     """Start an existing STRATA profile under an owner tied to this AI Model Lab process."""
     if profile.get("strata_launch") is not None:
-        return _launch_strata_native(alias, profile, backend, port, gpu)
+        return _launch_strata_native(alias, profile, backend, port, gpu, cancel_event=cancel_event)
     if gpu:
         raise ValueError(
             "STRATA CLI использует GPU из сохранённого STRATA runtime-профиля. "
@@ -454,7 +454,7 @@ def _launch_strata_cli(alias, profile, backend, port, gpu):
 
 
 
-def _launch_strata_native(alias, profile, backend, port, gpu):
+def _launch_strata_native(alias, profile, backend, port, gpu, *, cancel_event=None):
     """Create a unique launch preset; only adopt a newly created Control lease."""
     preset = "lab-" + uuid.uuid4().hex
     profile_id = "launch-" + preset
@@ -484,8 +484,13 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
                 "started_at": dt.datetime.now().isoformat()}
         core.atomic_json(meta_path(alias), meta)
     try:
-        backend_manager.strata_launch_preflight(backend, args, profile_id)
+        strata_process.check_cancel(cancel_event)
+        backend_manager.strata_launch_preflight(backend, args, profile_id,
+                                               log_path=log if cancel_event is not None else None,
+                                               cancel_event=cancel_event)
+        strata_process.check_cancel(cancel_event)
         current = backend_manager.strata_cli_runtime_status(backend, profile_id)
+        strata_process.check_cancel(cancel_event)
         if not strata_stopped(meta, current):
             raise RuntimeError("STRATA: выбранный runtime уже существует")
         if core.port_open(port):
@@ -497,7 +502,8 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
         if not record_if_current(alias, meta, launch_unconfirmed=True):
             raise RuntimeError("STRATA: запись запуска была заменена")
         meta = {**meta, "launch_unconfirmed": True}
-        payload, output, code = backend_manager.strata_cli_call(backend, args, timeout=1830, log_path=log)
+        payload, output, code = backend_manager.strata_cli_call(backend, args, timeout=1830, log_path=log,
+                                                               cancel_event=cancel_event)
         if (code or not payload.get("ok") or payload.get("profile") != profile_id
                 or payload.get("name") != preset or payload.get("reused") is not False
                 or payload.get("serving") is False):
@@ -521,6 +527,15 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
                                  api_model=model_id, engine_log=engine_log, error=""):
             raise RuntimeError("STRATA: экземпляр остановлен или заменён во время проверки API")
         return f"✅ {alias}: STRATA runtime={profile_id}, порт={port}, лог={engine_log or log}"
+    except strata_process.LaunchCancelled as exc:
+        # Do not claim that cancelling the direct CLI stopped its detached runtime.
+        changed = record_if_current(alias, meta, state="error", launch_pending=False,
+                                    error=str(exc))
+        if not changed:
+            raise RuntimeError("STRATA: launch record changed during cancellation") from exc
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write("\n[AI Model Lab] Launch cancelled; verify runtime before retry\n")
+        return f"{alias}: запуск отменён; состояние runtime требует проверки"
     except Exception as exc:
         record_if_current(alias, meta, state="error", launch_pending=False, error=str(exc))
         try:
@@ -531,7 +546,7 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
         raise RuntimeError(f"{exc}; лог={log}; пресет={preset}") from exc
 
 
-def launch(alias):
+def launch(alias, *, cancel_event=None):
     validate_alias(alias)
     p = profile_by_id(alias)
     if not p:
@@ -544,7 +559,7 @@ def launch(alias):
     gpu = gpu_of(p)
     backend = backend_manager.resolve(profile=p)
     if backend.get("kind") == "strata-cli":
-        return _launch_strata_cli(alias, p, backend, port, gpu)
+        return _launch_strata_cli(alias, p, backend, port, gpu, cancel_event=cancel_event)
     verify_gpu_selection(gpu)
     cmd = core.server_command(p, backend=backend)
     core.prepare()

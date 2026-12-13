@@ -6,6 +6,7 @@ import codecs
 import sys
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from collections import deque
 
@@ -3959,6 +3960,8 @@ class Window(QMainWindow):
         self.benchmark_v2_cancel_requested = False
         self.benchmark_v2_active = False
         self.model_action_busy = False
+        self.model_launch_cancel = None
+        self.model_launch_alias = None
         self.editor_loading = False
         self.editor_dirty = False
         self.editor_current_alias = None
@@ -4687,6 +4690,9 @@ class Window(QMainWindow):
         if self.shutdown_job and self.shutdown_job.isRunning():
             return
         if any(job.isRunning() for job in self.jobs):
+            if self.model_launch_cancel is not None:
+                self.cancel_model_launch()
+                return
             QMessageBox.information(self, T('Идёт операция'),
                                     T('Дождись завершения запуска или остановки сервера.'))
             return
@@ -5449,6 +5455,13 @@ class Window(QMainWindow):
             QMessageBox.warning(self, T('Настройки интернета клиента'), str(exc))
 
     def refresh_model_action_button(self):
+        if self.model_action_busy and self.model_launch_cancel is not None:
+            pending = self.model_launch_cancel.is_set()
+            label = T('Отмена запуска запрошена…') if pending else T('Отменить запуск STRATA')
+            self.model_action_btn.setText(label + ' · ' + self.model_launch_alias)
+            self.model_action_btn.setStyleSheet('background:#63333b;border:1px solid #ae5364;font-weight:700;')
+            self.model_action_btn.setEnabled(not pending)
+            return
         selected = self.selected_alias()
         if not selected:
             self.model_action_btn.setEnabled(False)
@@ -5458,6 +5471,7 @@ class Window(QMainWindow):
         status = state.get('state')
         if self.model_action_busy:
             text, style = T('⏳ Выполняется операция…'), 'background:#675225;border:1px solid #d0a13c;'
+            self.model_action_btn.setEnabled(False)
         elif status == 'running':
             text, style = T('🟢 Запущена — остановить эту модель'), 'background:#255b47;border:1px solid #56b790;'
         elif status == 'starting' and state.get('launch_pending'):
@@ -5481,9 +5495,24 @@ class Window(QMainWindow):
         self.model_action_btn.setText(text)
         self.model_action_btn.setStyleSheet(style + 'font-weight:700;')
 
+    def cancel_model_launch(self):
+        if self.model_launch_cancel is None:
+            return False
+        if not self.model_launch_cancel.is_set():
+            if QMessageBox.question(self, T('Отменить запуск STRATA'),
+                                    T('Прервать текущий запуск STRATA? Отмена CLI не гарантирует остановку уже созданного runtime.')) != QMessageBox.StandardButton.Yes:
+                return False
+            if self.model_launch_cancel is not None:
+                self.model_launch_cancel.set()
+                self.refresh_model_action_button()
+        return True
+
     def model_action(self):
+        if self.model_action_busy:
+            self.cancel_model_launch()
+            return
         selected = self.selected_alias()
-        if not selected or self.model_action_busy: return
+        if not selected: return
         state = multi.inspect(selected)
         if state.get('state') in ('running', 'starting', 'error') and state.get('managed') and state.get('alive'):
             self.confirm_action(T(f'Остановить только {selected}?'), lambda: multi.stop(selected), after=self.finish_model_action)
@@ -5491,12 +5520,25 @@ class Window(QMainWindow):
             QMessageBox.information(self, T('Порт занят'), T(f"На порту {state.get('port')} работает другая модель или сервер. Откроется редактор — укажи свободный порт."))
             self.open_selected_in_editor()
         else:
+            profile = self.selected_model_profile() or {}
+            # Only the native launch path implements cooperative cancellation.
+            try:
+                native = (profile.get("strata_launch") is not None
+                          and backend_manager.resolve(profile=profile).get("kind") == "strata-cli")
+            except Exception:
+                native = False
+            event = threading.Event() if native else None
+            self.model_launch_cancel = event
+            self.model_launch_alias = selected if event is not None else None
             self.model_action_busy = True
             self.refresh_model_action_button()
-            self.async_call(T('Загрузка ') + selected, lambda: multi.launch(selected), after=self.finish_model_action)
+            self.async_call(T('Загрузка ') + selected, lambda: multi.launch(selected, cancel_event=event),
+                            after=self.finish_model_action)
 
     def finish_model_action(self, ok, text):
         self.model_action_busy = False
+        self.model_launch_cancel = None
+        self.model_launch_alias = None
         self.refresh_status()
 
     def reset_log_view(self):
@@ -9007,6 +9049,9 @@ class Window(QMainWindow):
                                   QSystemTrayIcon.MessageIcon.Information,3000)
         elif clicked==exit_btn:
             if any(job.isRunning() for job in self.jobs):
+                if self.model_launch_cancel is not None:
+                    self.cancel_model_launch()
+                    event.ignore(); return
                 QMessageBox.information(self,T('Идёт операция'),T('Пока идёт операция, приложение можно свернуть в трей.'))
                 event.ignore(); return
             if self.editor_dirty and not self.confirm_discard_or_save():
