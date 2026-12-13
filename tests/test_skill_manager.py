@@ -107,6 +107,28 @@ class SkillManagerTests(unittest.TestCase):
             for n in sm.STUDIO_SKILLS:
                 self.assertEqual(z.read(n + "/SKILL.md").decode(), sm.studio_skill_text(n))
 
+    def test_bundled_catalog_and_export_do_not_require_hub(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(sm, "request") as req:
+            rows = sm.studio_catalog()
+            self.assertEqual({row["name"] for row in rows}, set(sm.STUDIO_SKILLS))
+            self.assertTrue(all(row["roles"] for row in rows))
+            path = Path(td) / "skills.zip"
+            self.assertEqual(sm.export_studio_zip(path)["skills"], len(rows))
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(set(archive.namelist()), {n + "/SKILL.md" for n in sm.STUDIO_SKILLS})
+            with self.assertRaises(FileExistsError):
+                sm.export_studio_zip(path)
+            req.assert_not_called()
+
+    def test_studio_import_selects_missing_without_replacement(self):
+        installed = next(iter(sm.STUDIO_SKILLS))
+        with mock.patch.object(sm, "library", return_value={"library": [{"name": installed}]}), mock.patch.object(sm, "import_skill", return_value={"imported": []}) as imp:
+            report = sm.install_studio_skills()
+            self.assertEqual(report["existing"], [installed])
+            self.assertEqual(set(imp.call_args.kwargs["pick"]), set(sm.STUDIO_SKILLS) - {installed})
+            self.assertNotIn("replace", imp.call_args.kwargs)
+
     def test_career_memory_is_private_and_preserved(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(sm.core, "HOME", Path(td)):
             root = Path(sm.career_workspace())

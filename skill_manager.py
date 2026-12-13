@@ -1144,8 +1144,33 @@ def studio_bundle():
             "filename": "ai-model-lab-studio-skills.zip"}
 
 
+def studio_catalog():
+    """Bundled catalog; independent of the DreamTeam hub and library."""
+    assignments = studio_assignments()
+    return [{"name": name, "description": STUDIO_SKILLS[name][0],
+             "roles": sorted(key for key, skills in assignments.items() if name in skills)}
+            for name in sorted(STUDIO_SKILLS)]
+
+
+def export_studio_zip(path):
+    """Export only bundled Markdown; never replace a destination."""
+    target = Path(path).expanduser()
+    if target.suffix.lower() != ".zip":
+        raise ValueError("Choose a ZIP destination")
+    data = base64.b64decode(studio_bundle()["zip"])
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+    return {"path": str(target), "skills": len(STUDIO_SKILLS)}
+
+
 def install_studio_skills():
-    return import_skill(studio_bundle(), pick=list(STUDIO_SKILLS))
+    installed = {e["name"] for e in library()["library"] if not e.get("error")}
+    missing = sorted(set(STUDIO_SKILLS) - installed)
+    if not missing:
+        return {"imported": [], "existing": sorted(set(STUDIO_SKILLS) & installed)}
+    result = import_skill(studio_bundle(), pick=missing)
+    return {**result, "existing": sorted(set(STUDIO_SKILLS) & installed)}
 
 
 def starter_import():

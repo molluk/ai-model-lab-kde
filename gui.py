@@ -357,6 +357,9 @@ class SkillManagerDialog(QDialog):
         self.note = QLabel(T('Библиотека DreamTeam. Импорт не запускает инструкции; проверяй содержимое перед назначением.'))
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
+        self.catalog_button = slim_btn(T('Встроенные Skills') + f' ({len(skill_manager.STUDIO_SKILLS)})',
+                                       self.open_bundled_catalog)
+        layout.addWidget(self.catalog_button)
         self.search = QLineEdit()
         self.search.setPlaceholderText(T('Поиск Skills'))
         layout.addWidget(self.search)
@@ -453,14 +456,90 @@ class SkillManagerDialog(QDialog):
             QMessageBox.warning(self, 'Skills', str(exc))
 
     def refresh(self):
-        self.run_job(skill_manager.library, self.loaded)
+        def read():
+            try:
+                return {'data': skill_manager.library()}
+            except RuntimeError as exc:
+                return {'error': str(exc)}
+        def done(result):
+            if 'error' not in result:
+                self.loaded(result['data'])
+                return
+            # Do not present stale entries as the current installed library.
+            self.entries = []
+            self.root = ''
+            self.local_library = False
+            self.preview.clear()
+            self.render()
+            self.note.setText(T('Библиотека DreamTeam недоступна. Встроенные Skills можно просмотреть и экспортировать отдельно.'))
+            self.status.setText(result['error'])
+        self.run_job(read, done)
+
+    def open_bundled_catalog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Встроенные Skills'))
+        dialog.resize(900, 620)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(T('Skills поставляются с AI Model Lab. Наличие в этом каталоге не означает установку в DreamTeam.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        search = QLineEdit()
+        search.setPlaceholderText(T('Поиск Skills'))
+        layout.addWidget(search)
+        listing = QListWidget()
+        preview = QPlainTextEdit()
+        preview.setReadOnly(True)
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(listing)
+        split.addWidget(preview)
+        split.setStretchFactor(1, 2)
+        layout.addWidget(split)
+        rows = skill_manager.studio_catalog()
+        def display(current, _previous):
+            if current is None:
+                preview.clear()
+                return
+            row = current.data(Qt.ItemDataRole.UserRole)
+            preview.setPlainText(skill_manager.studio_skill_text(row['name']) +
+                                 '\n\n' + T('Роли студии') + ': ' + ', '.join(row['roles']))
+        def populate(*_):
+            query = search.text().casefold()
+            listing.clear()
+            for row in rows:
+                if query and query not in ' '.join((row['name'], row['description'], *row['roles'])).casefold():
+                    continue
+                item = QListWidgetItem(row['name'])
+                item.setData(Qt.ItemDataRole.UserRole, row)
+                item.setToolTip(row['description'])
+                listing.addItem(item)
+            if listing.count():
+                listing.setCurrentRow(0)
+        def export():
+            value, _ = QFileDialog.getSaveFileName(dialog, T('Экспорт встроенных Skills в ZIP'),
+                        str(Path.home() / 'ai-model-lab-studio-skills.zip'), 'ZIP (*.zip)')
+            if not value:
+                return
+            if not value.lower().endswith('.zip'):
+                value += '.zip'
+            try:
+                report = skill_manager.export_studio_zip(value)
+                QMessageBox.information(dialog, 'Skills', report['path'])
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(dialog, 'Skills', str(exc))
+        listing.currentItemChanged.connect(display)
+        search.textChanged.connect(populate)
+        populate()
+        layout.addWidget(slim_btn(T('Экспорт встроенных Skills в ZIP'), export))
+        layout.addWidget(slim_btn(T('Закрыть'), dialog.accept))
+        dialog.exec()
 
     def loaded(self, result):
         self.entries = result['library']
         self.root = result['library_dir']
         self.local_library = not (result.get('container') or result.get('sandbox'))
         install = result.get('install', {})
-        self.note.setText(f"{self.root} · {len(self.entries)} Skills · install={install.get('enabled', '?')}")
+        self.note.setText(f"{self.root} · " + T('В библиотеке DreamTeam') + f": {len(self.entries)} · "
+                          + T('Встроенные Skills') + f": {len(skill_manager.STUDIO_SKILLS)} · install={install.get('enabled', '?')}")
         self.render()
 
     def selected(self):
