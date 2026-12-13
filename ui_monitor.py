@@ -121,3 +121,36 @@ def collect_log_tail(generation, alias, state, cursor):
     except FileNotFoundError:
         tail = None
     return {"generation": generation, "tail": tail}
+
+
+def custom_service_identity(status):
+    """Compare the runtime identity as well as the action shown to the user."""
+    return tuple(status.get(key) for key in
+                 ('state', 'managed', 'pid', 'ticks', 'owner_id', 'instance_id', 'started_at'))
+
+
+def service_intent(status, *, custom=False):
+    if not custom:
+        return {'running': 'stop', 'stopped': 'start'}.get(status)
+    if status.get('managed') is True and status.get('state') in ('running', 'starting'):
+        return 'stop'
+    if status.get('managed') is False and status.get('state') in ('stopped', 'error'):
+        return 'start'
+    return None
+
+
+def checked_service_action(displayed, inspect, start, stop, *, custom=False,
+                           changed_message='Service state changed; repeat the action.'):
+    """Worker-only preflight. Never invert a stale start/stop intent.
+
+    Backend start/stop functions remain responsible for runtime locking and
+    ownership verification; this comparison is not an atomic process lease.
+    """
+    intent = service_intent(displayed, custom=custom)
+    if intent is None:
+        raise RuntimeError(changed_message)
+    current = inspect()
+    identity = custom_service_identity if custom else lambda value: value
+    if identity(current) != identity(displayed):
+        raise RuntimeError(changed_message)
+    return (stop if intent == 'stop' else start)()

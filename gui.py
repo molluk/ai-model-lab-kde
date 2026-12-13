@@ -3964,6 +3964,7 @@ class Window(QMainWindow):
         self._monitor = ui_monitor.SnapshotPoller(
             lambda selected: ui_monitor.collect_snapshot(selected, Window.builtin_state))
         self._monitor_error = None
+        self._service_monitor_errors = set()
         self._monitor_started = None
         self._monitor_slow = False
         self._log_poller = ui_monitor.SnapshotPoller(ui_monitor.collect_log_tail)
@@ -4538,11 +4539,10 @@ class Window(QMainWindow):
         title = titles.get(sid, sid)
         mode = service_browser.get_mode(sid, self.settings_data)
         self.service_busy.add(sid)
-        self.update_builtin_services(core.get_status())
+        self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
 
         def completed(ok, url):
-            self.service_busy.discard(sid)
-            self.update_builtin_services(core.get_status())
+            self.builtin_done(sid)
             if not ok:
                 return
             try:
@@ -5651,6 +5651,7 @@ class Window(QMainWindow):
         self.service_buttons = {}
         self.service_open_buttons = {}
         self.service_busy = set()
+        self.custom_busy = set()
         self.builtin_services = [
             ('webui', 'Open WebUI · :3000', core.webui_start, core.webui_stop, self.open_webui),
             ('office', 'Agent Office', core.office_start, lambda: core.stop('office'), self.open_office),
@@ -5665,6 +5666,7 @@ class Window(QMainWindow):
             item.addWidget(lab, 1)
             toggle = btn(T('▶ Запустить'), lambda _checked=False, sid=sid: self.toggle_builtin_service(sid), primary=True)
             self.service_buttons[sid] = toggle
+            toggle.setEnabled(False)
             item.addWidget(toggle)
             open_button = btn(T('Открыть'), open_action)
             self.service_open_buttons[sid] = open_button
@@ -6196,14 +6198,17 @@ class Window(QMainWindow):
             return 'external' if snapshot.get('comfy') else 'stopped'
         return 'stopped'
 
-    def update_builtin_services(self, snapshot, *, cached=False):
+    def service_snapshot_stale(self, section):
+        return self._monitor_slow or section in self._service_monitor_errors
+
+    def update_builtin_services(self, snapshot):
         for sid, lab in self.service_labels.items():
             button = self.service_buttons[sid]
             if sid in self.service_busy:
                 label, caption, color, enabled = T('⏳ Выполняется…'), T('⏳ Выполняется…'), '#ffc578', False
             else:
-                state = snapshot.get(sid) if cached else self.builtin_state(sid, snapshot)
-                if state is None:
+                state = snapshot.get(sid)
+                if state is None or self.service_snapshot_stale('builtins'):
                     label, caption, color, enabled = T('Ожидается проверка'), T('Ожидается проверка'), '#91a4bc', False
                 elif state == 'running':
                     label, caption, color, enabled = T('● Работает'), T('■ Остановить'), '#63d6ac', True
@@ -6226,20 +6231,25 @@ class Window(QMainWindow):
         if not entry:
             return
         _, name, start, stop, _ = entry
-        state = self.builtin_state(sid)
-        if state == 'external':
-            QMessageBox.warning(self, T('Сервис запущен извне'), T('Этот процесс не управляется AI Model Lab. Автоматическая остановка запрещена.'))
+        displayed = self._monitor_snapshot.get('builtins', {}).get(sid)
+        if self.service_snapshot_stale('builtins') or displayed not in ('running', 'stopped'):
+            self.refresh_status()
             return
-        if state == 'running' and QMessageBox.question(self, T('Подтверждение'), T(f'Остановить {name}?')) != QMessageBox.StandardButton.Yes:
+        if displayed == 'running' and QMessageBox.question(self, T('Подтверждение'), T(f'Остановить {name}?')) != QMessageBox.StandardButton.Yes:
             return
         self.service_busy.add(sid)
-        self.update_builtin_services(core.get_status())
-        task = stop if state == 'running' else start
-        self.async_call(T(('Остановка ' if state == 'running' else 'Запуск ')) + name,
-                        task, after=lambda ok, msg, sid=sid: self.builtin_done(sid))
+        self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
+        changed = T('Состояние сервиса изменилось; повтори действие.')
+        self.async_call(T(('Остановка ' if displayed == 'running' else 'Запуск ')) + name,
+                        lambda: ui_monitor.checked_service_action(
+                            displayed, lambda: self.builtin_state(sid), start, stop,
+                            changed_message=changed),
+                        after=lambda ok, msg: self.builtin_done(sid))
 
     def builtin_done(self, sid):
         self.service_busy.discard(sid)
+        self._monitor_snapshot.get('builtins', {}).pop(sid, None)
+        self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
         self.refresh_status()
 
     def selected_custom_service(self):
@@ -6253,9 +6263,10 @@ class Window(QMainWindow):
         selected = self.selected_custom_service()
         profiles = custom_services.list_profiles()
         statuses = self._monitor_snapshot.get("custom", {})
-        signature = (tuple((p['id'], p['name'], p.get('open_url'), statuses.get(p['id'], {}).get('state'),
-                            statuses.get(p['id'], {}).get('pid'), statuses.get(p['id'], {}).get('managed'))
-                           for p in profiles), tuple(sorted(getattr(self, 'custom_busy', set()))))
+        stale = self.service_snapshot_stale('custom')
+        signature = (tuple((p['id'], p['name'], p.get('open_url'),
+                            ui_monitor.custom_service_identity(statuses.get(p['id'], {})))
+                           for p in profiles), tuple(sorted(self.custom_busy)), stale)
         if signature == getattr(self, '_custom_table_signature', None):
             return
         self._custom_table_signature = signature
@@ -6274,7 +6285,10 @@ class Window(QMainWindow):
                 self.custom_services_table.setItem(row, column, item)
             action = btn(T('■ Остановить') if status.get('managed') else T('▶ Запустить'),
                          lambda _checked=False, sid=p['id']: self.toggle_custom_service(sid))
-            action.setEnabled(bool(status) and p['id'] not in getattr(self, 'custom_busy', set()))
+            action.setEnabled(not stale and ui_monitor.service_intent(status, custom=True) is not None
+                              and p['id'] not in self.custom_busy)
+            if p['id'] in self.custom_busy:
+                action.setText(T('⏳ Выполняется…'))
             self.custom_services_table.setCellWidget(row, 3, action)
             open_btn = btn(T('Открыть'), lambda _checked=False, url=p.get('open_url', ''): self.open_url(url))
             open_btn.setEnabled(bool(p.get('open_url')))
@@ -6283,23 +6297,30 @@ class Window(QMainWindow):
                 self.custom_services_table.selectRow(row)
 
     def toggle_custom_service(self, sid):
-        if not hasattr(self, 'custom_busy'):
-            self.custom_busy = set()
         if sid in self.custom_busy:
             return
-        current = custom_services.inspect(sid)
-        is_running = bool(current.get('managed'))
-        if is_running and QMessageBox.question(self, T('Подтверждение'), T(f'Остановить сервис {sid}?')) != QMessageBox.StandardButton.Yes:
+        displayed = dict(self._monitor_snapshot.get('custom', {}).get(sid, {}))
+        intent = ui_monitor.service_intent(displayed, custom=True)
+        if self.service_snapshot_stale('custom') or intent is None:
+            self.refresh_status()
+            return
+        if intent == 'stop' and QMessageBox.question(self, T('Подтверждение'), T(f'Остановить сервис {sid}?')) != QMessageBox.StandardButton.Yes:
             return
         self.custom_busy.add(sid)
         self.refresh_custom_services()
-        fn = (lambda: custom_services.stop(sid)) if is_running else (lambda: custom_services.start(sid))
-        self.async_call(T(('Остановка сервиса ' if is_running else 'Запуск сервиса ')) + sid,
-                        fn, after=lambda ok, msg, sid=sid: self.custom_service_done(sid))
+        changed = T('Состояние сервиса изменилось; повтори действие.')
+        self.async_call(T(('Остановка сервиса ' if intent == 'stop' else 'Запуск сервиса ')) + sid,
+                        lambda: ui_monitor.checked_service_action(
+                            displayed, lambda: custom_services.inspect(sid),
+                            lambda: custom_services.start(sid), lambda: custom_services.stop(sid),
+                            custom=True, changed_message=changed),
+                        after=lambda ok, msg: self.custom_service_done(sid))
 
     def custom_service_done(self, sid):
         self.custom_busy.discard(sid)
+        self._monitor_snapshot.get('custom', {}).pop(sid, None)
         self.refresh_custom_services()
+        self.refresh_status()
 
     def edit_service_dialog(self, original=None):
         p = original or {'id': '', 'name': '', 'command': [], 'cwd': '', 'health_url': '', 'open_url': ''}
@@ -6351,13 +6372,15 @@ class Window(QMainWindow):
 
     def edit_custom_service(self):
         ident = self.selected_custom_service()
+        if ident in self.custom_busy:
+            return
         p = custom_services.profile_of(ident) if ident else None
         if p:
             self.edit_service_dialog(p)
 
     def delete_custom_service(self):
         ident = self.selected_custom_service()
-        if not ident:
+        if not ident or ident in self.custom_busy:
             return
         if custom_services.inspect(ident)['managed']:
             QMessageBox.information(self, T('Сервис работает'), T('Сначала останови сервис, затем удаляй профиль.'))
@@ -9093,18 +9116,24 @@ class Window(QMainWindow):
                 self._monitor_slow = True
                 self.status_label.setText(T('Мониторинг: медленный ответ, показаны прежние данные'))
                 self.refresh_model_action_button()
+                self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
+                self.refresh_custom_services()
             return
         self._monitor_started = None
         self._monitor_slow = False
         if result["error"]:
             self._monitor_error = result["error"]
+            self._service_monitor_errors = {'builtins', 'custom'}
             self.status_label.setText(T('Мониторинг: ошибка обновления'))
             self.status_label.setToolTip(self._monitor_error)
             self.refresh_model_action_button()
+            self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
+            self.refresh_custom_services()
             return
         snapshot = result["data"]
         errors = snapshot.pop("errors", {})
         self._monitor_error = errors.get("states")
+        self._service_monitor_errors = set(errors).intersection(('builtins', 'custom'))
         self._monitor_snapshot.update(snapshot)
         self.status_label.setToolTip(T('Время опроса: ') + f"{result['elapsed']:.2f} s" +
                                      ("\n" + "\n".join(errors.values()) if errors else ""))
@@ -9127,7 +9156,7 @@ class Window(QMainWindow):
         if not details: details = [T('Нет данных NVIDIA')]
         details.append(f"RAM {ram.get('ram',0):.1f}/{ram.get('ram_total',0):.1f} GiB · Swap {ram.get('swap',0):.1f} GiB")
         self.metrics_label.setText('\n'.join(details))
-        self.update_builtin_services(snapshot.get("builtins", {}), cached=True)
+        self.update_builtin_services(snapshot.get("builtins", {}))
         self.refresh_custom_services()
         self.refresh_agent_tools()
         running=[k for k,v in snapshot.get("states", {}).items() if v.get('state')=='running' and v.get('managed')]
