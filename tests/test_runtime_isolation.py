@@ -145,6 +145,48 @@ class IsolationTests(unittest.TestCase):
             self.assertIsNone(iso.scope_invocation(identity))
             run.assert_not_called()
 
+    def test_finished_scope_requires_empty_cgroup_and_inactive_manager(self):
+        import subprocess
+        unit = iso.runtime_scope_unit('a' * 32)
+        invocation = 'b' * 32
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'cgroup.controllers').touch()
+            group = root / unit
+            group.mkdir()
+            events = group / 'cgroup.events'
+            events.write_text('populated 0\n')
+            identity = iso.capture_scope_identity(unit, '/' + unit, root)
+            values = {'Id': unit, 'LoadState': 'loaded', 'ActiveState': 'inactive',
+                      'SubState': 'dead', 'ControlGroup': '/' + unit,
+                      'InvocationID': invocation, 'Job': '0'}
+            def response(fields, code=0):
+                return subprocess.CompletedProcess([], code, ''.join(
+                    key + '=' + value + '\n' for key, value in fields.items()), '')
+            with mock.patch.object(iso.subprocess, 'run') as run:
+                run.return_value = response(values)
+                self.assertTrue(iso.scope_finished(identity, invocation, root))
+                for key, bad in (('ActiveState', 'active'), ('SubState', 'running'),
+                                 ('Job', '42'), ('InvocationID', 'c' * 32),
+                                 ('ControlGroup', '/other')):
+                    run.return_value = response({**values, key: bad})
+                    self.assertFalse(iso.scope_finished(identity, invocation, root))
+                run.return_value = response(values, code=1)
+                self.assertFalse(iso.scope_finished(identity, invocation, root))
+                run.return_value = response(values)
+                events.write_text('populated 1\n')
+                self.assertFalse(iso.scope_finished(identity, invocation, root))
+                events.unlink()
+                group.rmdir()
+                run.return_value = response({**values, 'LoadState': 'not-found',
+                                             'ControlGroup': '', 'InvocationID': ''})
+                self.assertTrue(iso.scope_finished(identity, invocation, root))
+                group.symlink_to(root)
+                self.assertFalse(iso.scope_finished(identity, invocation, root))
+                group.unlink()
+                run.side_effect = subprocess.TimeoutExpired('systemctl', 5)
+                self.assertFalse(iso.scope_finished(identity, invocation, root))
+
     def test_install_and_gui_contract(self):
         root = Path(__file__).resolve().parents[1]
         for name in ('install.sh', 'release_preflight.py'):

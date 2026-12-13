@@ -302,6 +302,51 @@ class RecoveryInventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
                 multi.check_local_journals('new', 8092)
 
+    def test_release_finished_record_requires_fresh_proof(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)):
+            path = core.pid_file('office')
+            plan = core.begin_scope_launch(path, ['/bin/true'], port=8091, opted_in=True)
+            core.mark_scope_dispatch(path, plan['launch_id'])
+            identity = {'unit': plan['unit'], 'boot_id': core.boot_id()}
+            with mock.patch.object(core.runtime_isolation, 'capture_process_scope', return_value=identity), mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='a' * 32):
+                core.checkpoint_scope_launch(path, plan['launch_id'], 123)
+            record = core.scope_runtime_record(core.pending_launch(path))
+            core.atomic_json(path, record)
+            core.launch_journal(path).unlink()
+            with mock.patch.object(runtime_recovery.runtime_isolation, 'scope_finished', return_value=True) as finished, mock.patch.object(core, 'port_open', return_value=False) as port:
+                action = runtime_recovery.resolution_plan('service', 'office')
+                self.assertEqual(action['action'], 'release_finished_scope')
+                with self.assertRaises(ValueError):
+                    runtime_recovery.resolve('service', 'office', action['revision'], action['action'])
+                port.return_value = True
+                with self.assertRaises(RuntimeError):
+                    runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+                port.return_value = False
+                finished.return_value = False
+                with self.assertRaises(RuntimeError):
+                    runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+                self.assertEqual(core.runtime_record(path), record)
+                finished.return_value = True
+                runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+                self.assertFalse(path.exists())
+
+    def test_release_finished_checkpoint_preserves_prior_record(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)):
+            path = core.pid_file('office')
+            prior = {'state': 'stopped'}
+            core.atomic_json(path, prior)
+            plan = core.begin_scope_launch(path, ['/bin/true'], opted_in=True)
+            core.mark_scope_dispatch(path, plan['launch_id'])
+            identity = {'unit': plan['unit'], 'boot_id': core.boot_id()}
+            with mock.patch.object(core.runtime_isolation, 'capture_process_scope', return_value=identity), mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='a' * 32):
+                core.checkpoint_scope_launch(path, plan['launch_id'], 123)
+            with mock.patch.object(runtime_recovery.runtime_isolation, 'scope_finished', return_value=True):
+                action = runtime_recovery.resolution_plan('service', 'office')
+                self.assertEqual(action['action'], 'release_finished_scope')
+                runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+            self.assertEqual(core.runtime_record(path), prior)
+            self.assertIsNone(core.pending_launch(path))
+
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / 'gui.py').read_text(encoding='utf-8')

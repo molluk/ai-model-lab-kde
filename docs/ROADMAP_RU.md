@@ -91,6 +91,8 @@
   подтверждаемая отмена только до dispatch, GUI/CLI; тесты добавлены, не прогнаны.
 - [x] Подтверждаемая фиксация scope-only runtime, повтор после сбоя записи/удаления
   журнала, GUI/CLI, блокировка legacy lifecycle и порта; тесты не прогнаны.
+- [x] Подтверждаемое освобождение завершённого checkpointed/recorded scope:
+  cgroup, inactive/dead systemd, Job, порт, revision, GUI/CLI; тесты не прогнаны.
 - [ ] Runtime Recovery: реальный smoke-test scope на CachyOS, opt-in launcher
   с проверяемой идентичностью cgroup, потомки вне сессии, пробел до checkpoint,
   приватные записи, неизвестный результат POST, остановка/отмена.

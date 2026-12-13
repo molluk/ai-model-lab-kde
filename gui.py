@@ -5564,7 +5564,10 @@ class Window(QMainWindow):
             def recoverable(index):
                 return index >= 0 and (rows[index]['state'] == 'launch_unconfirmed'
                                        or rows[index].get('can_cancel_prepared') is True
-                                       or rows[index].get('can_record_scope') is True)
+                                       or rows[index].get('can_record_scope') is True
+                                       or rows[index]['state'] == 'scope_recorded'
+                                       or (rows[index]['state'] == 'scope_pending'
+                                           and rows[index].get('scope_phase') == 'checkpointed'))
             def choose():
                 index = table.currentRow()
                 if not recoverable(index):
@@ -5576,8 +5579,8 @@ class Window(QMainWindow):
             table.itemSelectionChanged.connect(lambda: action.setEnabled(
                 recoverable(table.currentRow())))
             layout.addWidget(action)
-            if any(row['state'] == 'scope_pending' for row in rows):
-                scope_note = QLabel(T('Резерв до отправки можно отменить, подтверждённый scope — записать. Остановка scope пока недоступна.'))
+            if any(row['state'] in ('scope_pending', 'scope_recorded') for row in rows):
+                scope_note = QLabel(T('Резерв завершённого scope можно снять после проверки. Остановка активного scope пока недоступна.'))
                 scope_note.setWordWrap(True)
                 layout.addWidget(scope_note)
             layout.addWidget(btn(T('Закрыть'), dialog.accept))
@@ -5596,7 +5599,8 @@ class Window(QMainWindow):
             labels = {'restore_record': T('Восстановить подтверждённую runtime-запись'),
                       'release_reservation': T('Снять резерв завершённого запуска'),
                       'cancel_prepared_scope': T('Отменить неотправленный запуск scope'),
-                      'record_scope': T('Сохранить подтверждённую запись scope')}
+                      'record_scope': T('Сохранить подтверждённую запись scope'),
+                      'release_finished_scope': T('Снять резерв завершённого scope')}
             detail = labels[plan['action']] + '\n' + ident
             if 'pid' in plan:
                 detail += ' / PID ' + str(plan['pid'])

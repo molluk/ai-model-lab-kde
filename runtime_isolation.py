@@ -11,6 +11,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
@@ -187,6 +188,75 @@ def scope_invocation(identity, root=CGROUP_ROOT):
         return invocation
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
         return None
+
+
+def _finished_cgroup(identity, root):
+    """Empty or absent exact cgroup, never permission errors or reused paths."""
+    if (not isinstance(identity, dict) or identity.get('boot_id') != _boot_id()
+            or type(identity.get('uid')) is not int or identity['uid'] != os.getuid()
+            or type(identity.get('device')) is not int or identity['device'] < 0
+            or type(identity.get('inode')) is not int or identity['inode'] <= 0):
+        return False
+    unit = identity.get('unit')
+    if not isinstance(unit, str) or not RUNTIME_SCOPE_RE.fullmatch(unit):
+        return False
+    raw = identity['cgroup']
+    path = PurePosixPath(raw)
+    if not path.is_absolute() or str(path) != raw or '..' in path.parts or path.name != unit:
+        return False
+    root = root.resolve(strict=True)
+    if not (root / 'cgroup.controllers').is_file():
+        return False
+    directory = root
+    for part in path.parts[1:]:
+        directory = directory / part
+        try:
+            entry = directory.lstat()
+        except FileNotFoundError:
+            return True
+        if not stat.S_ISDIR(entry.st_mode):
+            return False
+    return scope_state(identity, root) == 'empty'
+
+
+def _inactive_scope_unit(identity, invocation):
+    fields = ('Id', 'LoadState', 'ActiveState', 'SubState', 'ControlGroup', 'InvocationID', 'Job')
+    reply = subprocess.run(['systemctl', '--user', '--no-pager', 'show',
+                            *('--property=' + key for key in fields), '--', identity['unit']],
+                           capture_output=True, text=True, timeout=5, check=False)
+    if reply.returncode:
+        return False
+    values = {}
+    for line in reply.stdout.splitlines():
+        key, sep, value = line.partition('=')
+        if not sep or key not in fields or key in values:
+            return False
+        values[key] = value
+    return (set(values) == set(fields) and values['Id'] == identity['unit']
+            and values['LoadState'] in ('loaded', 'not-found')
+            and values['ActiveState'] == 'inactive' and values['SubState'] == 'dead'
+            and values['ControlGroup'] in ('', identity['cgroup'])
+            and values['InvocationID'] in ('', '0' * 32, invocation)
+            and values['Job'] in ('', '0'))
+
+
+def scope_finished(identity, invocation, root=CGROUP_ROOT):
+    """Conservative, read-only proof of a checkpointed scope's completion.
+
+    No unit is stopped or adopted. Require successful manager queries, even
+    for a collected unit; manager errors are not evidence of absence.
+    """
+    if (not isinstance(invocation, str) or not LAUNCH_ID_RE.fullmatch(invocation)
+            or invocation == '0' * 32):
+        return False
+    try:
+        return (_finished_cgroup(identity, root)
+                and _inactive_scope_unit(identity, invocation)
+                and _finished_cgroup(identity, root)
+                and _inactive_scope_unit(identity, invocation)
+                and _finished_cgroup(identity, root))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return False
 
 
 PROBE_FIELDS = ('same_cgroup', 'different_session', 'populated',

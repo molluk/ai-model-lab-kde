@@ -113,9 +113,33 @@ def _target(kind, ident):
 def session_members(session):
     return core.session_members(session)
 
+def _release_scope_candidate(meta):
+    """Require a valid checkpoint and a free recorded loopback TCP port."""
+    if (meta.get('scope_phase') != 'recorded' or meta.get('state') != 'scope_recorded'
+            or not core.scope_record_reserved(meta)
+            or meta.get('boot_id') != core.boot_id()
+            or meta.get('scope_unit') != runtime_isolation.runtime_scope_unit(meta.get('launch_id'))
+            or not isinstance(meta.get('scope_identity'), dict)
+            or meta['scope_identity'].get('unit') != meta['scope_unit']
+            or meta['scope_identity'].get('boot_id') != meta['boot_id']):
+        return False
+    port = meta.get('port')
+    if port is not None and (type(port) is not int or not 1024 <= port <= 65535):
+        return False
+    if not runtime_isolation.scope_finished(meta['scope_identity'], meta.get('scope_invocation')):
+        return False
+    return port is None or not core.port_open(port)
+
+
 def _plan(kind, ident, path, verify):
     intent = core.pending_launch(path)
     if not intent:
+        current = core.runtime_record(path)
+        if 'scope_unit' in current:
+            if not _release_scope_candidate(current):
+                raise RuntimeError('Scope completion cannot be confirmed; reservation retained')
+            return {'kind': kind, 'id': ident, 'action': 'release_finished_scope',
+                    'revision': core.runtime_revision(current)}
         raise RuntimeError('No unresolved local launch journal')
     if 'scope_unit' in intent:
         if intent.get('scope_phase') == 'checkpointed':
@@ -126,6 +150,9 @@ def _plan(kind, ident, path, verify):
                         or core.scope_record_reserved(current)
                         or (kind == 'model' and multi.launch_reserved(current))):
                     raise RuntimeError('Runtime record changed since scope launch')
+            if _release_scope_candidate(candidate):
+                return {'kind': kind, 'id': ident, 'action': 'release_finished_scope',
+                        'revision': core.runtime_revision(intent)}
             if core.recorded_scope_state(candidate) != 'populated':
                 raise RuntimeError('Scope invocation cannot be confirmed; reservation retained')
             return {'kind': kind, 'id': ident, 'action': 'record_scope',
@@ -197,6 +224,26 @@ def resolve(kind, ident, expected_revision, expected_action, *, confirmed=False)
         if plan['revision'] != expected_revision or plan['action'] != expected_action:
             raise RuntimeError('Recovery plan changed; inspect and confirm again')
         intent = core.pending_launch(path)
+        if plan['action'] == 'release_finished_scope':
+            current = core.runtime_record(path)
+            if intent:
+                if core.runtime_revision(intent) != expected_revision:
+                    raise RuntimeError('Recovery journal changed')
+                candidate = core.scope_runtime_record(intent)
+                if current != candidate and core.core_scope_prior_changed(path, intent):
+                    raise RuntimeError('Runtime record changed since scope launch')
+                if not _release_scope_candidate(candidate):
+                    raise RuntimeError('Scope completion cannot be confirmed; reservation retained')
+                # Remove intent first. If interrupted, the identical committed
+                # record remains reserved and can be released on the next plan.
+                core.launch_journal(path).unlink()
+                if current == candidate:
+                    path.unlink()
+            else:
+                if core.runtime_revision(current) != expected_revision or not _release_scope_candidate(current):
+                    raise RuntimeError('Scope completion cannot be confirmed; reservation retained')
+                path.unlink()
+            return plan
         if core.runtime_revision(intent) != expected_revision:
             raise RuntimeError('Recovery journal changed')
         if plan['action'] == 'record_scope':
@@ -233,7 +280,7 @@ def main(argv=None):
     group.add_argument('--plan', nargs=2, metavar=('KIND', 'ID'))
     group.add_argument('--apply', nargs=2, metavar=('KIND', 'ID'))
     parser.add_argument('--revision')
-    parser.add_argument('--action', choices=('restore_record', 'release_reservation', 'cancel_prepared_scope', 'record_scope'))
+    parser.add_argument('--action', choices=('restore_record', 'release_reservation', 'cancel_prepared_scope', 'record_scope', 'release_finished_scope'))
     parser.add_argument('--confirm', action='store_true')
     args = parser.parse_args(argv)
     try:
