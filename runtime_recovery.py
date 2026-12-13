@@ -34,17 +34,22 @@ def inventory():
                     row['scope_phase'] = pending.get('scope_phase', 'unknown')
                     row['scope_state'] = 'unconfirmed'
                     row['can_cancel_prepared'] = core.scope_prepared(pending)
-                    if isinstance(identity, dict) and identity.get('unit') == pending['scope_unit'] and identity.get('boot_id') == pending.get('boot_id'):
-                        state = runtime_isolation.scope_state(identity)
-                        if state == 'populated':
-                            invocation = pending.get('scope_invocation')
-                            if not invocation or runtime_isolation.scope_invocation(identity) != invocation:
-                                state = 'unconfirmed'
-                        row['scope_state'] = state
+                    if isinstance(identity, dict):
+                        row['scope_state'] = core.recorded_scope_state(pending)
+                    if pending.get('scope_phase') == 'checkpointed':
+                        row['can_record_scope'] = row['scope_state'] == 'populated'
                 else:
                     row['state'] = 'launch_unconfirmed'
             elif not meta:
                 return
+            elif 'scope_unit' in meta:
+                if not core.scope_record_reserved(meta):
+                    row['state'] = 'stopped'
+                    row['scope_state'] = 'previous_boot'
+                else:
+                    row['state'] = 'scope_recorded'
+                    row['scope_phase'] = 'recorded'
+                    row['scope_state'] = core.recorded_scope_state(meta)
             elif meta.get('backend_kind') == 'strata-cli' and multi.launch_reserved(meta):
                 row['state'] = 'launch_unconfirmed'
             elif verify(meta):
@@ -90,7 +95,7 @@ def inventory():
 
 
 def unresolved(rows):
-    return [row for row in rows if row['state'] in ('launch_unconfirmed', 'unconfirmed', 'record_error', 'session_remaining', 'scope_pending')]
+    return [row for row in rows if row['state'] in ('launch_unconfirmed', 'unconfirmed', 'record_error', 'session_remaining', 'scope_pending', 'scope_recorded')]
 
 
 def _target(kind, ident):
@@ -113,6 +118,18 @@ def _plan(kind, ident, path, verify):
     if not intent:
         raise RuntimeError('No unresolved local launch journal')
     if 'scope_unit' in intent:
+        if intent.get('scope_phase') == 'checkpointed':
+            candidate = core.scope_runtime_record(intent)
+            current = core.runtime_record(path)
+            if current != candidate:
+                if (core.core_scope_prior_changed(path, intent) or verify(current)
+                        or core.scope_record_reserved(current)
+                        or (kind == 'model' and multi.launch_reserved(current))):
+                    raise RuntimeError('Runtime record changed since scope launch')
+            if core.recorded_scope_state(candidate) != 'populated':
+                raise RuntimeError('Scope invocation cannot be confirmed; reservation retained')
+            return {'kind': kind, 'id': ident, 'action': 'record_scope',
+                    'revision': core.runtime_revision(intent)}
         boot = core.boot_id()
         if (not core.scope_prepared(intent) or not boot or intent.get('boot_id') != boot
                 or core.core_scope_prior_changed(path, intent)):
@@ -182,6 +199,18 @@ def resolve(kind, ident, expected_revision, expected_action, *, confirmed=False)
         intent = core.pending_launch(path)
         if core.runtime_revision(intent) != expected_revision:
             raise RuntimeError('Recovery journal changed')
+        if plan['action'] == 'record_scope':
+            candidate = core.scope_runtime_record(intent)
+            current = core.runtime_record(path)
+            if current != candidate and core.core_scope_prior_changed(path, intent):
+                raise RuntimeError('Runtime record changed since scope launch')
+            if core.recorded_scope_state(candidate) != 'populated':
+                raise RuntimeError('Scope invocation cannot be confirmed; reservation retained')
+            if current != candidate:
+                core.atomic_json(path, candidate)
+            # If unlink fails, retry accepts only this exact deterministic record.
+            core.launch_journal(path).unlink()
+            return plan
         if plan['action'] == 'cancel_prepared_scope':
             # Only a pre-dispatch reservation under the same lifecycle lock.
             # Never use legacy finish or touch a process or runtime record.
@@ -204,7 +233,7 @@ def main(argv=None):
     group.add_argument('--plan', nargs=2, metavar=('KIND', 'ID'))
     group.add_argument('--apply', nargs=2, metavar=('KIND', 'ID'))
     parser.add_argument('--revision')
-    parser.add_argument('--action', choices=('restore_record', 'release_reservation', 'cancel_prepared_scope'))
+    parser.add_argument('--action', choices=('restore_record', 'release_reservation', 'cancel_prepared_scope', 'record_scope'))
     parser.add_argument('--confirm', action='store_true')
     args = parser.parse_args(argv)
     try:

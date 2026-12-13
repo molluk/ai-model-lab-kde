@@ -248,6 +248,52 @@ class RecoveryInventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
                 runtime_recovery.resolution_plan('service', 'office')
 
+    def test_scope_record_commit_recovers_after_unlink_failure(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)), mock.patch.object(multi, 'INSTANCES', Path(td) / 'instances'), mock.patch.object(custom_services, 'STATE_DIR', Path(td) / 'custom'):
+            path = core.pid_file('office')
+            plan = core.begin_scope_launch(path, ['/bin/true'], opted_in=True)
+            token = plan['launch_id']
+            core.mark_scope_dispatch(path, token)
+            identity = {'unit': plan['unit'], 'boot_id': core.boot_id(), 'uid': 1000,
+                        'device': 1, 'inode': 42, 'cgroup': '/' + plan['unit']}
+            with mock.patch.object(core.runtime_isolation, 'capture_process_scope', return_value=identity), mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='a' * 32), mock.patch.object(core.runtime_isolation, 'scope_state', return_value='populated'):
+                core.checkpoint_scope_launch(path, token, 123)
+                action = runtime_recovery.resolution_plan('service', 'office')
+                self.assertEqual(action['action'], 'record_scope')
+                with mock.patch.object(Path, 'unlink', side_effect=OSError('interrupted')):
+                    with self.assertRaises(OSError):
+                        runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+                saved = core.runtime_record(path)
+                self.assertEqual(saved['scope_phase'], 'recorded')
+                self.assertNotIn('pid', saved)
+                self.assertIsNotNone(core.pending_launch(path))
+                self.assertEqual(runtime_recovery.resolution_plan('service', 'office'), action)
+                runtime_recovery.resolve('service', 'office', action['revision'], action['action'], confirmed=True)
+                self.assertIsNone(core.pending_launch(path))
+                self.assertEqual(core.runtime_record(path), saved)
+                rows = runtime_recovery.inventory()
+                self.assertEqual(rows[0]['state'], 'scope_recorded')
+                self.assertEqual(runtime_recovery.unresolved(rows), rows)
+                with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                    core.stop('office')
+                with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                    core.begin_local_launch(path)
+                with mock.patch.object(core.runtime_isolation, 'scope_invocation', return_value='b' * 32):
+                    self.assertEqual(runtime_recovery.inventory()[0]['scope_state'], 'unconfirmed')
+                with mock.patch.object(core, 'boot_id', return_value='other-boot'):
+                    self.assertFalse(core.scope_record_reserved(saved))
+                    self.assertEqual(runtime_recovery.inventory()[0]['state'], 'stopped')
+
+    def test_scope_record_blocks_other_model_on_same_port(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(multi, 'INSTANCES', Path(td)):
+            path = multi.meta_path('old')
+            core.atomic_json(path, {'scope_unit': 'test', 'boot_id': core.boot_id(), 'port': 8091})
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                multi.check_local_journals('new', 8091)
+            multi.check_local_journals('new', 8092)
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                multi.stop('old')
+
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / 'gui.py').read_text(encoding='utf-8')

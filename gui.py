@@ -5534,9 +5534,11 @@ class Window(QMainWindow):
                       'unconfirmed': T('Состояние runtime неизвестно'),
                       'record_error': T('Ошибка runtime-записи'),
                       'session_remaining': T('Остались процессы сессии'),
-                      'scope_pending': T('Резерв scope сохранён')}
+                      'scope_pending': T('Резерв scope сохранён'),
+                      'scope_recorded': T('Scope записан; управление недоступно')}
             phase_labels = {'prepared': T('До отправки запуска'), 'dispatching': T('Запуск отправляется'),
-                            'checkpointed': T('Checkpoint сохранён'), 'unknown': T('Не подтверждена')}
+                            'checkpointed': T('Checkpoint сохранён'), 'recorded': T('Runtime записан'),
+                            'unknown': T('Не подтверждена')}
             scope_labels = {'populated': T('Cgroup содержит процессы'),
                             'empty': T('Cgroup пуста'),
                             'previous_boot': T('Предыдущая загрузка ОС'),
@@ -5561,7 +5563,8 @@ class Window(QMainWindow):
             selected = []
             def recoverable(index):
                 return index >= 0 and (rows[index]['state'] == 'launch_unconfirmed'
-                                       or rows[index].get('can_cancel_prepared') is True)
+                                       or rows[index].get('can_cancel_prepared') is True
+                                       or rows[index].get('can_record_scope') is True)
             def choose():
                 index = table.currentRow()
                 if not recoverable(index):
@@ -5574,7 +5577,7 @@ class Window(QMainWindow):
                 recoverable(table.currentRow())))
             layout.addWidget(action)
             if any(row['state'] == 'scope_pending' for row in rows):
-                scope_note = QLabel(T('Резерв до отправки запуска можно снять после проверки; остальные scope доступны только для диагностики.'))
+                scope_note = QLabel(T('Резерв до отправки можно отменить, подтверждённый scope — записать. Остановка scope пока недоступна.'))
                 scope_note.setWordWrap(True)
                 layout.addWidget(scope_note)
             layout.addWidget(btn(T('Закрыть'), dialog.accept))
@@ -5592,7 +5595,8 @@ class Window(QMainWindow):
             plan = json.loads(message)
             labels = {'restore_record': T('Восстановить подтверждённую runtime-запись'),
                       'release_reservation': T('Снять резерв завершённого запуска'),
-                      'cancel_prepared_scope': T('Отменить неотправленный запуск scope')}
+                      'cancel_prepared_scope': T('Отменить неотправленный запуск scope'),
+                      'record_scope': T('Сохранить подтверждённую запись scope')}
             detail = labels[plan['action']] + '\n' + ident
             if 'pid' in plan:
                 detail += ' / PID ' + str(plan['pid'])

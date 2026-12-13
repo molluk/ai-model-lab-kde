@@ -270,9 +270,17 @@ def pending_launch(path):
     return intent
 
 
+def scope_record_reserved(meta):
+    """A committed experimental scope is not a legacy PID lease."""
+    if 'scope_unit' not in meta:
+        return False
+    boot = boot_id()
+    return not (boot and meta.get('boot_id') and meta['boot_id'] != boot)
+
+
 def require_no_scope_intent(path):
     intent = pending_launch(path)
-    if intent and 'scope_unit' in intent:
+    if (intent and 'scope_unit' in intent) or scope_record_reserved(runtime_record(path)):
         raise RuntimeError('Scope launch reservation requires separate recovery')
 
 
@@ -383,6 +391,48 @@ def checkpoint_scope_launch(path, token, pid):
     return identity
 
 
+def scope_runtime_record(intent):
+    """Build a deterministic, private scope-only runtime record.
+
+    No PID is advertised to legacy ownership checks. This record retains the
+    reservation until a future scope-specific stop/release protocol exists.
+    """
+    identity = intent.get('scope_identity')
+    invocation = intent.get('scope_invocation')
+    token = intent.get('launch_id')
+    boot = boot_id()
+    if (intent.get('scope_phase') != 'checkpointed' or not intent.get('dispatch_at')
+            or not boot or intent.get('boot_id') != boot
+            or intent.get('scope_unit') != runtime_isolation.runtime_scope_unit(token)
+            or not isinstance(identity, dict)
+            or identity.get('unit') != intent['scope_unit'] or identity.get('boot_id') != boot
+            or not isinstance(invocation, str)
+            or not runtime_isolation.LAUNCH_ID_RE.fullmatch(invocation)
+            or invocation == '0' * 32):
+        raise RuntimeError('Scope checkpoint is incomplete or invalid')
+    port = intent.get('port')
+    if port is not None and (type(port) is not int or not 1024 <= port <= 65535):
+        raise RuntimeError('Invalid scope reservation port')
+    return {'launch_id': token, 'boot_id': boot, 'port': port,
+            'scope_unit': intent['scope_unit'], 'scope_identity': identity,
+            'scope_invocation': invocation, 'scope_phase': 'recorded',
+            'state': 'scope_recorded'}
+
+
+def recorded_scope_state(meta):
+    """Diagnostic corroboration, not authorization to manage a scope."""
+    identity = meta.get('scope_identity')
+    if (not isinstance(identity, dict) or identity.get('unit') != meta.get('scope_unit')
+            or identity.get('boot_id') != meta.get('boot_id')):
+        return 'unconfirmed'
+    state = runtime_isolation.scope_state(identity)
+    if state == 'populated':
+        invocation = meta.get('scope_invocation')
+        if not invocation or runtime_isolation.scope_invocation(identity) != invocation:
+            return 'unconfirmed'
+    return state
+
+
 def core_scope_prior_changed(path, intent):
     return runtime_revision(runtime_record(path)) != intent.get('prior_revision')
 
@@ -450,6 +500,11 @@ def remaining_session(meta):
 
 
 def require_empty_session(meta):
+    if scope_record_reserved(meta):
+        raise RuntimeError('Scope runtime reservation requires separate recovery')
+    if 'scope_unit' in meta:
+        # A scope from an earlier boot has no legacy session to inspect.
+        return
     remaining = remaining_session(meta)
     if remaining:
         raise RuntimeError('Runtime session still has live processes: ' +
@@ -703,6 +758,7 @@ def webui_stop():
 
 
 def _webui_stop_locked():
+    require_no_scope_intent(pid_file('webui'))
     runtime_record(pid_file('webui'))
     if verified('webui'):
         return stop('webui')

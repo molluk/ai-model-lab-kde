@@ -180,6 +180,10 @@ def inspect(alias):
         return {**m, 'state': 'error', 'managed': False, 'alive': False,
                 'local_launch_pending': True, 'port': intent.get('port') or profile.get('port') or m.get('port', 8080),
                 'error': 'Неподтверждённый локальный запуск; проверь Runtime Recovery'}
+    if core.scope_record_reserved(m):
+        return {**m, 'state': 'error', 'managed': False, 'alive': False,
+                'local_launch_pending': True,
+                'error': 'Резерв scope сохранён; проверь Runtime Recovery'}
     p = profile_by_id(alias) or {'port': m.get('port', 8080)}
     selected_backend = None
     try:
