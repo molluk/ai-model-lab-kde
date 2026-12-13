@@ -5468,6 +5468,9 @@ class Window(QMainWindow):
         elif status in ('external','port_conflict'):
             owner = state.get('other_alias') or T('другим сервером')
             text, style = T(f'🟠 Порт занят ({owner}) — настроить'), 'background:#5a3f20;border:1px solid #d18d4b;'
+        elif status == 'error' and multi.launch_reserved(state):
+            text, style = T('🔴 Запуск не подтверждён — резерв сохранён'), 'background:#63333b;border:1px solid #ae5364;'
+            self.model_action_btn.setEnabled(False)
         elif status == 'error' and state.get('managed') and state.get('alive'):
             text, style = T('🔴 Ошибка проверки — остановить свой runtime'), 'background:#63333b;border:1px solid #ae5364;'
         elif status == 'error':

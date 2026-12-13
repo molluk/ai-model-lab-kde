@@ -291,6 +291,7 @@
     "🟢 Запущена — остановить эту модель": "🟢 Running — stop this model",
     "🟡 Модель загружается — остановить": "🟡 Model loading — stop",
     "🔴 Ошибка — попробовать запустить снова": "🔴 Error — retry launch",
+    "🔴 Запуск не подтверждён — резерв сохранён": "🔴 Launch unconfirmed — reservation retained",
     "Открыть": "Open",
     "Выбери существующий каталог.": "Select an existing directory.",
     "Испытание читает Android-проект через Pi read/grep/find/ls.\nЭто НЕ ОС-песочница. Продолжить?": "The benchmark reads the Android project with Pi read/grep/find/ls.\nThis is NOT an OS sandbox. Continue?",

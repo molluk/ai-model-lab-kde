@@ -253,7 +253,16 @@ class NativeStrataTests(unittest.TestCase):
             multi.inspect(self.alias)
             self.assertTrue(multi.metadata(self.alias)["launch_unconfirmed"])
             active.update(ok=True)
-            state = multi.inspect(self.alias)
+            for observed in ([69715], None):
+                with mock.patch.object(multi.strata_process, "native_launcher_pids", return_value=observed):
+                    state = multi.inspect(self.alias)
+                    self.assertEqual(state["state"], "error")
+                    self.assertTrue(multi.metadata(self.alias)["launch_unconfirmed"])
+                    self.assertEqual(state["launcher_pids"], observed)
+            with mock.patch.object(multi.strata_process, "native_launcher_pids", return_value=[]):
+                with mock.patch.object(core, "port_open", return_value=True):
+                    self.assertEqual(multi.inspect(self.alias)["state"], "error")
+                state = multi.inspect(self.alias)
             self.assertEqual(state["state"], "stopped")
             self.assertFalse(multi.metadata(self.alias)["launch_unconfirmed"])
 

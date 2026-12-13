@@ -19,6 +19,7 @@ import uuid
 
 import core
 import backend_manager
+import strata_process
 
 INSTANCES = core.DATA / 'instances'
 _CHILDREN = {}  # Hold Popen handles until graceful shutdown; prevents zombies/warnings.
@@ -227,6 +228,16 @@ def inspect(alias):
                 runtime_backend, m["strata_profile"]
             )
             if strata_stopped(m, runtime_status):
+                # The detached Python Control launcher may still be preparing
+                # a runtime even after the GUI exits or the direct CLI times out.
+                # A stopped status alone is not sufficient to release its lease.
+                if launch_reserved(m) and m.get("strata_preset"):
+                    pending_pids = strata_process.native_launcher_pids(m["strata_preset"])
+                    if pending_pids is None or pending_pids or core.port_open(int(m["port"])):
+                        return {**backend_info, **m, "state": "error", "managed": False,
+                                "alive": False, "runtime_state": "stopped",
+                                "launcher_pids": pending_pids,
+                                "error": "STRATA: завершение launch не подтверждено; резерв сохранён"}
                 if not record_if_current(
                     alias, m, state="stopped", launch_pending=False,
                     launch_unconfirmed=False, validation_pending=False,

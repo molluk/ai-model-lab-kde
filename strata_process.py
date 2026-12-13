@@ -2,12 +2,44 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import time
 
 MAX_STDOUT = 8 * 1024 * 1024
+
+
+def native_launcher_pids(preset, proc=Path('/proc')):
+    """Read-only observation of an exact native launch preset.
+
+    Linux /proc visibility is not an ownership proof. None means an
+    indeterminate scan; never signal a PID discovered by this helper.
+    """
+    if not isinstance(preset, str) or not re.fullmatch(r'lab-[0-9a-f]{32}', preset):
+        return None
+    found = []
+    try:
+        for entry in proc.iterdir():
+            if not entry.name.isdecimal():
+                continue
+            try:
+                if entry.stat().st_uid != os.getuid():
+                    continue
+                args = (entry / 'cmdline').read_bytes().split(b'\0')
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError:
+                return None
+            for index, arg in enumerate(args[:-1]):
+                if (arg == b'--save-preset' and args[index+1] == preset.encode('ascii')
+                        and b'launch' in args[:index]):
+                    found.append(int(entry.name))
+                    break
+        return sorted(found)
+    except OSError:
+        return None
 
 
 def run_logged(cmd, *, env, timeout, log_path):

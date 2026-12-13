@@ -11,6 +11,22 @@ import strata_process as sp
 
 
 class StrataProcessTests(unittest.TestCase):
+    def test_exact_native_launcher_observation(self):
+        preset = 'lab-' + 'a' * 32
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            def fake(pid, args):
+                directory = root / str(pid)
+                directory.mkdir()
+                (directory / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in args) + b'\0')
+            fake(11, ['python3.12', 'strata.py', 'launch', '--save-preset', preset])
+            fake(12, ['strata', 'launch', '--save-preset', preset + 'extra'])
+            fake(13, ['strata', 'runtime', 'status', '--profile', 'launch-' + preset])
+            fake(14, ['strata', 'launch', '--save-preset', 'lab-' + 'b' * 32])
+            self.assertEqual(sp.native_launcher_pids(preset, root), [11])
+            self.assertIsNone(sp.native_launcher_pids('bad', root))
+            self.assertIsNone(sp.native_launcher_pids(preset, root / 'missing'))
+
     def test_live_stdout_separate_from_stderr(self):
         with tempfile.TemporaryDirectory() as td:
             log = Path(td) / 'run.log'
