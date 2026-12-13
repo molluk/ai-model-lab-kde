@@ -93,7 +93,9 @@ def read_log_tail(path, cursor=None, *, initial_bytes=50_000, chunk_bytes=32_000
     import os
     import stat
 
-    with open(path, 'rb') as stream:
+    # O_NONBLOCK prevents a FIFO from stalling the worker before fstat.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise OSError('Log is not a regular file')
@@ -110,7 +112,8 @@ def read_log_tail(path, cursor=None, *, initial_bytes=50_000, chunk_bytes=32_000
         data = stream.read(min(chunk_bytes, info.st_size - offset))
         text = decoder.decode(data, final=False)
         return {'cursor': (*identity, stream.tell(), decoder.getstate()),
-                'reset': reset, 'text': text}
+                'reset': reset, 'text': text, 'start': offset,
+                'remaining': max(0, info.st_size - stream.tell())}
 
 
 def collect_log_tail(generation, alias, state, cursor):
@@ -243,3 +246,25 @@ class CachedSnapshotPoller:
 
     def close(self):
         self.poller.close()
+
+
+FULL_LOG_LIMIT = 2_000_000
+FULL_LOG_CHUNK = 64_000
+
+
+def collect_full_log(alias, state, path, cursor):
+    """Resolve the initial file in the worker, then follow that exact path."""
+    from pathlib import Path
+    import multi
+
+    try:
+        if path is None:
+            path = multi.log_path(alias, state=state)
+        if path is None:
+            return {"path": None, "tail": None}
+        path = str(Path(path).absolute())
+        tail = read_log_tail(path, cursor, initial_bytes=FULL_LOG_LIMIT,
+                             chunk_bytes=FULL_LOG_CHUNK, max_backlog=FULL_LOG_LIMIT)
+        return {"path": path, "tail": tail}
+    except FileNotFoundError:
+        return {"path": path, "tail": None}

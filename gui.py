@@ -4814,53 +4814,120 @@ class Window(QMainWindow):
         self.show_log_dialog(self.choose_log())
 
     def show_log_dialog(self, alias):
-        path = multi.log_path(alias) if alias else None
-        if not path or not path.is_file():
+        if not alias:
             QMessageBox.information(self, T('Логи'), T('Для выбранной модели журнала пока нет.'))
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle(T(f'Журнал {alias} — {path.name}'))
+        dialog.setWindowTitle(T(f'Журнал {alias}'))
         dialog.resize(950, 680)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel(str(path)))
+        path_label = QLabel(T('Ожидается проверка'))
+        path_label.setWordWrap(True)
+        layout.addWidget(path_label)
+        status_label = QLabel(T('Ожидается проверка'))
+        status_label.setWordWrap(True)
+        layout.addWidget(status_label)
         view = QPlainTextEdit()
         view.setReadOnly(True)
-        stamp = None
-        def refresh_log():
-            nonlocal stamp
-            try:
-                with path.open('rb') as stream:
-                    import os
-                    info = os.fstat(stream.fileno())
-                    signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-                    if signature == stamp:
-                        return
-                    if info.st_size > 2_000_000:
-                        stream.seek(info.st_size - 2_000_000)
-                    content = stream.read(2_000_000).decode('utf-8', 'replace')
-                bar = view.verticalScrollBar()
-                previous = bar.value()
-                follow = stamp is None or previous == bar.maximum()
-                view.setPlainText((T('Показаны последние 2 МБ (файл больше 2 МБ).\n\n') if info.st_size > 2_000_000 else '') + content)
+        view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        layout.addWidget(view, 1)
+        row = QHBoxLayout()
+        path = None
+        cursor = None
+        truncated = False
+        state = self._monitor_snapshot.get('states', {}).get(alias)
+        state = dict(state) if state is not None else None
+        poller = ui_monitor.SnapshotPoller(ui_monitor.collect_full_log)
+        external = btn(T('Открыть файл внешним редактором'),
+                       lambda: self.open_url(Path(path).as_uri()) if path else None)
+        external.setEnabled(False)
+        row.addWidget(external)
+        wrap = QCheckBox(T('Перенос строк'))
+        wrap.toggled.connect(lambda checked: view.setLineWrapMode(
+            QPlainTextEdit.LineWrapMode.WidgetWidth if checked else QPlainTextEdit.LineWrapMode.NoWrap))
+        row.addWidget(wrap)
+        row.addWidget(btn(T('Закрыть'), dialog.accept))
+        layout.addLayout(row)
+
+        def request_log():
+            if dialog.isVisible() and not dialog.isMinimized():
+                poller.request(alias, state, path, cursor)
+
+        def apply_log():
+            nonlocal path, cursor, truncated, state
+            if not dialog.isVisible() or dialog.isMinimized():
+                return
+            result = poller.take()
+            if result is None:
+                return
+            if result['error']:
+                status_label.setText(T('Мониторинг: ошибка обновления'))
+                status_label.setToolTip(result['error'])
+                return
+            data = result['data']
+            status_label.setToolTip('')
+            if data['tail'] is None:
+                if path is None:
+                    # The initial cached state may predate the current launch.
+                    state = None
+                status_label.setText(T('Для выбранной модели журнала пока нет.'))
+                external.setEnabled(False)
+                return
+            path = data['path']
+            tail = data['tail']
+            path_label.setText(path)
+            external.setEnabled(True)
+            cursor = tail['cursor']
+            bar = view.verticalScrollBar()
+            position = bar.value()
+            horizontal = view.horizontalScrollBar().value()
+            follow = tail['reset'] or position == bar.maximum()
+            if tail['reset']:
+                view.clear()
+                truncated = tail['start'] > 0
+            if tail['text']:
+                editor = QTextCursor(view.document())
+                editor.movePosition(QTextCursor.MoveOperation.End)
+                editor.insertText(tail['text'])
+                document = view.document()
+                excess = document.characterCount() - 1 - ui_monitor.FULL_LOG_LIMIT
+                if excess > 0:
+                    before = document.blockCount()
+                    editor.setPosition(0)
+                    # Trim in batches, avoiding a full-document replacement.
+                    cut = min(document.characterCount() - 1, excess + ui_monitor.FULL_LOG_CHUNK)
+                    char = document.characterAt(cut)
+                    if isinstance(char, str) and len(char) == 1 and 0xDC00 <= ord(char) <= 0xDFFF:
+                        cut += 1
+                    editor.setPosition(cut, QTextCursor.MoveMode.KeepAnchor)
+                    editor.removeSelectedText()
+                    position = max(0, position - (before - document.blockCount()))
+                    truncated = True
                 if follow:
                     view.moveCursor(QTextCursor.MoveOperation.End)
                 else:
-                    bar.setValue(previous)
-                stamp = signature
-            except OSError as exc:
-                view.setPlainText(str(exc))
-                stamp = None
-        refresh_log()
+                    bar.setValue(position)
+                    view.horizontalScrollBar().setValue(horizontal)
+            message = T('Показан ограниченный хвост журнала. Полный файл доступен во внешнем редакторе.') if truncated else ''
+            if tail['remaining']:
+                message = (message + ' · ' if message else '') + T('Чтение журнала…')
+            status_label.setText(message)
+            if tail['remaining']:
+                request_log()
+
         timer = QTimer(dialog)
-        timer.timeout.connect(refresh_log)
+        timer.timeout.connect(request_log)
         timer.start(1500)
-        dialog.finished.connect(timer.stop)
-        layout.addWidget(view, 1)
-        row = QHBoxLayout()
-        row.addWidget(btn(T('Открыть файл внешним редактором'), lambda: self.open_url(path.as_uri())))
-        row.addWidget(btn(T('Закрыть'), dialog.accept))
-        layout.addLayout(row)
-        dialog.exec()
+        result_timer = QTimer(dialog)
+        result_timer.timeout.connect(apply_log)
+        result_timer.start(100)
+        poller.request(alias, state, path, cursor)
+        try:
+            dialog.exec()
+        finally:
+            timer.stop()
+            result_timer.stop()
+            poller.close()
 
     # ---------- Models tab ----------
     def build_models(self):

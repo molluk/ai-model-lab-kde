@@ -1101,5 +1101,8 @@
     "Мониторинг: медленный ответ, показаны прежние данные": "Monitoring: slow response, showing previous data",
     "Время опроса: ": "Poll time: ",
     "Состояние сервиса изменилось; повтори действие.": "Service state changed; repeat the action.",
-    "Обновить состояние инструментов": "Refresh tool status"
+    "Обновить состояние инструментов": "Refresh tool status",
+    "Перенос строк": "Wrap lines",
+    "Показан ограниченный хвост журнала. Полный файл доступен во внешнем редакторе.": "Showing a bounded log tail. The full file is available in an external editor.",
+    "Чтение журнала…": "Reading log…"
 }
