@@ -86,6 +86,7 @@
   идентичность cgroup и консервативная проверка состояния; GUI probe проверяет контракт.
 - [x] Подготовлен приватный scope launch journal и диагностический checkpoint;
   резерв блокирует legacy checkpoint/finish/recovery и повторный запуск в том же boot.
+- [x] Сверка cgroup с активным systemd unit и InvocationID; проверка в probe.
 - [ ] Runtime Recovery: реальный smoke-test scope на CachyOS, opt-in launcher
   с проверяемой идентичностью cgroup, потомки вне сессии, пробел до checkpoint,
   приватные записи, неизвестный результат POST, остановка/отмена.
@@ -138,3 +139,12 @@ QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -v
 - [Агентные инструменты](AGENT_TOOLS_RU.md)
 - [Skills](SKILLS_RU.md)
 - [История версий](CHANGELOG.md)
+
+### Частичный headless-прогон
+
+13.12.2026: через GitHub API перенесены runtime_isolation.py и
+ tests/test_runtime_isolation.py в Linux-контейнер; исходные Git blob SHA
+сверены. 7 тестов исходного модуля и 8 тестов после добавления сверки systemd
+прошли, включая живого отделившегося потомка. Тест install/GUI contract в этот
+прогон не включён. Полный checkout, Qt и пользовательский systemd недоступны;
+реальная проверка scope возвращает unavailable. GitHub Actions не запускались.

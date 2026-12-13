@@ -153,6 +153,42 @@ def scope_state(identity, root=CGROUP_ROOT):
         return 'unconfirmed'
 
 
+def scope_invocation(identity, root=CGROUP_ROOT):
+    """Corroborate a populated cgroup with its active systemd unit.
+
+    Returns the invocation ID or None. This is diagnostic evidence only,
+    not permission to stop or adopt the unit. No state is changed.
+    """
+    if scope_state(identity, root) != 'populated':
+        return None
+    unit = identity['unit']
+    fields = ('Id', 'LoadState', 'ActiveState', 'ControlGroup', 'InvocationID')
+    try:
+        reply = subprocess.run(['systemctl', '--user', '--no-pager', 'show',
+                                *('--property=' + key for key in fields), '--', unit],
+                               capture_output=True, text=True, timeout=5, check=False)
+        if reply.returncode:
+            return None
+        values = {}
+        for line in reply.stdout.splitlines():
+            key, sep, value = line.partition('=')
+            if not sep or key not in fields or key in values:
+                return None
+            values[key] = value
+        if (set(values) != set(fields) or values['Id'] != unit
+                or values['LoadState'] != 'loaded' or values['ActiveState'] != 'active'
+                or values['ControlGroup'] != identity['cgroup']):
+            return None
+        invocation = values['InvocationID']
+        if not LAUNCH_ID_RE.fullmatch(invocation) or invocation == '0' * 32:
+            return None
+        if scope_state(identity, root) != 'populated':
+            return None
+        return invocation
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
 PROBE_FIELDS = ('same_cgroup', 'different_session', 'populated',
                 'launcher_exited', 'descendant_alive', 'scope_identity_verified')
 
@@ -228,7 +264,7 @@ def _child(unit):
               'launcher_exited': child['launcher_exited'],
               'descendant_alive': child['descendant_alive'],
               'populated': populated(directory),
-              'scope_identity_verified': scope_state(identity) == 'populated'}
+              'scope_identity_verified': scope_invocation(identity) is not None}
     print(json.dumps(report))
     return 0 if all(report.values()) else 1
 

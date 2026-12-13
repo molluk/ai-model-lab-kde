@@ -5487,7 +5487,7 @@ class Window(QMainWindow):
                       'populated': T('Cgroup содержит процессы'),
                       'launcher_exited': T('Родитель потомка завершился'),
                       'descendant_alive': T('Отделившийся потомок оставался жив'),
-                      'scope_identity_verified': T('Идентичность cgroup подтверждена')}
+                      'scope_identity_verified': T('Cgroup и systemd unit совпадают')}
             for key, label in labels.items():
                 if key in report:
                     layout.addWidget(QLabel(label + ': ' + (T('Да') if report[key] else T('Нет'))))

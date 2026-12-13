@@ -111,6 +111,40 @@ class IsolationTests(unittest.TestCase):
             group.rmdir()
             self.assertEqual(iso.scope_state(identity, root), 'unconfirmed')
 
+    def test_scope_invocation_requires_matching_active_unit(self):
+        import subprocess
+        identity = {'unit': self.unit, 'cgroup': '/user.slice/' + self.unit}
+        invocation = 'b' * 32
+        response = {'Id': self.unit, 'LoadState': 'loaded', 'ActiveState': 'active',
+                    'ControlGroup': identity['cgroup'], 'InvocationID': invocation}
+
+        def result(values):
+            return subprocess.CompletedProcess([], 0, ''.join(
+                key + '=' + value + '\n' for key, value in values.items()), '')
+
+        with mock.patch.object(iso, 'scope_state', return_value='populated') as state, mock.patch.object(iso.subprocess, 'run') as run:
+            run.return_value = result(response)
+            self.assertEqual(iso.scope_invocation(identity), invocation)
+            self.assertEqual(run.call_args.args[0][-2:], ['--', self.unit])
+            for key, bad in (('Id', 'other.scope'), ('LoadState', 'not-found'),
+                             ('ActiveState', 'inactive'), ('ControlGroup', '/other'),
+                             ('InvocationID', '0' * 32), ('InvocationID', 'bad')):
+                run.return_value = result({**response, key: bad})
+                self.assertIsNone(iso.scope_invocation(identity))
+            run.return_value = result(response)
+            run.return_value.stdout += 'Id=duplicate\n'
+            self.assertIsNone(iso.scope_invocation(identity))
+            run.return_value = result(response)
+            state.side_effect = ['populated', 'unconfirmed']
+            self.assertIsNone(iso.scope_invocation(identity))
+            state.side_effect = None
+            run.side_effect = subprocess.TimeoutExpired('systemctl', 5)
+            self.assertIsNone(iso.scope_invocation(identity))
+            run.reset_mock()
+            state.return_value = 'unconfirmed'
+            self.assertIsNone(iso.scope_invocation(identity))
+            run.assert_not_called()
+
     def test_install_and_gui_contract(self):
         root = Path(__file__).resolve().parents[1]
         for name in ('install.sh', 'release_preflight.py'):

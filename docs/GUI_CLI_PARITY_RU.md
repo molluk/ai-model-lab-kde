@@ -238,3 +238,13 @@ Legacy stop моделей, встроенных и пользовательск
 активный scope intent до отправки сигналов. Для multi.stop это предварительный
 guard, не новая атомарная lifecycle-транзакция; будущий scope launcher требует
 общего протокола блокировок start/stop.
+
+### Scope Launcher: сверка systemd unit
+
+`scope_invocation` читает только Id, LoadState, ActiveState, ControlGroup и
+InvocationID уникального scope через systemctl --user show с таймаутом.
+Состояние и идентичность cgroup сверяются до и после запроса. Неверный,
+неактивный, исчезнувший unit или нулевой InvocationID не подтверждаются.
+Probe требует совпадения обеих сторон; GUI уточняет название проверки.
+Это диагностическое свидетельство, не разрешение на остановку, adoption или
+снятие резерва. Реальный smoke-test пользовательского systemd остаётся гейтом.
