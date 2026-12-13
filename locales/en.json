@@ -1104,5 +1104,9 @@
     "Обновить состояние инструментов": "Refresh tool status",
     "Перенос строк": "Wrap lines",
     "Показан ограниченный хвост журнала. Полный файл доступен во внешнем редакторе.": "Showing a bounded log tail. The full file is available in an external editor.",
-    "Чтение журнала…": "Reading log…"
+    "Чтение журнала…": "Reading log…",
+    "Диагностика GUI": "GUI diagnostics",
+    "Задержка event loop — превышение интервала 250 мс, не время выполнения фонового опроса. Медленные обработчики: от 50 мс, задержки event loop: от 100 мс. Отчёт хранится в памяти до закрытия окна программы.": "Event loop delay is lateness beyond the 250 ms interval, not background polling time. Slow handlers: 50 ms or more; event loop delay: 100 ms or more. The report is kept in memory until the main window closes.",
+    "Сбросить измерения": "Reset measurements",
+    "Копировать отчёт": "Copy report"
 }

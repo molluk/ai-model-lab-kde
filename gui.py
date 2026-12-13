@@ -39,6 +39,7 @@ except ImportError:
 
 import core
 import ui_monitor
+from gui_diagnostics import GuiDiagnostics
 import multi
 import backend_manager
 import model_catalog
@@ -3968,7 +3969,10 @@ class ColumnFilterPopup(QDialog):
 
 class Window(QMainWindow):
     def __init__(self):
+        startup_started = time.monotonic()
         super().__init__()
+        self._gui_diagnostics = GuiDiagnostics()
+        self._gui_diag_label_at = 0.0
         core.prepare()
         self.cfg = core.config()
         self.settings_data = core.settings()
@@ -4101,6 +4105,10 @@ class Window(QMainWindow):
         self.message = QLabel(T('Готово. Все новые отчёты: ') + str(core.REPORTS))
         self.message.setObjectName('Subheader')
         footer.addWidget(self.message, 1)
+        self.gui_diag_button = slim_btn(T('Диагностика GUI'), self.show_gui_diagnostics)
+        self.gui_diag_button.setMinimumWidth(150)
+        self.gui_diag_button.setToolTip(T('Диагностика GUI'))
+        footer.addWidget(self.gui_diag_button)
         build = version_info.read_build_info()
         self.version_label = QLabel(version_info.short_label(build))
         self.version_label.setObjectName('Subheader')
@@ -4131,6 +4139,12 @@ class Window(QMainWindow):
         self.career_timer.setInterval(60_000)
         self.career_timer.timeout.connect(self.poll_career_sources)
         self.career_timer.start()
+        self._gui_diagnostics.record('gui.startup', time.monotonic() - startup_started, threshold=0.5)
+        self._gui_diagnostics.last_pulse = time.monotonic()
+        self.gui_diag_timer = QTimer(self)
+        self.gui_diag_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.gui_diag_timer.timeout.connect(self.gui_diagnostic_pulse)
+        self.gui_diag_timer.start(250)
 
 
     def switch_language(self, _index):
@@ -4180,7 +4194,7 @@ class Window(QMainWindow):
         self._monitor.close()
         self._log_poller.close()
         self._agent_tool_poller.close()
-        for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer'):
+        for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer', 'gui_diag_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
                 timer.stop()
@@ -4873,6 +4887,7 @@ class Window(QMainWindow):
                 status_label.setText(T('Для выбранной модели журнала пока нет.'))
                 external.setEnabled(False)
                 return
+            started = time.monotonic()
             path = data['path']
             tail = data['tail']
             path_label.setText(path)
@@ -4914,6 +4929,7 @@ class Window(QMainWindow):
             status_label.setText(message)
             if tail['remaining']:
                 request_log()
+            self._gui_diagnostics.record('gui.log.full', time.monotonic() - started)
 
         timer = QTimer(dialog)
         timer.timeout.connect(request_log)
@@ -9186,6 +9202,44 @@ class Window(QMainWindow):
         QMessageBox.information(self, T('Настройки'), T('Настройки программы сохранены. Профили сохраняются отдельно.'))
 
     # ---------- Status and logs ----------
+    def gui_diagnostic_pulse(self):
+        delay = self._gui_diagnostics.pulse()
+        now = time.monotonic()
+        if now - self._gui_diag_label_at >= 1:
+            self._gui_diag_label_at = now
+            label = f'GUI: {delay:.0f} ms'
+            if self.gui_diag_button.text() != label:
+                self.gui_diag_button.setText(label)
+
+    def show_gui_diagnostics(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(T('Диагностика GUI'))
+        dialog.resize(760, 580)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(T('Задержка event loop — превышение интервала 250 мс, не время выполнения фонового опроса. Медленные обработчики: от 50 мс, задержки event loop: от 100 мс. Отчёт хранится в памяти до закрытия окна программы.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        output = QPlainTextEdit()
+        output.setReadOnly(True)
+        output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        layout.addWidget(output, 1)
+
+        def refresh():
+            output.setPlainText(json.dumps(self._gui_diagnostics.snapshot(), ensure_ascii=False, indent=2))
+
+        def reset():
+            self._gui_diagnostics.reset()
+            refresh()
+
+        row = QHBoxLayout()
+        row.addWidget(btn(T('↻ Обновить'), refresh))
+        row.addWidget(btn(T('Копировать отчёт'), lambda: QApplication.clipboard().setText(output.toPlainText())))
+        row.addWidget(btn(T('Сбросить измерения'), reset))
+        row.addWidget(btn(T('Закрыть'), dialog.accept))
+        layout.addLayout(row)
+        refresh()
+        dialog.exec()
+
     def append_log(self,text):
         if hasattr(self,'test_output'):self.test_output.append('\n'+text)
 
@@ -9217,6 +9271,7 @@ class Window(QMainWindow):
         tail = data["tail"]
         if tail is None:
             return
+        started = time.monotonic()
         self._log_cursor = tail["cursor"]
         bar = self.live_logs.verticalScrollBar()
         position = bar.value()
@@ -9234,6 +9289,7 @@ class Window(QMainWindow):
                 self.live_logs.moveCursor(QTextCursor.MoveOperation.End)
             else:
                 bar.setValue(position)
+        self._gui_diagnostics.record('gui.log.live', time.monotonic() - started)
 
     def refresh_status(self):
         self.refresh_agent_tools()
@@ -9253,6 +9309,7 @@ class Window(QMainWindow):
             return
         self._monitor_started = None
         self._monitor_slow = False
+        self._gui_diagnostics.record('worker.monitor', result['elapsed'], threshold=3)
         if result["error"]:
             self._monitor_error = result["error"]
             self._service_monitor_errors = {'builtins', 'custom'}
@@ -9269,7 +9326,7 @@ class Window(QMainWindow):
         self._monitor_snapshot.update(snapshot)
         self.status_label.setToolTip(T('Время опроса: ') + f"{result['elapsed']:.2f} s" +
                                      ("\n" + "\n".join(errors.values()) if errors else ""))
-        self.render_monitor_snapshot()
+        self._gui_diagnostics.measure('gui.monitor.render', self.render_monitor_snapshot)
 
     def render_monitor_snapshot(self):
         snapshot = self._monitor_snapshot
@@ -9288,19 +9345,20 @@ class Window(QMainWindow):
         if not details: details = [T('Нет данных NVIDIA')]
         details.append(f"RAM {ram.get('ram',0):.1f}/{ram.get('ram_total',0):.1f} GiB · Swap {ram.get('swap',0):.1f} GiB")
         self.metrics_label.setText('\n'.join(details))
-        self.update_builtin_services(snapshot.get("builtins", {}))
-        self.refresh_custom_services()
+        measure = self._gui_diagnostics.measure
+        measure('gui.services.builtin', self.update_builtin_services, snapshot.get("builtins", {}))
+        measure('gui.services.custom', self.refresh_custom_services)
         running=[k for k,v in snapshot.get("states", {}).items() if v.get('state')=='running' and v.get('managed')]
         self.setWindowTitle(T(f'AI Model Lab — KDE · работающих моделей: {len(running)}'))
         self.status_label.setText(T('Мониторинг: ошибка обновления') if self._monitor_error else
                                   T('Работают: ')+(', '.join(running) if running else T('нет')))
-        self.update_model_status_cells()
-        self.update_instances_table()
-        self.render_selected_model()
-        self.update_strata_metrics()
-        self.refresh_model_action_button()
-        self.refresh_test_instances()
-        self.refresh_benchmark_v2_profiles()
+        measure('gui.models.tree', self.update_model_status_cells)
+        measure('gui.models.instances', self.update_instances_table)
+        measure('gui.models.details', self.render_selected_model)
+        measure('gui.models.strata_metrics', self.update_strata_metrics)
+        measure('gui.models.action', self.refresh_model_action_button)
+        measure('gui.tests.instances', self.refresh_test_instances)
+        measure('gui.tests.profiles', self.refresh_benchmark_v2_profiles)
 
     def closeEvent(self,event):
         if self.image_tool_running():
@@ -9322,6 +9380,7 @@ class Window(QMainWindow):
             self._monitor.close()
             self._log_poller.close()
             self._agent_tool_poller.close()
+            self.gui_diag_timer.stop()
             event.accept()
             return
         dialog=QMessageBox(self)
@@ -9356,6 +9415,7 @@ class Window(QMainWindow):
             self._monitor.close()
             self._log_poller.close()
             self._agent_tool_poller.close()
+            self.gui_diag_timer.stop()
             event.accept()
         elif clicked==shutdown_btn:
             event.ignore()
