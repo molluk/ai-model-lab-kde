@@ -1651,8 +1651,12 @@ FULL_DEVELOPMENT_ROSTER = (
     "Инженер ИИ", "generalist", "reviewer", "tester", "Безопасник",
     "Инженер производительности", "Инженер релизов", "Инженер знаний", "writer", HR_NAME,
 )
-DEVELOPMENT_PRESETS = ("Studio Android", "Studio Bugfix", "Studio AI Lab",
-                       "Studio Android Full", "Studio Desktop", "Studio Release")
+FULL_STUDIO_TEAM = "Studio Full"
+DEVELOPMENT_PRESETS = (FULL_STUDIO_TEAM,)
+LEGACY_DEVELOPMENT_PRESETS = ("Studio Android", "Studio Bugfix", "Studio AI Lab",
+                              "Studio Android Full", "Studio Desktop", "Studio Release")
+LEGACY_ANDROID_EXTRAS = ("Оркестратор — Orchestrator", "Android Expert",
+                         "UX/UI Designer", "Безопасник — Security Officer")
 TEAM_PRESETS = (
     *((name, FULL_DEVELOPMENT_ROSTER) for name in DEVELOPMENT_PRESETS),
     ("Studio Research", ("researcher", "analyst", "writer")),
@@ -1791,6 +1795,64 @@ def install_team_presets():
         raise ValueError("At most 100 saved teams")
     _commit_teams(snapshot, entries)
     return report
+
+
+def team_cleanup_plan(snapshot):
+    """Only exact known obsolete rosters; never infer equivalence of custom roles."""
+    expected = [_role_key(n) for n in FULL_DEVELOPMENT_ROSTER]
+    canonical = [t for t in snapshot["teams"] if _role_key(t["name"]) == _role_key(FULL_STUDIO_TEAM)]
+    def keys(team):
+        resolved = resolve_team(snapshot, team)
+        if resolved["missing"] or resolved["hidden"]:
+            return None
+        return [r["key"] for r in resolved["roles"]]
+    if len(canonical) != 1 or keys(canonical[0]) != expected:
+        raise RuntimeError("Deploy the canonical Studio Full team before removing duplicates")
+    old_names = {_role_key(n) for n in LEGACY_DEVELOPMENT_PRESETS}
+    # Match the exact 23-member migration of the original Android team,
+    # including its four custom specialists; preserve any other roster.
+    original = ["Оркестратор", "Оркестратор — Orchestrator", "architect", "analyst",
+                "researcher", "Android Expert", "UX/UI Designer", "developer", "reviewer",
+                "tester", "writer", "Безопасник — Security Officer", "UX/UI-инженер",
+                "Инженер диагностики", "Reverse Engineer", "Android-инженер", "Инженер ИИ",
+                "generalist", "Безопасник", "Инженер производительности",
+                "Инженер релизов", "Инженер знаний", HR_NAME]
+    original_keys = [_role_key(n) for n in original]
+    remove, preserved = [], []
+    for team in snapshot["teams"]:
+        name = team["name"]
+        key = _role_key(name)
+        if key in old_names or key == "android development team":
+            matches = keys(team) == (expected if key in old_names else original_keys)
+            # Future/unknown team fields may contain custom settings.
+            if matches and set(team) == {"name", "roles"}:
+                remove.append(name)
+            else:
+                preserved.append(name)
+    if len({_role_key(n) for n in remove}) != len(remove):
+        raise RuntimeError("Duplicate team names; review manually")
+    return {"canonical": FULL_STUDIO_TEAM, "remove": remove, "preserved": preserved}
+
+
+def cleanup_duplicate_teams(snapshot, expected, *, confirmed=False):
+    """Back up team definitions, then apply exactly the confirmed plan."""
+    if confirmed is not True:
+        raise ValueError("Explicit team cleanup confirmation required")
+    if team_snapshot() != snapshot or team_cleanup_plan(snapshot) != expected:
+        raise RuntimeError("Team cleanup plan changed; refresh and confirm again")
+    if not expected["remove"]:
+        return {**expected, "backup": None}
+    import uuid
+    backup = _private_dir("team-backups") / (uuid.uuid4().hex + ".json")
+    _write_private_json(backup, {"format": "ai-model-lab/team-cleanup-v1",
+                                 "created_at": _utc_now(), "teams": snapshot["teams"],
+                                 "removed": expected["remove"]})
+    entries = [t for t in snapshot["teams"] if t["name"] not in expected["remove"]]
+    _commit_teams(snapshot, entries)
+    actual = team_snapshot()["teams"]
+    if actual != entries:
+        raise RuntimeError("Team cleanup readback differs; backup: " + str(backup))
+    return {**expected, "backup": str(backup)}
 
 
 def make_team_bundle(snapshot, record, *, root=None, language="ru"):
@@ -2727,7 +2789,7 @@ def full_studio_readiness(snapshot, installed, parallel_calls, capacity):
                 "exists": row["exists"], "hidden": row["hidden"],
                 "not_assigned": row["not_assigned"], "missing_library": row["missing_library"],
                 "sequential_policy_conflicts": row["sequential_policy_conflicts"]}
-    team = next((t for t in snapshot["teams"] if _role_key(t["name"]) == "studio android full"), None)
+    team = next((t for t in snapshot["teams"] if _role_key(t["name"]) == _role_key(FULL_STUDIO_TEAM)), None)
     exact = False
     if team:
         resolved = resolve_team(snapshot, team)
@@ -2738,7 +2800,7 @@ def full_studio_readiness(snapshot, installed, parallel_calls, capacity):
     assigned = {n for row in rows for n in row["assigned"]}
     missing = sorted({n for skills in required.values() for n in skills} - set(installed))
     return {"ready": exact and not blockers and not missing and parallel_calls == 1 and capacity >= len(assigned),
-            "team": "Studio Android Full", "exact_roster": exact,
+            "team": FULL_STUDIO_TEAM, "exact_roster": exact,
             "expected_roles": len(expected), "available_roles": sum(r["exists"] and not r["hidden"] for r in rows),
             "required_studio_skills": len({n for skills in required.values() for n in skills}),
             "assigned_unique_skills": len(assigned), "missing_studio_skills": missing,

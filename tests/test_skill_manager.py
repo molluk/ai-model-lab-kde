@@ -436,7 +436,7 @@ class SkillManagerTests(unittest.TestCase):
 
     def test_career_audit_is_in_development_presets(self):
         for name, roles in sm.TEAM_PRESETS:
-            if name in ("Studio Android", "Studio Bugfix", "Studio AI Lab"):
+            if name in sm.DEVELOPMENT_PRESETS:
                 self.assertEqual(roles.count(sm.HR_NAME), 1)
         self.assertIn(sm.HR_AUDIT_SKILL, sm.STUDIO_ROLES[0][3])
         self.assertIn(sm.HR_MODE_RULE, sm.STUDIO_ROLES[0][2])
@@ -648,11 +648,51 @@ class SkillManagerTests(unittest.TestCase):
             if name in sm.DEVELOPMENT_PRESETS:
                 self.assertEqual(roster, sm.FULL_DEVELOPMENT_ROSTER)
 
+    def test_team_presets_have_only_three_distinct_rosters(self):
+        self.assertEqual([n for n, _ in sm.TEAM_PRESETS],
+                         ["Studio Full", "Studio Research", "Studio Career"])
+
+    def test_cleanup_only_exact_old_rosters_with_backup_and_confirmation(self):
+        snap = self.full_roster_fixture()
+        for name in sm.LEGACY_ANDROID_EXTRAS:
+            snap["catalog"].append({"key": sm._role_key(name), "name": {"ru": name}})
+        original = ["Оркестратор", "Оркестратор — Orchestrator", "architect", "analyst",
+                    "researcher", "Android Expert", "UX/UI Designer", "developer", "reviewer",
+                    "tester", "writer", "Безопасник — Security Officer", "UX/UI-инженер",
+                    "Инженер диагностики", "Reverse Engineer", "Android-инженер", "Инженер ИИ",
+                    "generalist", "Безопасник", "Инженер производительности", "Инженер релизов",
+                    "Инженер знаний", sm.HR_NAME]
+        full = {"name": sm.FULL_STUDIO_TEAM, "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}
+        research = {"name": "Studio Research", "roles": ["researcher", "analyst", "writer"]}
+        altered = {"name": "Studio Desktop", "roles": [*full["roles"], "developer"]}
+        custom = {"name": "My team", "roles": full["roles"]}
+        old = {"name": "Android Development Team", "roles": original}
+        obsolete = {"name": "Studio Android Full", "roles": full["roles"]}
+        snap["teams"] = [full, research, altered, custom, old, obsolete]
+        plan = sm.team_cleanup_plan(snap)
+        self.assertEqual(plan["remove"], [old["name"], obsolete["name"]])
+        self.assertEqual(plan["preserved"], [altered["name"]])
+        with self.assertRaises(ValueError):
+            sm.cleanup_duplicate_teams(snap, plan)
+        remaining = [full, research, altered, custom]
+        with mock.patch.object(sm, "team_snapshot", side_effect=[snap, snap, {**snap, "teams": remaining}]), mock.patch.object(sm, "request") as req:
+            result = sm.cleanup_duplicate_teams(snap, plan, confirmed=True)
+            req.assert_called_once_with("PUT", "/api/settings", {"settings": {"teams": remaining}})
+            backup = Path(result["backup"])
+            self.assertEqual(json.loads(backup.read_text())["teams"], snap["teams"])
+            self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        with mock.patch.object(sm, "team_snapshot", return_value={**snap, "teams": remaining}), mock.patch.object(sm, "request") as req:
+            with self.assertRaises(RuntimeError):
+                sm.cleanup_duplicate_teams(snap, plan, confirmed=True)
+            req.assert_not_called()
+        with self.assertRaises(RuntimeError):
+            sm.team_cleanup_plan({**snap, "teams": [obsolete]})
+
     def test_full_studio_readiness_checks_actual_assignments_and_limits(self):
         snap = self.full_roster_fixture()
         for role in snap["catalog"]:
             role["skills"] = list(sm.studio_assignments()[role["key"]])
-        snap["teams"] = [{"name": "Studio Android Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
+        snap["teams"] = [{"name": sm.FULL_STUDIO_TEAM, "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
         installed = set(sm.STUDIO_SKILLS)
         result = sm.full_studio_readiness(snap, installed, 1, len(installed))
         self.assertTrue(result["ready"])
@@ -672,7 +712,7 @@ class SkillManagerTests(unittest.TestCase):
         snap = self.full_roster_fixture()
         for role in snap["catalog"]:
             role["skills"] = list(sm.studio_assignments()[role["key"]])
-        snap["teams"] = [{"name": "Studio Android Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
+        snap["teams"] = [{"name": sm.FULL_STUDIO_TEAM, "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
         with mock.patch.object(sm, "_ensure_studio_skills"), mock.patch.object(sm, "upgrade_career_audit_role", return_value="unchanged"), mock.patch.object(sm, "roles", return_value=snap), mock.patch.object(sm, "_commit_roles"), mock.patch.object(sm, "execution_settings", return_value=1), mock.patch.object(sm, "set_sequential_execution", return_value={}), mock.patch.object(sm, "team_snapshot", return_value=snap), mock.patch.object(sm, "full_roster_plan", side_effect=RuntimeError("legacy")), mock.patch.object(sm, "install_team_presets", return_value={"unavailable": {}}) as presets, mock.patch.object(sm, "ensure_skill_capacity", return_value={}), mock.patch.object(sm, "skill_capacity_status", return_value={"current": 80}), mock.patch.object(sm, "library", return_value={"library": [{"name": n} for n in sm.STUDIO_SKILLS]}):
             result = sm.apply_studio_profiles()
             presets.assert_called_once_with()

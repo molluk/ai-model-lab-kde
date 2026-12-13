@@ -3531,6 +3531,8 @@ class TeamBuilderDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, 5):
+            self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
@@ -3547,6 +3549,7 @@ class TeamBuilderDialog(QDialog):
             [(T('Включить карьерный аудит'), self.enable_career_audit),
              (T('Порядок работы команды'), self.copy_workflow),
              (T('Полный состав разработки'), self.full_roster)],
+            [(T('Убрать дубли команд'), self.cleanup_teams)],
             [('Team Benchmark', self.open_team_benchmark), ('Context Budget Manager', self.open_context_budget),
              ('Context Handoff', self.open_context_handoff), ('Agent Memory Manager', self.open_agent_memory)],
             [('End-to-End Team Benchmark', self.open_delivery_benchmark), ('Agent Performance Analytics', self.open_agent_analytics)],
@@ -3699,15 +3702,34 @@ class TeamBuilderDialog(QDialog):
     def full_roster(self):
         if self.snapshot is None:
             return
-        if self.confirmed(T('Развернуть полный состав: установить штатные Skills, создать недостающие роли, назначить Skills, дополнить команды разработки и создать Studio Android Full? Будут настроены лимит Skills и один LLM-запрос. Старые роли, модели и пользовательские Skills сохранятся.')):
+        if self.confirmed(T('Развернуть полный состав: установить штатные Skills, создать недостающие роли, назначить Skills, дополнить команды разработки и создать Studio Full? Будут настроены лимит Skills и один LLM-запрос. Старые роли, модели и пользовательские Skills сохранятся.')):
             self.run_job(skill_manager.apply_studio_profiles, self.full_roster_done)
+
+    def cleanup_teams(self):
+        if self.snapshot is None:
+            return
+        snapshot = self.snapshot
+        try:
+            plan = skill_manager.team_cleanup_plan(snapshot)
+        except (ValueError, RuntimeError, KeyError) as exc:
+            QMessageBox.warning(self, 'Skills', str(exc))
+            return
+        if not plan["remove"]:
+            QMessageBox.information(self, 'Skills', T('Дублирующих штатных команд не найдено.'))
+            return
+        detail = T('Удалить только перечисленные старые пресеты команд? Studio Full, роли, Skills и модели сохранятся. Будет создана резервная копия списка команд.')
+        detail += '\n\n' + '\n'.join(plan["remove"])
+        if plan["preserved"]:
+            detail += '\n\n' + T('Изменённые команды сохранятся:') + '\n' + '\n'.join(plan["preserved"])
+        if self.confirmed(detail):
+            self.run_job(lambda: skill_manager.cleanup_duplicate_teams(snapshot, plan, confirmed=True), self.refresh)
 
     def full_roster_done(self, report):
         readiness = report.get("readiness", {})
         if report.get("status") != "complete" or not readiness.get("ready"):
             QMessageBox.warning(self, 'Skills', T('Развёртывание выполнено частично. Проверь отчёт: отсутствующие роли, Skills или ограничения.'))
         else:
-            QMessageBox.information(self, 'Skills', T('Studio Android Full готова. Выбери эту команду для новой сессии DreamTeam.'))
+            QMessageBox.information(self, 'Skills', T('Studio Full готова. Выбери эту команду для новой сессии DreamTeam.'))
         self.refresh(report)
 
     def copy_workflow(self):
