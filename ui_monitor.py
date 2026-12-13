@@ -338,3 +338,84 @@ def collect_benchmark_profiles():
     if not isinstance(data, dict) or not isinstance(data.get('models'), list):
         raise ValueError('models.json: expected a models list')
     return benchmark_profile_rows(data['models'])
+
+
+def collect_runtime_snapshot(selected):
+    """Runtime and selected STRATA telemetry; no system GPU or service queries."""
+    import multi
+
+    data, errors = {}, {}
+    try:
+        data['states'] = multi.all_states()
+    except Exception as exc:
+        errors['states'] = f'{type(exc).__name__}: {exc}'
+    state = data.get('states', {}).get(selected, {})
+    if state.get('backend_kind') == 'strata-cli' and state.get('managed') and state.get('alive'):
+        try:
+            data['telemetry'] = {selected: multi.strata_telemetry(state)}
+        except Exception as exc:
+            errors['telemetry'] = f'{type(exc).__name__}: {exc}'
+    else:
+        data['telemetry'] = {}
+    data['errors'] = errors
+    return data
+
+
+def collect_service_snapshot(builtin_state):
+    """Read service profiles and their states together, outside Qt."""
+    import core
+    import custom_services
+
+    data, errors = {}, {}
+    try:
+        status = core.get_status()
+        data['builtins'] = {sid: builtin_state(sid, status)
+                            for sid in ('webui', 'office', 'dreamteam', 'comfy')}
+    except Exception as exc:
+        errors['builtins'] = f'{type(exc).__name__}: {exc}'
+    try:
+        profiles = custom_services.list_profiles()
+        states = {p['id']: custom_services.inspect(p['id']) for p in profiles}
+        data.update(custom_profiles=profiles, custom=states)
+    except Exception as exc:
+        errors['custom'] = f'{type(exc).__name__}: {exc}'
+    data['errors'] = errors
+    return data
+
+
+class MonitorChannel:
+    """Independent single-flight lane with start-to-start cadence and invalidation."""
+    def __init__(self, collect, *, interval=0, clock=time.monotonic):
+        self.poller = SnapshotPoller(collect)
+        self.clock = clock
+        self.interval = interval
+        self.next_due = 0
+        self.generation = 0
+        self.request_generation = None
+        self.pending_since = None
+
+    def request(self, *args):
+        now = self.clock()
+        if now < self.next_due or not self.poller.request(*args):
+            return False
+        self.request_generation = self.generation
+        self.pending_since = now
+        self.next_due = now + self.interval
+        return True
+
+    def invalidate(self):
+        self.generation += 1
+        self.next_due = 0
+
+    def take(self):
+        result = self.poller.take()
+        if result is None:
+            return None
+        self.pending_since = None
+        return result if self.request_generation == self.generation else None
+
+    def slow(self, threshold=10):
+        return self.pending_since is not None and self.clock() - self.pending_since >= threshold
+
+    def close(self):
+        self.poller.close()

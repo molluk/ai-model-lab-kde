@@ -3985,10 +3985,17 @@ class Window(QMainWindow):
         self.browser_mode_controls = {sid: [] for sid in service_browser.SERVICES}
         self.jobs = []
         self._monitor_snapshot = {}
-        self._monitor = ui_monitor.SnapshotPoller(
-            lambda selected: ui_monitor.collect_snapshot(selected, Window.builtin_state))
+        self._monitor = ui_monitor.SnapshotPoller(ui_monitor.collect_runtime_snapshot)
+        self._resource_channels = {
+            'gpus': ui_monitor.MonitorChannel(core.all_gpu_metrics),
+            'ram': ui_monitor.MonitorChannel(core.ram_metrics),
+        }
+        self._resource_errors = {key: T('Ожидается проверка') for key in self._resource_channels}
+        self._service_monitor = ui_monitor.MonitorChannel(
+            lambda: ui_monitor.collect_service_snapshot(Window.builtin_state), interval=5)
+        self._service_monitor_slow = False
         self._monitor_error = None
-        self._service_monitor_errors = set()
+        self._service_monitor_errors = {'builtins', 'custom'}
         self._monitor_started = None
         self._monitor_slow = False
         self._log_poller = ui_monitor.SnapshotPoller(ui_monitor.collect_log_tail)
@@ -4135,6 +4142,8 @@ class Window(QMainWindow):
         self.timer.start(3000)
         self.monitor_result_timer = QTimer(self)
         self.monitor_result_timer.timeout.connect(self.apply_monitor_snapshot)
+        self.monitor_result_timer.timeout.connect(self.apply_resource_snapshots)
+        self.monitor_result_timer.timeout.connect(self.apply_service_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_log_tail)
         self.monitor_result_timer.timeout.connect(self.apply_agent_tool_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_model_details_snapshot)
@@ -4212,6 +4221,9 @@ class Window(QMainWindow):
         self.exit_requested = True
         # Closing a Qt window normally hides it without destroying its timers.
         self._monitor.close()
+        self._service_monitor.close()
+        for channel in self._resource_channels.values():
+            channel.close()
         self._log_poller.close()
         self._agent_tool_poller.close()
         self._model_details_cache.close()
@@ -6408,7 +6420,7 @@ class Window(QMainWindow):
         return 'stopped'
 
     def service_snapshot_stale(self, section):
-        return self._monitor_slow or section in self._service_monitor_errors
+        return self._service_monitor_slow or section in self._service_monitor_errors
 
     def update_builtin_services(self, snapshot):
         for sid, lab in self.service_labels.items():
@@ -6458,7 +6470,7 @@ class Window(QMainWindow):
     def builtin_done(self, sid):
         self.service_busy.discard(sid)
         self._monitor_snapshot.get('builtins', {}).pop(sid, None)
-        self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
+        self.invalidate_service_snapshot('builtins')
         self.refresh_status()
 
     def selected_custom_service(self):
@@ -6470,7 +6482,7 @@ class Window(QMainWindow):
         if not hasattr(self, 'custom_services_table'):
             return
         selected = self.selected_custom_service()
-        profiles = custom_services.list_profiles()
+        profiles = self._monitor_snapshot.get("custom_profiles", [])
         statuses = self._monitor_snapshot.get("custom", {})
         stale = self.service_snapshot_stale('custom')
         signature = (tuple((p['id'], p['name'], p.get('open_url'),
@@ -6487,6 +6499,8 @@ class Window(QMainWindow):
                 'running': T('● Работает'), 'starting': T('● Загружается'),
                 'error': T('● Ошибка'), 'stopped': T('○ Остановлен'),
             }.get(state, T('Ожидается проверка'))
+            if stale:
+                label = T('Ожидается проверка')
             for column, value in enumerate((p['name'], label, status.get('pid') if status.get('managed') else '—')):
                 item = cell(value)
                 if column == 0:
@@ -6528,7 +6542,7 @@ class Window(QMainWindow):
     def custom_service_done(self, sid):
         self.custom_busy.discard(sid)
         self._monitor_snapshot.get('custom', {}).pop(sid, None)
-        self.refresh_custom_services()
+        self.invalidate_service_snapshot('custom')
         self.refresh_status()
 
     def edit_service_dialog(self, original=None):
@@ -6573,7 +6587,7 @@ class Window(QMainWindow):
                 QMessageBox.warning(dialog, T('Ошибка настройки'), str(exc))
         buttons.accepted.connect(save)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.refresh_custom_services()
+            self.invalidate_service_snapshot('custom')
             self.set_message(T('Профиль сервиса сохранён'))
 
     def add_custom_service(self):
@@ -6598,7 +6612,7 @@ class Window(QMainWindow):
             return
         profiles = [p for p in custom_services.list_profiles() if p['id'] != ident]
         custom_services.save_profiles(profiles)
-        self.refresh_custom_services()
+        self.invalidate_service_snapshot('custom')
 
     def update_instances_table(self):
         table = self.instances_table
@@ -9483,6 +9497,9 @@ class Window(QMainWindow):
         self.refresh_agent_tools()
         self.update_client_hint()
         self.refresh_benchmark_v2_profiles()
+        for channel in self._resource_channels.values():
+            channel.request()
+        self._service_monitor.request()
         if self._monitor.request(self.selected_alias()):
             self._monitor_started = time.monotonic()
             return True
@@ -9496,50 +9513,118 @@ class Window(QMainWindow):
                 self._monitor_slow = True
                 self.status_label.setText(T('Мониторинг: медленный ответ, показаны прежние данные'))
                 self.refresh_model_action_button()
-                self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
-                self.refresh_custom_services()
             return
         self._monitor_started = None
         self._monitor_slow = False
         self._gui_diagnostics.record('worker.monitor', result['elapsed'], threshold=3)
         if result["error"]:
             self._monitor_error = result["error"]
-            self._service_monitor_errors = {'builtins', 'custom'}
             self.status_label.setText(T('Мониторинг: ошибка обновления'))
             self.status_label.setToolTip(self._monitor_error)
             self.refresh_model_action_button()
-            self.update_builtin_services(self._monitor_snapshot.get('builtins', {}))
-            self.refresh_custom_services()
             return
         snapshot = result["data"]
         errors = snapshot.pop("errors", {})
         self._monitor_error = errors.get("states")
-        self._service_monitor_errors = set(errors).intersection(('builtins', 'custom'))
+        if 'telemetry' in errors or self._monitor_error:
+            snapshot['telemetry'] = {}
         self._monitor_snapshot.update(snapshot)
         self.status_label.setToolTip(T('Время опроса: ') + f"{result['elapsed']:.2f} s" +
                                      ("\n" + "\n".join(errors.values()) if errors else ""))
         self._gui_diagnostics.measure('gui.monitor.render', self.render_monitor_snapshot)
 
-    def render_monitor_snapshot(self):
+    def invalidate_service_snapshot(self, section):
+        self._service_monitor.invalidate()
+        self._service_monitor_errors.add(section)
+        self.render_service_snapshot()
+        self._service_monitor.request()
+
+    def apply_service_snapshot(self):
+        result = self._service_monitor.take()
+        slow = self._service_monitor.slow()
+        if result is None:
+            if slow != self._service_monitor_slow:
+                self._service_monitor_slow = slow
+                self.render_service_snapshot()
+            return
+        self._service_monitor_slow = slow
+        self._gui_diagnostics.record('worker.services', result['elapsed'], threshold=3)
+        if result['error']:
+            self._service_monitor_errors = {'builtins', 'custom'}
+            errors = {'services': result['error']}
+        else:
+            snapshot = result['data']
+            errors = snapshot.pop('errors', {})
+            self._service_monitor_errors = set(errors).intersection(('builtins', 'custom'))
+            self._monitor_snapshot.update(snapshot)
+        self.render_service_snapshot()
+        tooltip = '\n'.join(errors.values())
+        self.custom_services_table.setToolTip(tooltip)
+        for label in self.service_labels.values():
+            label.setToolTip(tooltip)
+
+    def render_service_snapshot(self):
+        measure = self._gui_diagnostics.measure
+        measure('gui.services.builtin', self.update_builtin_services, self._monitor_snapshot.get('builtins', {}))
+        measure('gui.services.custom', self.refresh_custom_services)
+
+    def apply_resource_snapshots(self):
+        changed = False
+        for key, channel in self._resource_channels.items():
+            result = channel.take()
+            if result is None:
+                if channel.slow():
+                    warning = T('Мониторинг: медленный ответ, показаны прежние данные')
+                    if self._resource_errors.get(key) != warning:
+                        self._resource_errors[key] = warning
+                        changed = True
+                continue
+            self._gui_diagnostics.record('worker.' + key, result['elapsed'], threshold=3)
+            if result['error'] or not result['data']:
+                self._resource_errors[key] = result['error'] or T('Мониторинг: ошибка обновления')
+                changed = True
+                continue
+            self._resource_errors.pop(key, None)
+            self._monitor_snapshot[key] = result['data']
+            if key == 'gpus':
+                gpus = result['data']
+                gpu = next((row for row in gpus if row.get('index') == 0), gpus[0])
+                self.graph_gpu.add(gpu.get('gpu'))
+                self.graph_vram.maximum = max(22, float(gpu.get('vram_total', 22)) / 1024)
+                self.graph_vram.add(gpu.get('vram', 0) / 1024)
+            else:
+                ram = result['data']
+                self.graph_ram.maximum = max(1, ram.get('ram_total', 64))
+                self.graph_ram.add(ram.get('ram'))
+            changed = True
+        if changed:
+            self._gui_diagnostics.measure('gui.resources.render', self.render_resource_snapshot)
+
+    def render_resource_snapshot(self):
         snapshot = self._monitor_snapshot
-        all_gpus = snapshot.get("gpus", [])
-        gpu = next((row for row in all_gpus if row.get("index") == 0), all_gpus[0] if all_gpus else {})
-        ram = snapshot.get("ram", {})
-        if gpu:
-            self.graph_gpu.add(gpu.get('gpu'))
-            self.graph_vram.maximum=max(22,float(gpu.get('vram_total',22))/1024)
-            self.graph_vram.add(gpu.get('vram',0)/1024)
-        if ram:
-            self.graph_ram.maximum=max(1,ram.get('ram_total',64))
-            self.graph_ram.add(ram.get('ram'))
+        all_gpus = snapshot.get('gpus', [])
+        ram = snapshot.get('ram', {})
         details = [f"GPU {g['index']}: {g['gpu']:.0f}% · VRAM {g['vram']/1024:.1f}/{g['vram_total']/1024:.1f} GiB · {g['temp']:.0f}°C · {g['power']:.0f} W"
                    for g in all_gpus]
-        if not details: details = [T('Нет данных NVIDIA')]
-        details.append(f"RAM {ram.get('ram',0):.1f}/{ram.get('ram_total',0):.1f} GiB · Swap {ram.get('swap',0):.1f} GiB")
-        self.metrics_label.setText('\n'.join(details))
+        if not details:
+            details = [T('Нет данных NVIDIA')]
+        if ram:
+            details.append(f"RAM {ram.get('ram',0):.1f}/{ram.get('ram_total',0):.1f} GiB · Swap {ram.get('swap',0):.1f} GiB")
+        else:
+            details.append('RAM: —')
+        labels = {'gpus': 'GPU', 'ram': 'RAM'}
+        for key in self._resource_errors:
+            details.append(labels[key] + ': ' + T('Данные не обновлены'))
+        text = '\n'.join(details)
+        if self.metrics_label.text() != text:
+            self.metrics_label.setText(text)
+        tooltip = '\n'.join(labels[key] + ': ' + error for key, error in self._resource_errors.items())
+        if self.metrics_label.toolTip() != tooltip:
+            self.metrics_label.setToolTip(tooltip)
+
+    def render_monitor_snapshot(self):
+        snapshot = self._monitor_snapshot
         measure = self._gui_diagnostics.measure
-        measure('gui.services.builtin', self.update_builtin_services, snapshot.get("builtins", {}))
-        measure('gui.services.custom', self.refresh_custom_services)
         running=[k for k,v in snapshot.get("states", {}).items() if v.get('state')=='running' and v.get('managed')]
         self.setWindowTitle(T(f'AI Model Lab — KDE · работающих моделей: {len(running)}'))
         self.status_label.setText(T('Мониторинг: ошибка обновления') if self._monitor_error else
@@ -9570,6 +9655,9 @@ class Window(QMainWindow):
                 self.exit_requested=False; event.ignore(); return
             if self.tray: self.tray.hide()
             self._monitor.close()
+            self._service_monitor.close()
+            for channel in self._resource_channels.values():
+                channel.close()
             self._log_poller.close()
             self._agent_tool_poller.close()
             self._model_details_cache.close()
@@ -9608,6 +9696,9 @@ class Window(QMainWindow):
             self.exit_requested=True
             if self.tray: self.tray.hide()
             self._monitor.close()
+            self._service_monitor.close()
+            for channel in self._resource_channels.values():
+                channel.close()
             self._log_poller.close()
             self._agent_tool_poller.close()
             self._model_details_cache.close()
