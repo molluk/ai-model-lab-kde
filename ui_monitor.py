@@ -307,3 +307,34 @@ def instance_table_rows(states, profiles, *, auto='auto', now=None):
                   state.get('pid') or '—', uptime)
         rows.append(tuple(str(value if value is not None else '—') for value in fields))
     return rows
+
+
+def benchmark_profile_rows(profiles):
+    """Return display-only rows; never expose mutable model definitions to Qt."""
+    rows = []
+    for profile in profiles:
+        if not isinstance(profile, dict) or not profile.get('id'):
+            continue
+        alias = str(profile['id'])
+        try:
+            context = f"{int(profile.get('context', 0) or 0) // 1024}K"
+        except (ValueError, TypeError, OverflowError):
+            context = '—'
+        label = (f"{profile.get('name') or alias} · {alias} · "
+                 f"{context} · GPU {profile.get('gpu') or 'авто'} · :{profile.get('port', 8080)}")
+        rows.append((alias, label))
+    return tuple(rows)
+
+
+def collect_benchmark_profiles():
+    """Strict read: a broken config must not look like an empty model list."""
+    import json
+    import core
+
+    try:
+        data = json.loads(core.MODELS.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        data = json.loads((core.ROOT / 'models.example.json').read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or not isinstance(data.get('models'), list):
+        raise ValueError('models.json: expected a models list')
+    return benchmark_profile_rows(data['models'])

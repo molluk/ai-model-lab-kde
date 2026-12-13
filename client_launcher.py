@@ -239,6 +239,29 @@ def build_command(info, client, executable, version=None, workspace=None, networ
     raise ValueError('Неизвестный клиент: ' + str(client))
 
 
+def open_in_terminal(client, alias):
+    """Worker entry point: live preflight and detached terminal, never cached."""
+    if client not in CLIENTS:
+        raise ValueError('Неизвестный клиент: ' + str(client))
+    multi.validate_alias(alias)
+    try:
+        find_executable(client)
+    except FileNotFoundError:
+        return {'status': 'missing', 'client': client, 'alias': alias}
+    info = effective_instance(alias)
+    folder = workspace_dir()
+    terminal = shutil.which('konsole')
+    if not terminal:
+        raise FileNotFoundError('Не найдена Konsole. Для CachyOS: sudo pacman -S konsole')
+    argv = [terminal, '--noclose', '-e', sys.executable, '-u',
+            str(core.ROOT / 'client_launcher.py'), '--client', client, '--model', alias]
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    # The child performs the same runtime validation again before execution.
+    return {'status': 'opened', 'client': client, 'alias': alias,
+            'port': info['port'], 'workspace': str(folder)}
+
+
 def execute(client, alias):
     if client not in CLIENTS:
         raise ValueError('Доступно только: ' + ', '.join(CLIENTS))

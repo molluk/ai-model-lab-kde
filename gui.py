@@ -4003,6 +4003,10 @@ class Window(QMainWindow):
         self._client_probe = ui_monitor.CachedSnapshotPoller(ui_monitor.collect_client_availability, interval=30)
         self._client_availability = {}
         self._client_probe_error = None
+        self._client_launch_job = None
+        self._benchmark_profiles_poller = ui_monitor.CachedSnapshotPoller(
+            ui_monitor.collect_benchmark_profiles, interval=10)
+        self._benchmark_profiles_error = None
         self.agent_tool_busy = False
         self.proc = None
         self.benchmark_v2_buffer = ""
@@ -4135,6 +4139,7 @@ class Window(QMainWindow):
         self.monitor_result_timer.timeout.connect(self.apply_agent_tool_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_model_details_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_client_availability)
+        self.monitor_result_timer.timeout.connect(self.apply_benchmark_profiles)
         self.monitor_result_timer.start(200)
 
         self.setup_tray()
@@ -4211,6 +4216,7 @@ class Window(QMainWindow):
         self._agent_tool_poller.close()
         self._model_details_cache.close()
         self._client_probe.close()
+        self._benchmark_profiles_poller.close()
         for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer', 'gui_diag_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
@@ -4709,30 +4715,44 @@ class Window(QMainWindow):
 
     def open_model_client(self, client):
         alias = self.selected_alias()
-        if not alias:
+        if not alias or self._client_launch_job is not None:
             return
+        self.client_open_btn.setEnabled(False)
+        self.set_message(T('Подготовка запуска клиента…') + f' {client} → {alias}')
+        job = Worker(lambda: json.dumps(client_launcher.open_in_terminal(client, alias),
+                                       ensure_ascii=False), self)
+        self._client_launch_job = job
+        self.jobs.append(job)
+        job.done.connect(self.client_launch_done)
+        job.failed.connect(self.client_launch_failed)
+        job.finished.connect(self.client_launch_finished)
         try:
-            client_launcher.find_executable(client)
-        except FileNotFoundError:
+            job.start()
+        except Exception as exc:
+            self.client_launch_finished()
+            self.client_launch_failed(str(exc))
+
+    def client_launch_done(self, text):
+        result = json.loads(text)
+        client = result['client']
+        alias = result['alias']
+        if result['status'] == 'missing':
+            self.set_message(T('Клиент не найден') + ': ' + client)
             self.show_missing_client_help(client)
             return
-        try:
-            info = client_launcher.effective_instance(alias)
-            folder = client_launcher.workspace_dir()
-            terminal = shutil.which('konsole')
-            if not terminal:
-                raise FileNotFoundError(T('Не найдена Konsole. Для CachyOS: sudo pacman -S konsole'))
-            argv = [terminal, '--noclose', '-e', sys.executable, '-u',
-                    str(core.ROOT / 'client_launcher.py'), '--client', client,
-                    '--model', alias]
-            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-            self.set_message(T(f"Открываю {client} → {alias} :{info['port']} · папка {folder}"))
-        except RuntimeError as exc:
-            QMessageBox.information(self, T('Запуск клиента'),
-                                    T(f'{exc}\n\nПредпочитаемый клиент можно выбрать и сохранить без запуска модели.'))
-        except Exception as exc:
-            QMessageBox.warning(self, T('Открытие ИИ-клиента'), str(exc))
+        self.set_message(T(f"Открываю {client} → {alias} :{result['port']} · папка {result['workspace']}"))
+
+    def client_launch_failed(self, error):
+        self.set_message(T('Ошибка: ') + error)
+        QMessageBox.warning(self, T('Открытие ИИ-клиента'), error)
+
+    def client_launch_finished(self):
+        job, self._client_launch_job = self._client_launch_job, None
+        if job is not None:
+            if job in self.jobs:
+                self.jobs.remove(job)
+            job.deleteLater()
+        self.client_open_btn.setEnabled(True)
 
     def setup_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -5436,6 +5456,10 @@ class Window(QMainWindow):
         if selected:
             self.select_tree_alias(self.tree, selected)
         self.update_model_status_cells(force=True)
+        if hasattr(self, 'bench_v2_models'):
+            self._benchmark_profiles_poller.invalidate()
+            self.render_benchmark_profiles(ui_monitor.benchmark_profile_rows(self.cfg.get('models', [])))
+            self.refresh_benchmark_v2_profiles()
 
     def update_model_status_cells(self, *, force=False):
         palette = {
@@ -6826,39 +6850,53 @@ class Window(QMainWindow):
         self.test_output.setReadOnly(True)
         self.test_output.setPlaceholderText(T('Здесь будет вывод теста, результаты записываются в папку data/reports/'))
         l.addWidget(self.test_output, 1)
+        self.render_benchmark_profiles(ui_monitor.benchmark_profile_rows(self.cfg.get('models', [])))
         self.refresh_benchmark_v2_profiles()
         return w
 
     def refresh_benchmark_v2_profiles(self):
-        if not hasattr(self, 'bench_v2_models'):
+        if hasattr(self, 'bench_v2_models'):
+            self._benchmark_profiles_poller.request()
+
+    def apply_benchmark_profiles(self):
+        result = self._benchmark_profiles_poller.take()
+        if result is None:
             return
+        self._benchmark_profiles_error = result['error']
+        self._gui_diagnostics.record('worker.benchmark.profiles', result['elapsed'], threshold=3)
+        if result['error']:
+            # Retain the last valid rows and checked aliases.
+            self.bench_v2_models.setToolTip(T('Мониторинг: ошибка обновления') + '\n' + result['error'])
+            return
+        self.bench_v2_models.setToolTip(T('Можно отметить одну модель, несколько или выбрать все.'))
+        self._gui_diagnostics.measure('gui.tests.profiles', self.render_benchmark_profiles, result['data'])
+
+    def render_benchmark_profiles(self, rows):
+        if rows == getattr(self, '_benchmark_v2_profile_signature', None):
+            return
+        widget = self.bench_v2_models
         previous = {}
-        for index in range(self.bench_v2_models.count()):
-            item = self.bench_v2_models.item(index)
+        for index in range(widget.count()):
+            item = widget.item(index)
             previous[item.data(Qt.ItemDataRole.UserRole)] = item.checkState()
-        profiles = (core.config() or {}).get('models', [])
-        signature = tuple((p.get('id'), p.get('name'), p.get('context'), p.get('port'),
-                           p.get('gpu'), p.get('backend')) for p in profiles if isinstance(p, dict) and p.get('id'))
-        if signature == getattr(self, '_benchmark_v2_profile_signature', None):
-            return
-        self._benchmark_v2_profile_signature = signature
-        self.bench_v2_models.clear()
-        for profile in profiles:
-            if not isinstance(profile, dict) or not profile.get('id'):
-                continue
-            alias = str(profile['id'])
-            context = int(profile.get('context', 0) or 0)
-            label = (f"{profile.get('name') or alias} · {alias} · "
-                     f"{context // 1024}K · GPU {profile.get('gpu') or 'авто'} · :{profile.get('port', 8080)}")
+        current = widget.currentItem()
+        current_alias = current.data(Qt.ItemDataRole.UserRole) if current else None
+        position = widget.verticalScrollBar().value()
+        widget.clear()
+        for alias, label in rows:
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, alias)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(previous.get(alias, Qt.CheckState.Unchecked))
-            self.bench_v2_models.addItem(item)
-        if not self.bench_v2_models.count():
+            widget.addItem(item)
+            if alias == current_alias:
+                widget.setCurrentItem(item)
+        if not rows:
             empty = QListWidgetItem(T('Профили моделей не найдены'))
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.bench_v2_models.addItem(empty)
+            widget.addItem(empty)
+        widget.verticalScrollBar().setValue(position)
+        self._benchmark_v2_profile_signature = rows
 
     def select_all_benchmark_v2(self):
         for index in range(self.bench_v2_models.count()):
@@ -6874,6 +6912,12 @@ class Window(QMainWindow):
 
     def launch_benchmark_v2(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if self._benchmark_profiles_error:
+            QMessageBox.warning(self, T('Benchmark v2'),
+                                T('Мониторинг: ошибка обновления') + '\n' + self._benchmark_profiles_error)
+            self._benchmark_profiles_poller.invalidate()
+            self.refresh_benchmark_v2_profiles()
             return
         selected = []
         for index in range(self.bench_v2_models.count()):
@@ -9438,6 +9482,7 @@ class Window(QMainWindow):
     def refresh_status(self):
         self.refresh_agent_tools()
         self.update_client_hint()
+        self.refresh_benchmark_v2_profiles()
         if self._monitor.request(self.selected_alias()):
             self._monitor_started = time.monotonic()
             return True
@@ -9505,7 +9550,6 @@ class Window(QMainWindow):
         measure('gui.models.strata_metrics', self.update_strata_metrics)
         measure('gui.models.action', self.refresh_model_action_button)
         measure('gui.tests.instances', self.refresh_test_instances)
-        measure('gui.tests.profiles', self.refresh_benchmark_v2_profiles)
 
     def closeEvent(self,event):
         self.finish_gui_load('window_closing', restore=False)
@@ -9530,6 +9574,7 @@ class Window(QMainWindow):
             self._agent_tool_poller.close()
             self._model_details_cache.close()
             self._client_probe.close()
+            self._benchmark_profiles_poller.close()
             self.gui_diag_timer.stop()
             event.accept()
             return
@@ -9567,6 +9612,7 @@ class Window(QMainWindow):
             self._agent_tool_poller.close()
             self._model_details_cache.close()
             self._client_probe.close()
+            self._benchmark_profiles_poller.close()
             self.gui_diag_timer.stop()
             event.accept()
         elif clicked==shutdown_btn:

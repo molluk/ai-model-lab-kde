@@ -1110,5 +1110,7 @@
     "Сбросить измерения": "Reset measurements",
     "Копировать отчёт": "Copy report",
     "Тест GUI: 60 шагов, интервал 500 мс. Переключает вкладки и видимые модели, запрашивает мониторинг. Не запускает модели и не меняет профили. Ввод пользователя отменяет тест.": "GUI test: 60 steps, 500 ms interval. Switches tabs and visible models and requests monitoring. Does not launch models or edit profiles. User input cancels the test.",
-    "Запустить тест GUI": "Run GUI test"
+    "Запустить тест GUI": "Run GUI test",
+    "Подготовка запуска клиента…": "Preparing client launch…",
+    "Клиент не найден": "Client not found"
 }
