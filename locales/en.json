@@ -1045,6 +1045,7 @@
     "Cgroup содержит процессы": "Cgroup is populated",
     "Родитель потомка завершился": "Child launcher exited",
     "Отделившийся потомок оставался жив": "Detached descendant remained alive",
+    "Идентичность cgroup подтверждена": "Cgroup identity verified",
     "Не запускалась": "Not run",
     "Пройдена": "Passed",
     "Не пройдена": "Failed",

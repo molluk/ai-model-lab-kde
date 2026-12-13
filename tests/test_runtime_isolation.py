@@ -50,7 +50,7 @@ class IsolationTests(unittest.TestCase):
             self.assertIn('--', args)
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps({**data, 'same_cgroup': False}), '')
             self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'failed')
-            for key in ('launcher_exited', 'descendant_alive'):
+            for key in ('launcher_exited', 'descendant_alive', 'scope_identity_verified'):
                 for bad in ({k: v for k, v in data.items() if k != key}, {**data, key: False}):
                     run.return_value = subprocess.CompletedProcess([], 0, json.dumps(bad), '')
                     self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'failed')
@@ -71,6 +71,45 @@ class IsolationTests(unittest.TestCase):
         self.assertTrue(report['different_session'])
         self.assertTrue(report['launcher_exited'])
         self.assertTrue(report['descendant_alive'])
+
+    def test_runtime_scope_plan_is_explicit_and_pure(self):
+        token = 'b' * 32
+        argv = ['/usr/bin/llama-server', '--model', '/tmp/a b.gguf']
+        with mock.patch.object(iso.subprocess, 'run') as run:
+            with self.assertRaises(ValueError):
+                iso.runtime_scope_plan(token, argv)
+            plan = iso.runtime_scope_plan(token, argv, opted_in=True)
+            self.assertEqual(plan['unit'], 'ai-model-lab-runtime-' + token + '.scope')
+            self.assertEqual(plan['argv'][-3:], argv)
+            self.assertEqual(plan['argv'][5], '--')
+            for bad in ('../bad', 'B' * 32, '', None):
+                with self.assertRaises(ValueError):
+                    iso.runtime_scope_plan(bad, argv, opted_in=True)
+            for bad in ([], '--bad', ['--bad'], [''], ['a', None]):
+                with self.assertRaises(ValueError):
+                    iso.runtime_scope_plan(token, bad, opted_in=True)
+            run.assert_not_called()
+
+    def test_scope_identity_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            group = root / self.unit
+            group.mkdir()
+            events = group / 'cgroup.events'
+            events.write_text('populated 1\\n')
+            identity = iso.capture_scope_identity(self.unit, '/' + self.unit, root)
+            self.assertEqual(iso.scope_state(identity, root), 'populated')
+            events.write_text('populated 0\\n')
+            self.assertEqual(iso.scope_state(identity, root), 'empty')
+            self.assertEqual(iso.scope_state({**identity, 'inode': identity['inode'] + 1}, root), 'unconfirmed')
+            self.assertEqual(iso.scope_state({**identity, 'uid': identity['uid'] + 1}, root), 'unconfirmed')
+            self.assertEqual(iso.scope_state({**identity, 'boot_id': 'bad'}, root), 'unconfirmed')
+            with mock.patch.object(iso, '_boot_id', return_value='00000000-0000-0000-0000-000000000000'):
+                self.assertEqual(iso.scope_state(identity, root), 'previous_boot')
+            events.unlink()
+            self.assertEqual(iso.scope_state(identity, root), 'unconfirmed')
+            group.rmdir()
+            self.assertEqual(iso.scope_state(identity, root), 'unconfirmed')
 
     def test_install_and_gui_contract(self):
         root = Path(__file__).resolve().parents[1]

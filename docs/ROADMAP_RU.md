@@ -82,6 +82,8 @@
   проверка потомка после setsid и populated, без изменения штатного запуска.
 - [x] Усилен scope probe: живой потомок после выхода промежуточного launcher,
   проверка proc identity, bounded pipe, дополнительные результаты RU/EN.
+- [x] Подготовлен чистый opt-in Scope Launcher builder, boot/UID/device/inode
+  идентичность cgroup и консервативная проверка состояния; GUI probe проверяет контракт.
 - [ ] Runtime Recovery: реальный smoke-test scope на CachyOS, opt-in launcher
   с проверяемой идентичностью cgroup, потомки вне сессии, пробел до checkpoint,
   приватные записи, неизвестный результат POST, остановка/отмена.

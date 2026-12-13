@@ -17,6 +17,8 @@ import uuid
 
 CGROUP_ROOT = Path('/sys/fs/cgroup')
 SCOPE_RE = re.compile(r'ai-model-lab-probe-[0-9a-f]{32}\.scope\Z')
+RUNTIME_SCOPE_RE = re.compile(r'ai-model-lab-runtime-[0-9a-f]{32}\.scope\Z')
+LAUNCH_ID_RE = re.compile(r'[0-9a-f]{32}\Z')
 
 
 def unified_path(text):
@@ -31,15 +33,15 @@ def unified_path(text):
 
 
 def scope_path(raw, unit, root=CGROUP_ROOT):
-    """Accept only the exact unique probe scope, never a shared parent."""
-    if not SCOPE_RE.fullmatch(unit):
-        raise ValueError('Invalid probe scope unit')
+    """Accept only an exact AI Model Lab scope, never a shared parent."""
+    if not isinstance(unit, str) or not (SCOPE_RE.fullmatch(unit) or RUNTIME_SCOPE_RE.fullmatch(unit)):
+        raise ValueError('Invalid AI Model Lab scope unit')
     path = PurePosixPath(raw)
     if not path.is_absolute() or '..' in path.parts or str(path) != raw or path.name != unit:
         raise ValueError('Cgroup does not identify the requested probe scope')
     root = root.resolve(strict=True)
     directory = (root / str(path).lstrip('/')).resolve(strict=True)
-    if not directory.is_relative_to(root) or directory.name != unit:
+    if not directory.is_relative_to(root) or directory != root / str(path).lstrip('/') or directory.name != unit:
         raise ValueError('Cgroup escaped its expected directory')
     return directory
 
@@ -73,15 +75,82 @@ def capability():
     return report
 
 
-def scope_command(unit, argv):
-    if not SCOPE_RE.fullmatch(unit) or not argv:
-        raise ValueError('Invalid probe command')
-    # No shell, and no resource/sandbox settings that would alter GPU access.
+def _scope_argv(unit, argv):
+    if (not isinstance(argv, (list, tuple)) or not argv
+            or any(not isinstance(arg, str) or '\\x00' in arg for arg in argv)
+            or not argv[0] or argv[0].startswith('-')):
+        raise ValueError('Invalid scope command')
+    # No shell and no resource/sandbox settings that would alter GPU access.
     return ['systemd-run', '--user', '--scope', '--quiet', '--unit=' + unit, '--', *argv]
 
 
+def scope_command(unit, argv):
+    if not isinstance(unit, str) or not SCOPE_RE.fullmatch(unit):
+        raise ValueError('Invalid probe unit')
+    return _scope_argv(unit, argv)
+
+
+def runtime_scope_plan(launch_id, argv, *, opted_in=False):
+    """Pure builder for the future launcher; does not run any process.
+
+    The caller must persist launch_id before dispatch and complete a real
+    capability probe. Never fall back to a second start after uncertain dispatch.
+    """
+    if opted_in is not True:
+        raise ValueError('Experimental scope launcher requires explicit opt-in')
+    if not isinstance(launch_id, str) or not LAUNCH_ID_RE.fullmatch(launch_id):
+        raise ValueError('Invalid launch identity')
+    unit = 'ai-model-lab-runtime-' + launch_id + '.scope'
+    return {'launch_id': launch_id, 'unit': unit, 'argv': _scope_argv(unit, argv)}
+
+
+def _boot_id():
+    return str(uuid.UUID(Path('/proc/sys/kernel/random/boot_id').read_text().strip()))
+
+
+def capture_scope_identity(unit, raw, root=CGROUP_ROOT):
+    """Capture a boot-bound cgroup filesystem identity, not process ownership."""
+    directory = scope_path(raw, unit, root)
+    stat = directory.stat()
+    if not directory.is_dir() or stat.st_ino <= 0:
+        raise ValueError('Invalid cgroup directory')
+    return {'unit': unit, 'cgroup': raw, 'boot_id': _boot_id(),
+            'uid': os.getuid(), 'device': stat.st_dev, 'inode': stat.st_ino}
+
+
+def scope_state(identity, root=CGROUP_ROOT):
+    """Read-only identity check: uncertainty must never mean an empty scope.
+
+    A missing directory is ambiguous, as is a reused path. This is not
+    authorization to stop a scope, release a port or adopt a process.
+    """
+    try:
+        if not isinstance(identity, dict) or type(identity.get('uid')) is not int:
+            return 'unconfirmed'
+        if identity['uid'] != os.getuid():
+            return 'unconfirmed'
+        recorded_boot = identity['boot_id']
+        if str(uuid.UUID(recorded_boot)) != recorded_boot:
+            return 'unconfirmed'
+        if recorded_boot != _boot_id():
+            return 'previous_boot'
+        if (type(identity.get('device')) is not int or identity['device'] < 0
+                or type(identity.get('inode')) is not int or identity['inode'] <= 0):
+            return 'unconfirmed'
+        current = capture_scope_identity(identity['unit'], identity['cgroup'], root)
+        if current != identity:
+            return 'unconfirmed'
+        directory = scope_path(identity['cgroup'], identity['unit'], root)
+        active = populated(directory)
+        if capture_scope_identity(identity['unit'], identity['cgroup'], root) != identity:
+            return 'unconfirmed'
+        return 'populated' if active else 'empty'
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return 'unconfirmed'
+
+
 PROBE_FIELDS = ('same_cgroup', 'different_session', 'populated',
-                'launcher_exited', 'descendant_alive')
+                'launcher_exited', 'descendant_alive', 'scope_identity_verified')
 
 
 def _process_snapshot(pid):
@@ -134,12 +203,14 @@ def _child(unit):
     """Inspect a live detached descendant after its own launcher exits."""
     own = unified_path(Path('/proc/self/cgroup').read_text())
     directory = scope_path(own, unit)
+    identity = capture_scope_identity(unit, own)
     child = _detached_child_snapshot()
     report = {'same_cgroup': child['cgroup'] == own,
               'different_session': child['different_session'],
               'launcher_exited': child['launcher_exited'],
               'descendant_alive': child['descendant_alive'],
-              'populated': populated(directory)}
+              'populated': populated(directory),
+              'scope_identity_verified': scope_state(identity) == 'populated'}
     print(json.dumps(report))
     return 0 if all(report.values()) else 1
 
