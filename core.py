@@ -20,6 +20,8 @@ import time
 import urllib.request
 import uuid
 
+import runtime_isolation
+
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
 DATA = ROOT / 'data'
@@ -251,6 +253,14 @@ def pending_launch(path):
     token = intent.get('launch_id')
     if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{32}', token):
         raise ValueError('Invalid local launch journal')
+    if 'scope_unit' in intent:
+        # Scope intents cannot be resolved by a legacy PID record alone.
+        if intent['scope_unit'] != runtime_isolation.runtime_scope_unit(token):
+            raise ValueError('Invalid scope launch journal')
+        current_boot = boot_id()
+        if current_boot and intent.get('boot_id') and current_boot != intent['boot_id']:
+            return None
+        return intent
     record = runtime_record(path)
     if record.get('launch_id') == token and record.get('pid') and record.get('ticks'):
         return None
@@ -265,19 +275,74 @@ def runtime_revision(value):
                                      separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def begin_local_launch(path, *, port=None):
-    """Caller holds lifecycle lock. Record intention before Popen."""
+def _prepare_launch(path):
     if pending_launch(path):
         raise RuntimeError('Неподтверждённый предыдущий запуск; проверь Runtime Recovery')
     require_empty_session(runtime_record(path))
-    token = uuid.uuid4().hex
-    atomic_json(launch_journal(path), {
+    return uuid.uuid4().hex
+
+
+def _launch_intent(path, token, port):
+    return {
         'launch_id': token, 'boot_id': boot_id(), 'port': port,
         'prior_revision': runtime_revision(runtime_record(path)),
         'created_at': dt.datetime.now().isoformat(),
         'launcher_pid': os.getpid(), 'launcher_ticks': start_ticks(os.getpid()),
-    })
+    }
+
+
+def begin_local_launch(path, *, port=None):
+    """Caller holds lifecycle lock. Record intention before Popen."""
+    token = _prepare_launch(path)
+    atomic_json(launch_journal(path), _launch_intent(path, token, port))
     return token
+
+
+def begin_scope_launch(path, argv, *, port=None, opted_in=False):
+    """Prepare a private scope intent before dispatch; caller holds lifecycle lock.
+
+    Internal experimental API. Does not spawn anything and must not be wired
+    into normal launch until the platform and recovery contracts are tested.
+    """
+    if opted_in is not True:
+        raise ValueError('Scope launch requires explicit opt-in')
+    if port is not None and (type(port) is not int or not 1024 <= port <= 65535):
+        raise ValueError('Invalid scope launch port')
+    token = _prepare_launch(path)
+    plan = runtime_isolation.runtime_scope_plan(token, argv, opted_in=True)
+    intent = _launch_intent(path, token, port)
+    if not intent['boot_id']:
+        raise RuntimeError('Current boot identity unavailable')
+    # No command line or environment in the scope journal.
+    atomic_json(launch_journal(path), {**intent, 'scope_unit': plan['unit']})
+    return plan
+
+
+def checkpoint_scope_launch(path, token, pid):
+    """Persist the observed scope identity, not authorization to adopt it.
+
+    Caller holds lifecycle lock; the PID must come from the future launcher.
+    A scope intent remains pending even after this checkpoint.
+    """
+    intent = pending_launch(path)
+    boot = boot_id()
+    if (not intent or intent.get('launch_id') != token or not boot
+            or intent.get('boot_id') != boot
+            or intent.get('scope_unit') != runtime_isolation.runtime_scope_unit(token)
+            or core_scope_prior_changed(path, intent)):
+        raise RuntimeError('Scope launch journal changed or is invalid')
+    identity = runtime_isolation.capture_process_scope(pid, intent['scope_unit'])
+    if identity['boot_id'] != boot:
+        raise RuntimeError('Scope boot identity changed')
+    old = intent.get('scope_identity')
+    if old is not None and old != identity:
+        raise RuntimeError('Scope checkpoint already has a different identity')
+    atomic_json(launch_journal(path), {**intent, 'scope_identity': identity})
+    return identity
+
+
+def core_scope_prior_changed(path, intent):
+    return runtime_revision(runtime_record(path)) != intent.get('prior_revision')
 
 
 def checkpoint_local_launch(path, token, candidate):
@@ -285,6 +350,8 @@ def checkpoint_local_launch(path, token, candidate):
     journal = launch_journal(path)
     intent = runtime_record(journal)
     boot = boot_id()
+    if 'scope_unit' in intent:
+        raise RuntimeError('Scope launch requires a separate checkpoint')
     pid = int(candidate['pid'])
     if (intent.get('launch_id') != token or not boot or intent.get('boot_id') != boot
             or candidate.get('launch_id') != token or pid < 2
@@ -349,7 +416,10 @@ def require_empty_session(meta):
 
 def finish_local_launch(path, token):
     journal = launch_journal(path)
-    if runtime_record(journal).get('launch_id') == token:
+    intent = runtime_record(journal)
+    if intent.get('launch_id') == token:
+        if 'scope_unit' in intent:
+            raise RuntimeError('Scope launch reservation requires separate recovery')
         journal.unlink(missing_ok=True)
 
 

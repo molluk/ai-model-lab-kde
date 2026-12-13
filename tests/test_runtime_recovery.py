@@ -142,6 +142,59 @@ class RecoveryInventoryTests(unittest.TestCase):
                 multi.check_local_journals('new', 8091)
             multi.check_local_journals('new', 8092)
 
+    def test_scope_intent_reserves_alias_and_port_without_spawning(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(multi, 'INSTANCES', Path(td)), mock.patch.object(core, 'DATA', Path(td) / 'builtin'), mock.patch.object(custom_services, 'STATE_DIR', Path(td) / 'custom'):
+            path = multi.meta_path('scope')
+            with mock.patch.object(core.subprocess, 'Popen') as spawn:
+                with self.assertRaises(ValueError):
+                    core.begin_scope_launch(path, ['/bin/true'])
+                self.assertFalse(core.launch_journal(path).exists())
+                plan = core.begin_scope_launch(path, ['/bin/true', 'private-argument'], port=8091, opted_in=True)
+                spawn.assert_not_called()
+            intent = core.pending_launch(path)
+            self.assertEqual(intent['scope_unit'], plan['unit'])
+            self.assertNotIn('private-argument', str(intent))
+            self.assertNotIn('argv', intent)
+            with self.assertRaisesRegex(RuntimeError, 'неподтверждённый запуск'):
+                multi.check_local_journals('other', 8091)
+            multi.check_local_journals('other', 8092)
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                core.finish_local_launch(path, plan['launch_id'])
+            with self.assertRaisesRegex(RuntimeError, 'separate checkpoint'):
+                core.checkpoint_local_launch(path, plan['launch_id'], {})
+            self.assertEqual(runtime_recovery.inventory(), [
+                {'kind': 'model', 'id': 'scope', 'state': 'scope_pending', 'scope_state': 'unconfirmed'}])
+            self.assertTrue(runtime_recovery.unresolved(runtime_recovery.inventory()))
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                runtime_recovery.resolution_plan('model', 'scope')
+            # A matching legacy record must not hide the pending scope.
+            core.atomic_json(path, {'launch_id': plan['launch_id'], 'pid': 123, 'ticks': 42})
+            self.assertIsNotNone(core.pending_launch(path))
+
+    def test_scope_checkpoint_is_diagnostic_only(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)), mock.patch.object(multi, 'INSTANCES', Path(td) / 'instances'), mock.patch.object(custom_services, 'STATE_DIR', Path(td) / 'custom'):
+            path = core.pid_file('office')
+            plan = core.begin_scope_launch(path, ['/bin/true'], opted_in=True)
+            token = plan['launch_id']
+            identity = {'unit': plan['unit'], 'boot_id': core.boot_id(), 'uid': 1000, 'device': 1, 'inode': 42, 'cgroup': '/' + plan['unit']}
+            with mock.patch.object(core.runtime_isolation, 'capture_process_scope', return_value=identity) as capture:
+                self.assertEqual(core.checkpoint_scope_launch(path, token, 123), identity)
+                capture.assert_called_once_with(123, plan['unit'])
+                with self.assertRaises(RuntimeError):
+                    core.checkpoint_scope_launch(path, '0' * 32, 123)
+                capture.return_value = {**identity, 'inode': 43}
+                with self.assertRaisesRegex(RuntimeError, 'different identity'):
+                    core.checkpoint_scope_launch(path, token, 123)
+            self.assertFalse(path.exists())
+            self.assertEqual(core.pending_launch(path)['scope_identity'], identity)
+            for state in ('populated', 'empty', 'unconfirmed'):
+                with mock.patch.object(core.runtime_isolation, 'scope_state', return_value=state):
+                    rows = runtime_recovery.inventory()
+                    self.assertEqual(rows[0]['scope_state'], state)
+                    self.assertEqual(runtime_recovery.unresolved(rows), rows)
+            with mock.patch.object(core, 'boot_id', return_value='other-boot'):
+                self.assertIsNone(core.pending_launch(path))
+
     def test_ui_and_installer_contract(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / 'gui.py').read_text(encoding='utf-8')

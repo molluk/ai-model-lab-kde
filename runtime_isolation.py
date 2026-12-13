@@ -90,6 +90,12 @@ def scope_command(unit, argv):
     return _scope_argv(unit, argv)
 
 
+def runtime_scope_unit(launch_id):
+    if not isinstance(launch_id, str) or not LAUNCH_ID_RE.fullmatch(launch_id):
+        raise ValueError('Invalid launch identity')
+    return 'ai-model-lab-runtime-' + launch_id + '.scope'
+
+
 def runtime_scope_plan(launch_id, argv, *, opted_in=False):
     """Pure builder for the future launcher; does not run any process.
 
@@ -98,9 +104,7 @@ def runtime_scope_plan(launch_id, argv, *, opted_in=False):
     """
     if opted_in is not True:
         raise ValueError('Experimental scope launcher requires explicit opt-in')
-    if not isinstance(launch_id, str) or not LAUNCH_ID_RE.fullmatch(launch_id):
-        raise ValueError('Invalid launch identity')
-    unit = 'ai-model-lab-runtime-' + launch_id + '.scope'
+    unit = runtime_scope_unit(launch_id)
     return {'launch_id': launch_id, 'unit': unit, 'argv': _scope_argv(unit, argv)}
 
 
@@ -159,6 +163,20 @@ def _process_snapshot(pid):
     stat = (base / 'stat').read_text().rsplit(')', 1)[1].split()
     return (stat[0], int(stat[1]), int(stat[19]),
             unified_path((base / 'cgroup').read_text()))
+
+
+def capture_process_scope(pid, unit, root=CGROUP_ROOT):
+    """Read membership of a live process twice; no signals or ownership claim."""
+    if type(pid) is not int or pid <= 1 or not isinstance(unit, str) or not RUNTIME_SCOPE_RE.fullmatch(unit):
+        raise ValueError('Invalid runtime process scope')
+    before = _process_snapshot(pid)
+    identity = capture_scope_identity(unit, before[3], root)
+    if scope_state(identity, root) != 'populated':
+        raise RuntimeError('Runtime scope is not confirmed populated')
+    after = _process_snapshot(pid)
+    if before[0] in ('Z', 'X', 'x') or after[0] in ('Z', 'X', 'x') or before[2:] != after[2:]:
+        raise RuntimeError('Runtime process identity changed')
+    return identity
 
 
 def _detached_child_snapshot():

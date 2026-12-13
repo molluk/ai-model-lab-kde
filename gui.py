@@ -5526,19 +5526,25 @@ class Window(QMainWindow):
             note = QLabel(T('Диагностика не меняет процессы. Восстановление записи или снятие резерва требует проверки и подтверждения.'))
             note.setWordWrap(True)
             layout.addWidget(note)
-            table = QTableWidget(len(rows), 6)
-            table.setHorizontalHeaderLabels([T('Тип'), 'ID', T('Статус'), 'PID', T('Оставшиеся PID'), T('Ошибка')])
+            table = QTableWidget(len(rows), 7)
+            table.setHorizontalHeaderLabels([T('Тип'), 'ID', T('Статус'), 'PID', T('Оставшиеся PID'), T('Состояние scope'), T('Ошибка')])
             labels = {'owned': T('Владение подтверждено'), 'stopped': T('Остановлен'),
                       'not_verified': T('Владение не подтверждено'),
                       'launch_unconfirmed': T('Неподтверждённый запуск'),
                       'unconfirmed': T('Состояние runtime неизвестно'),
                       'record_error': T('Ошибка runtime-записи'),
-                      'session_remaining': T('Остались процессы сессии')}
+                      'session_remaining': T('Остались процессы сессии'),
+                      'scope_pending': T('Резерв scope сохранён')}
+            scope_labels = {'populated': T('Cgroup содержит процессы'),
+                            'empty': T('Cgroup пуста'),
+                            'previous_boot': T('Предыдущая загрузка ОС'),
+                            'unconfirmed': T('Не подтверждена')}
             kinds = {'model': T('Модель'), 'service': T('Сервис'), 'custom': T('Пользовательский сервис')}
             for index, row in enumerate(rows):
                 values = [kinds.get(row['kind'], row['kind']), row['id'],
                           labels.get(row['state'], row['state']), row.get('pid', ''),
-                          ', '.join(map(str, row.get('remaining_pids', []))), row.get('error', '')]
+                          ', '.join(map(str, row.get('remaining_pids', []))),
+                          scope_labels.get(row.get('scope_state'), ''), row.get('error', '')]
                 for column, value in enumerate(values):
                     table.setItem(index, column, QTableWidgetItem(str(value)))
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -5560,6 +5566,10 @@ class Window(QMainWindow):
             table.itemSelectionChanged.connect(lambda: action.setEnabled(
                 table.currentRow() >= 0 and rows[table.currentRow()]['state'] == 'launch_unconfirmed'))
             layout.addWidget(action)
+            if any(row['state'] == 'scope_pending' for row in rows):
+                scope_note = QLabel(T('Резерв scope пока доступен только для диагностики; автоматическое восстановление отключено.'))
+                scope_note.setWordWrap(True)
+                layout.addWidget(scope_note)
             layout.addWidget(btn(T('Закрыть'), dialog.accept))
             dialog.exec()
             if selected:

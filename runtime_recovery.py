@@ -7,6 +7,7 @@ from pathlib import Path
 import core
 import multi
 import custom_services
+import runtime_isolation
 
 BUILTINS = ('llama', 'office', 'dreamteam', 'comfy', 'webui')
 
@@ -27,7 +28,14 @@ def inventory():
             meta = core.runtime_record(path)
             pending = core.pending_launch(path)
             if pending:
-                row['state'] = 'launch_unconfirmed'
+                if 'scope_unit' in pending:
+                    row['state'] = 'scope_pending'
+                    identity = pending.get('scope_identity')
+                    row['scope_state'] = 'unconfirmed'
+                    if isinstance(identity, dict) and identity.get('unit') == pending['scope_unit'] and identity.get('boot_id') == pending.get('boot_id'):
+                        row['scope_state'] = runtime_isolation.scope_state(identity)
+                else:
+                    row['state'] = 'launch_unconfirmed'
             elif not meta:
                 return
             elif meta.get('backend_kind') == 'strata-cli' and multi.launch_reserved(meta):
@@ -75,7 +83,7 @@ def inventory():
 
 
 def unresolved(rows):
-    return [row for row in rows if row['state'] in ('launch_unconfirmed', 'unconfirmed', 'record_error', 'session_remaining')]
+    return [row for row in rows if row['state'] in ('launch_unconfirmed', 'unconfirmed', 'record_error', 'session_remaining', 'scope_pending')]
 
 
 def _target(kind, ident):
@@ -97,6 +105,8 @@ def _plan(kind, ident, path, verify):
     intent = core.pending_launch(path)
     if not intent:
         raise RuntimeError('No unresolved local launch journal')
+    if 'scope_unit' in intent:
+        raise RuntimeError('Scope launch requires separate recovery; reservation retained')
     candidate = intent.get('candidate')
     boot = core.boot_id()
     if not isinstance(candidate, dict) or not boot or intent.get('boot_id') != boot:
