@@ -4143,7 +4143,9 @@ class Window(QMainWindow):
     def protected_log_paths(self):
         paths = []
         try:
-            for state in multi.active_instances().values():
+            for state in multi.all_states().values():
+                if not (state.get('managed') and state.get('alive')) and not multi.launch_reserved(state):
+                    continue
                 for key in ('log','engine_log'):
                     if state.get(key):
                         paths.append(state[key])
@@ -4779,13 +4781,36 @@ class Window(QMainWindow):
         layout.addWidget(QLabel(str(path)))
         view = QPlainTextEdit()
         view.setReadOnly(True)
-        size = path.stat().st_size
-        with path.open('rb') as stream:
-            if size > 2_000_000:
-                stream.seek(-2_000_000, 2)
-            content = stream.read().decode('utf-8', 'replace')
-        view.setPlainText((T('Показаны последние 2 МБ (файл больше 2 МБ).\n\n') if size > 2_000_000 else '') + content)
-        view.moveCursor(QTextCursor.MoveOperation.End)
+        stamp = None
+        def refresh_log():
+            nonlocal stamp
+            try:
+                with path.open('rb') as stream:
+                    import os
+                    info = os.fstat(stream.fileno())
+                    signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                    if signature == stamp:
+                        return
+                    if info.st_size > 2_000_000:
+                        stream.seek(info.st_size - 2_000_000)
+                    content = stream.read(2_000_000).decode('utf-8', 'replace')
+                bar = view.verticalScrollBar()
+                previous = bar.value()
+                follow = stamp is None or previous == bar.maximum()
+                view.setPlainText((T('Показаны последние 2 МБ (файл больше 2 МБ).\n\n') if info.st_size > 2_000_000 else '') + content)
+                if follow:
+                    view.moveCursor(QTextCursor.MoveOperation.End)
+                else:
+                    bar.setValue(previous)
+                stamp = signature
+            except OSError as exc:
+                view.setPlainText(str(exc))
+                stamp = None
+        refresh_log()
+        timer = QTimer(dialog)
+        timer.timeout.connect(refresh_log)
+        timer.start(1500)
+        dialog.finished.connect(timer.stop)
         layout.addWidget(view, 1)
         row = QHBoxLayout()
         row.addWidget(btn(T('Открыть файл внешним редактором'), lambda: self.open_url(path.as_uri())))

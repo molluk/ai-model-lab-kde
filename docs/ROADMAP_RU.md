@@ -179,3 +179,7 @@ Markdown-only Skills; назначения через существующий G
 - [x] Упрощены штатные пресеты: Studio Full, Studio Research, Studio Career.
   Явная очистка точных старых составов с резервной копией и readback;
   роли и Skills сохраняются. Новые тесты добавлены, не прогнаны.
+
+- [x] STRATA native launch: file-backed stdout вместо ожидания EOF пайпа,
+  live log, heartbeat/PID/exit, ошибка запуска в журнале; автообновление окна.
+  Три локальных теста helper с реальными процессами; реальный STRATA требует приёмки.

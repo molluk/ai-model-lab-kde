@@ -1,0 +1,76 @@
+"""File-backed capture for long-running STRATA CLI commands (Linux)."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+MAX_STDOUT = 8 * 1024 * 1024
+
+
+def run_logged(cmd, *, env, timeout, log_path):
+    """Mirror stdout to the live log, keeping stderr out of the JSON parser.
+
+    Wait for the direct CLI, not EOF from pipes inherited by detached runtimes.
+    A timeout terminates only the CLI; runtime ownership remains unresolved.
+    """
+    if timeout <= 0:
+        raise ValueError('STRATA timeout must be positive')
+    with Path(log_path).open('ab', buffering=0) as log, tempfile.TemporaryFile() as stdout:
+        start = time.monotonic()
+        process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=stdout,
+                                   stderr=log, env=env)
+        captured = bytearray()
+        truncated = False
+
+        def note(message):
+            log.write(('\n[AI Model Lab] ' + message + '\n').encode('utf-8'))
+
+        def drain():
+            nonlocal truncated
+            # pread does not change the open-file offset shared with the child.
+            size = os.fstat(stdout.fileno()).st_size
+            while len(captured) < min(size, MAX_STDOUT):
+                chunk = os.pread(stdout.fileno(), min(65536, MAX_STDOUT - len(captured)), len(captured))
+                if not chunk:
+                    break
+                captured.extend(chunk)
+                log.write(chunk)
+            if size > MAX_STDOUT and not truncated:
+                truncated = True
+                note('CLI stdout exceeds capture limit; response cannot be verified')
+
+        try:
+            note(f'STRATA CLI PID={process.pid}; timeout={timeout:g}s')
+            next_note = start + 15
+            while True:
+                drain()
+                code = process.poll()
+                if code is not None:
+                    break
+                now = time.monotonic()
+                if now >= start + timeout:
+                    note(f'CLI timeout after {timeout:g}s; runtime status is unconfirmed')
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                if now >= next_note:
+                    note(f'Waiting for CLI ({int(now - start)}s); runtime readiness not yet confirmed')
+                    next_note = now + 15
+                try:
+                    process.wait(timeout=min(1, start + timeout - now))
+                except subprocess.TimeoutExpired:
+                    pass
+            drain()
+            note(f'CLI exited: code={code}; elapsed={time.monotonic() - start:.1f}s')
+            if truncated:
+                raise RuntimeError('STRATA CLI stdout exceeds capture limit; runtime unconfirmed')
+            return subprocess.CompletedProcess(cmd, code, captured.decode('utf-8', 'replace'), None)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    note('CLI did not exit after timeout; runtime status is unconfirmed')
+            drain()

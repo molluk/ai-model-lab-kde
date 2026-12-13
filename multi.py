@@ -487,8 +487,6 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
             raise RuntimeError("STRATA: запись запуска была заменена")
         meta = {**meta, "launch_unconfirmed": True}
         payload, output, code = backend_manager.strata_cli_call(backend, args, timeout=1830, log_path=log)
-        with log.open("a", encoding="utf-8") as stream:
-            stream.write(output)
         if (code or not payload.get("ok") or payload.get("profile") != profile_id
                 or payload.get("name") != preset or payload.get("reused") is not False
                 or payload.get("serving") is False):
@@ -514,6 +512,11 @@ def _launch_strata_native(alias, profile, backend, port, gpu):
         return f"✅ {alias}: STRATA runtime={profile_id}, порт={port}, лог={engine_log or log}"
     except Exception as exc:
         record_if_current(alias, meta, state="error", launch_pending=False, error=str(exc))
+        try:
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write("\n[AI Model Lab] Launch failed: " + str(exc) + "\n")
+        except OSError:
+            pass
         raise RuntimeError(f"{exc}; лог={log}; пресет={preset}") from exc
 
 

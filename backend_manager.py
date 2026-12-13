@@ -14,6 +14,7 @@ import shutil
 import subprocess
 
 import core
+import strata_process
 
 DEFAULT_BACKEND_ID = "upstream"
 DEFAULT_SERVER_BIN = "~/llama.cpp/build/bin/llama-server"
@@ -386,11 +387,7 @@ def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0, lo
                                 text=True, errors="replace", timeout=timeout,
                                 check=False, env=env)
     else:
-        # Keep stderr live during a long load, stdout machine-readable.
-        with Path(log_path).open("ab", buffering=0) as stream:
-            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=stream, text=True, errors="replace",
-                                    timeout=timeout, check=False, env=env)
+        result = strata_process.run_logged(cmd, env=env, timeout=timeout, log_path=log_path)
     output = (result.stdout or "") + (result.stderr or "")
     payload = _strata_json_payload(result.stdout or "")
     if payload is None:
