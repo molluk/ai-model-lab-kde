@@ -227,10 +227,10 @@ class CachedSnapshotPoller:
         self.generation += 1
         self.next_due = 0
 
-    def request(self):
+    def request(self, *args):
         if self.clock() < self.next_due:
             return False
-        if not self.poller.request():
+        if not self.poller.request(*args):
             return False
         self.requested_generation = self.generation
         return True

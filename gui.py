@@ -41,6 +41,7 @@ import core
 import ui_monitor
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
+from model_details import ModelDetailsCache
 import multi
 import backend_manager
 import model_catalog
@@ -3998,6 +3999,7 @@ class Window(QMainWindow):
         self._agent_tool_states = {}
         self._agent_tool_error = None
         self._agent_tool_signature = None
+        self._model_details_cache = ModelDetailsCache()
         self.agent_tool_busy = False
         self.proc = None
         self.benchmark_v2_buffer = ""
@@ -4128,6 +4130,7 @@ class Window(QMainWindow):
         self.monitor_result_timer.timeout.connect(self.apply_monitor_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_log_tail)
         self.monitor_result_timer.timeout.connect(self.apply_agent_tool_snapshot)
+        self.monitor_result_timer.timeout.connect(self.apply_model_details_snapshot)
         self.monitor_result_timer.start(200)
 
         self.setup_tray()
@@ -4202,6 +4205,7 @@ class Window(QMainWindow):
         self._monitor.close()
         self._log_poller.close()
         self._agent_tool_poller.close()
+        self._model_details_cache.close()
         for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer', 'gui_diag_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
@@ -5470,58 +5474,59 @@ class Window(QMainWindow):
         self.refresh_client_network_button()
         self.update_strata_metrics()
 
+    def apply_model_details_snapshot(self):
+        if self._model_details_cache.poll():
+            self._gui_diagnostics.measure('gui.models.details', self.render_selected_model)
+
     def render_selected_model(self):
         p = self.selected_model_profile()
+        cache = self._model_details_cache
         if not p:
+            cache.select(None, None)
             if hasattr(self, 'model_info'):
-                self.model_info.setPlainText(T('Выбери модель внутри папки.'))
-            if hasattr(self, 'model_action_btn'):
-                self.model_action_btn.setEnabled(False)
-            self.refresh_client_network_button()
+                content = T('Выбери модель внутри папки.')
+                if self.model_info.toPlainText() != content:
+                    self.model_info.setPlainText(content)
             return
-        if hasattr(self, 'model_action_btn'):
-            self.model_action_btn.setEnabled(True)
+        # Include the entire saved profile and relevant settings. Copy via
+        # JSON to keep mutable GUI configuration out of the worker.
+        key = json.dumps([p, self.cfg.get('model_root'),
+                          self.settings_data.get('backends'),
+                          self.settings_data.get('server_bin')], sort_keys=True)
+        if key != cache.key:
+            cache.select(key, json.loads(key)[0])
+        else:
+            cache.request()
         path = str(p.get('path') or p.get('match') or '—')
-        presence = T('Путь проверяется при запуске')
+        presence = T('Ожидается проверка')
         state = self._monitor_snapshot.get("states", {}).get(p['id'], {})
-        selected_backend = None
+        details = cache.data or {}
+        backend = details.get('backend') or {}
+        backend_label = state.get('backend_name') or backend.get('name')
+        backend_id = state.get('backend_id') or backend.get('id')
+        server_bin = state.get('backend_bin') or backend.get('server_bin')
+        backend_line = f"Backend: {backend_label or '—'} ({backend_id or '—'})\n"
+        backend_line += f"Server: {server_bin or '—'}\n"
         kv_display = str(p.get('cache_type_k','q8_0')) + ' / ' + str(p.get('cache_type_v','q8_0'))
-        try:
-            selected_backend = backend_manager.resolve(profile=p)
-            if selected_backend.get('kind') == 'llama' and p.get('path'):
-                target = core.model_root() / p['path']
-                path = str(target)
-                presence = T('✓ GGUF найден') if target.is_file() else T('⚠ Проверить GGUF')
-            if selected_backend.get('kind') == 'strata':
-                try:
-                    path = str(backend_manager.strata_config(p))
-                    presence = 'Legacy STRATA config: OK'
-                except Exception as exc:
-                    path, presence = str(exc), 'Legacy STRATA config: check'
-            elif selected_backend.get('kind') == 'strata-cli':
-                try:
-                    model_path = backend_manager.strata_model_path(p)
-                    path = str(model_path)
-                    presence = '✓ STRATA model found'
-                except Exception as exc:
-                    path, presence = str(exc), '⚠ STRATA model: check'
-            backend_label = state.get('backend_name') or selected_backend['name']
-            backend_id = state.get('backend_id') or selected_backend['id']
-            backend_line = f"Backend: {backend_label} ({backend_id})\n"
-            backend_line += f"Server: {state.get('backend_bin') or selected_backend['server_bin']}\n"
-            if selected_backend.get('kind') in ('strata', 'strata-cli'):
-                kv_display = T('Из конфигурации STRATA')
-            if selected_backend.get('kind') == 'strata-cli':
-                runtime_label = state.get('strata_profile') or p.get('strata_profile') or (
-                    T('Нативный launch') if p.get('strata_launch') else 'auto-discovery')
-                backend_line += f"STRATA runtime profile: {runtime_label}\n"
-                if p.get('strata_launch'):
-                    s=backend_manager.strata_launch_settings(p)
-                    kv_display = s['kv'].upper() + ' (' + T('профиль') + ')'
-                    backend_line += f"STRATA: {s['family']} / {s['model']} · effort={s['effort']} · KV={s['kv']} · PLE={s['ple']}\n"
-                    backend_line += f"MTP={s['mtp']} · Vision={s['vision']} · Loop={s['loop']} · Reserve={s['vram_reserve']} MiB\n"
-        except Exception as exc:
-            backend_line = T('Ошибка backend: ') + str(exc) + '\n'
+        if details:
+            path = details['path']
+            presence = T(details['presence'])
+        if backend.get('kind') in ('strata', 'strata-cli'):
+            kv_display = T('Из конфигурации STRATA')
+        if backend.get('kind') == 'strata-cli':
+            runtime_label = state.get('strata_profile') or p.get('strata_profile') or (
+                T('Нативный launch') if p.get('strata_launch') else 'auto-discovery')
+            backend_line += f"STRATA runtime profile: {runtime_label}\n"
+            launch = details.get('launch')
+            if launch:
+                kv_display = launch['kv'].upper() + ' (' + T('профиль') + ')'
+                backend_line += f"STRATA: {launch['family']} / {launch['model']} · effort={launch['effort']} · KV={launch['kv']} · PLE={launch['ple']}\n"
+                backend_line += f"MTP={launch['mtp']} · Vision={launch['vision']} · Loop={launch['loop']} · Reserve={launch['vram_reserve']} MiB\n"
+        error = cache.error or details.get('backend_error')
+        if error:
+            backend_line += T('Ошибка backend: ') + error + '\n'
+            if cache.error:
+                presence = T('Мониторинг: ошибка обновления')
         purpose_display = T(p.get('purpose', '—'))
         content = T(f"{p['name']}\n\nНазначение: {purpose_display}\n"
             f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\n{backend_line}Контекст: {int(p['context']):,} токенов\n"
@@ -9494,6 +9499,7 @@ class Window(QMainWindow):
             self._monitor.close()
             self._log_poller.close()
             self._agent_tool_poller.close()
+            self._model_details_cache.close()
             self.gui_diag_timer.stop()
             event.accept()
             return
@@ -9529,6 +9535,7 @@ class Window(QMainWindow):
             self._monitor.close()
             self._log_poller.close()
             self._agent_tool_poller.close()
+            self._model_details_cache.close()
             self.gui_diag_timer.stop()
             event.accept()
         elif clicked==shutdown_btn:
