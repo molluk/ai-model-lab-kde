@@ -3524,8 +3524,9 @@ class TeamBuilderDialog(QDialog):
         self.search = QLineEdit()
         self.search.setPlaceholderText(T('Поиск команд'))
         layout.addWidget(self.search)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels([T('Название'), T('Агенты'), 'Skills', T('Отсутствует')])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels([T('Название'), T('Агенты'), 'Skills', T('Отсутствует'),
+                                              T('Не хватает штатных ролей')])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -3595,7 +3596,8 @@ class TeamBuilderDialog(QDialog):
             row = self.table.rowCount()
             self.table.insertRow(row)
             missing = len(status["missing_roles"]) + len(status["hidden_roles"]) + len(status["missing_skills"])
-            for col, value in enumerate((team["name"], str(status["members"]), str(len(status["skills"])), str(missing))):
+            for col, value in enumerate((team["name"], str(status["members"]), str(len(status["skills"])), str(missing),
+                                         str(len(status["missing_roster"])) if status["career_audit_required"] else '—')):
                 self.table.setItem(row, col, QTableWidgetItem(value))
             if previous and previous["name"] == team["name"]:
                 self.table.selectRow(row)
@@ -3697,10 +3699,16 @@ class TeamBuilderDialog(QDialog):
     def full_roster(self):
         if self.snapshot is None:
             return
-        team = self.selected()
-        extra = [team["name"]] if team and skill_manager.is_development_team(self.snapshot, team) else []
-        if self.confirmed(T('Добавить все 19 штатных ролей во все команды разработки? Оркестратор будет первым, остальные получат задачи только по необходимости. Пользовательские роли сохранятся.')):
-            self.run_job(lambda: skill_manager.enable_full_roster(extra), self.refresh)
+        if self.confirmed(T('Развернуть полный состав: установить штатные Skills, создать недостающие роли, назначить Skills, дополнить команды разработки и создать Studio Android Full? Будут настроены лимит Skills и один LLM-запрос. Старые роли, модели и пользовательские Skills сохранятся.')):
+            self.run_job(skill_manager.apply_studio_profiles, self.full_roster_done)
+
+    def full_roster_done(self, report):
+        readiness = report.get("readiness", {})
+        if report.get("status") != "complete" or not readiness.get("ready"):
+            QMessageBox.warning(self, 'Skills', T('Развёртывание выполнено частично. Проверь отчёт: отсутствующие роли, Skills или ограничения.'))
+        else:
+            QMessageBox.information(self, 'Skills', T('Studio Android Full готова. Выбери эту команду для новой сессии DreamTeam.'))
+        self.refresh(report)
 
     def copy_workflow(self):
         team = self.selected()

@@ -2715,6 +2715,37 @@ def studio_profile_matrix(snapshot, installed):
     return rows
 
 
+def full_studio_readiness(snapshot, installed, parallel_calls, capacity):
+    """Readback, not an installation claim: check the exact canonical team."""
+    required = studio_assignments()
+    expected = {_role_key(n) for n in FULL_DEVELOPMENT_ROSTER}
+    rows = [r for r in studio_profile_matrix(snapshot, installed) if r["key"] in expected]
+    blockers = {}
+    for row in rows:
+        if not row["exists"] or row["hidden"] or row["not_assigned"] or row["missing_library"] or row["sequential_policy_conflicts"]:
+            blockers[row["key"]] = {
+                "exists": row["exists"], "hidden": row["hidden"],
+                "not_assigned": row["not_assigned"], "missing_library": row["missing_library"],
+                "sequential_policy_conflicts": row["sequential_policy_conflicts"]}
+    team = next((t for t in snapshot["teams"] if _role_key(t["name"]) == "studio android full"), None)
+    exact = False
+    if team:
+        resolved = resolve_team(snapshot, team)
+        keys = [r["key"] for r in resolved["roles"]]
+        exact = (not resolved["missing"] and not resolved["hidden"]
+                 and len(keys) == len(expected) and set(keys) == expected
+                 and keys[0] == "оркестратор")
+    assigned = {n for row in rows for n in row["assigned"]}
+    missing = sorted({n for skills in required.values() for n in skills} - set(installed))
+    return {"ready": exact and not blockers and not missing and parallel_calls == 1 and capacity >= len(assigned),
+            "team": "Studio Android Full", "exact_roster": exact,
+            "expected_roles": len(expected), "available_roles": sum(r["exists"] and not r["hidden"] for r in rows),
+            "required_studio_skills": len({n for skills in required.values() for n in skills}),
+            "assigned_unique_skills": len(assigned), "missing_studio_skills": missing,
+            "role_blockers": blockers, "max_parallel_llm_calls": parallel_calls,
+            "max_attached": capacity, "capacity_sufficient": capacity >= len(assigned)}
+
+
 def apply_studio_profiles():
     """Explicit local provisioning; never attaches unreviewed third-party Skills."""
     names = sorted({n for skills in studio_assignments().values() for n in skills})
@@ -2736,13 +2767,32 @@ def apply_studio_profiles():
         teams, changed = full_roster_plan(snapshot)
         _commit_teams(snapshot, teams)
         report["teams_updated"] = changed
+    except Exception as exc:
+        report["status"] = "partial"
+        report["team_error"] = str(exc)
+    # A broken legacy team must not prevent the clean canonical preset.
+    try:
         report["presets"] = install_team_presets()
-        report["skill_capacity"] = ensure_skill_capacity()
         if report["presets"]["unavailable"]:
             report["status"] = "partial"
     except Exception as exc:
         report["status"] = "partial"
-        report["team_error"] = str(exc)
+        report["preset_error"] = str(exc)
+    try:
+        report["skill_capacity"] = ensure_skill_capacity()
+    except Exception as exc:
+        report["status"] = "partial"
+        report["capacity_error"] = str(exc)
+    try:
+        snapshot = team_snapshot()
+        installed = {e["name"] for e in library()["library"] if not e.get("error")}
+        report["readiness"] = full_studio_readiness(
+            snapshot, installed, execution_settings(), skill_capacity_status()["current"])
+        if not report["readiness"]["ready"]:
+            report["status"] = "partial"
+    except Exception as exc:
+        report["status"] = "partial"
+        report["readback_error"] = str(exc)
     return report
 
 

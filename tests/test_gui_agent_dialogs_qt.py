@@ -21,6 +21,7 @@ class AgentDialogSmokeTests(unittest.TestCase):
             (gui.TeamBenchmarkDialog, (None, profiles, "Studio"), ["Запустить Benchmark", "Открыть отчёт"]),
             (gui.TeamDeliveryBenchmarkDialog, (None, profiles, "Studio"), ["Запустить Benchmark", "Открыть отчёт"]),
             (gui.AgentAnalyticsDialog, (None,), ["Анализировать", "Открыть сохранённый отчёт"]),
+            (gui.TeamBuilderDialog, (None,), ["Полный состав разработки", "Пресеты студии"]),
             (gui.ContextBudgetDialog, (None, {}, team, profiles), ["Копировать JSON-план", "Копировать инструкцию"]),
             (gui.ContextHandoffDialog, (None, profiles, "Studio", []), ["Подобрать Skills", "Сократить контекст"]),
             (gui.ResourceSchedulerDialog, (None,), ["Проверить ресурсы", "Калибровать"]),

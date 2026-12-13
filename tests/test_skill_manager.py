@@ -648,6 +648,38 @@ class SkillManagerTests(unittest.TestCase):
             if name in sm.DEVELOPMENT_PRESETS:
                 self.assertEqual(roster, sm.FULL_DEVELOPMENT_ROSTER)
 
+    def test_full_studio_readiness_checks_actual_assignments_and_limits(self):
+        snap = self.full_roster_fixture()
+        for role in snap["catalog"]:
+            role["skills"] = list(sm.studio_assignments()[role["key"]])
+        snap["teams"] = [{"name": "Studio Android Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
+        installed = set(sm.STUDIO_SKILLS)
+        result = sm.full_studio_readiness(snap, installed, 1, len(installed))
+        self.assertTrue(result["ready"])
+        self.assertEqual(result["expected_roles"], 19)
+        self.assertEqual(result["assigned_unique_skills"], len(installed))
+        self.assertFalse(sm.full_studio_readiness(snap, installed, 2, len(installed))["ready"])
+        self.assertFalse(sm.full_studio_readiness(snap, installed, 1, 40)["ready"])
+        missing = next(iter(installed))
+        self.assertFalse(sm.full_studio_readiness(snap, installed - {missing}, 1, len(installed))["ready"])
+        snap["catalog"][0]["skills"] = []
+        self.assertIn("оркестратор", sm.full_studio_readiness(snap, installed, 1, len(installed))["role_blockers"])
+        snap["catalog"][0]["skills"] = list(sm.studio_assignments()["оркестратор"])
+        snap["teams"][0]["roles"].append("developer")
+        self.assertFalse(sm.full_studio_readiness(snap, installed, 1, len(installed))["exact_roster"])
+
+    def test_deployment_attempts_presets_even_if_legacy_team_is_blocked(self):
+        snap = self.full_roster_fixture()
+        for role in snap["catalog"]:
+            role["skills"] = list(sm.studio_assignments()[role["key"]])
+        snap["teams"] = [{"name": "Studio Android Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
+        with mock.patch.object(sm, "_ensure_studio_skills"), mock.patch.object(sm, "upgrade_career_audit_role", return_value="unchanged"), mock.patch.object(sm, "roles", return_value=snap), mock.patch.object(sm, "_commit_roles"), mock.patch.object(sm, "execution_settings", return_value=1), mock.patch.object(sm, "set_sequential_execution", return_value={}), mock.patch.object(sm, "team_snapshot", return_value=snap), mock.patch.object(sm, "full_roster_plan", side_effect=RuntimeError("legacy")), mock.patch.object(sm, "install_team_presets", return_value={"unavailable": {}}) as presets, mock.patch.object(sm, "ensure_skill_capacity", return_value={}), mock.patch.object(sm, "skill_capacity_status", return_value={"current": 80}), mock.patch.object(sm, "library", return_value={"library": [{"name": n} for n in sm.STUDIO_SKILLS]}):
+            result = sm.apply_studio_profiles()
+            presets.assert_called_once_with()
+            self.assertEqual(result["status"], "partial")
+            self.assertEqual(result["team_error"], "legacy")
+            self.assertTrue(result["readiness"]["ready"])
+
     def test_full_roster_preserves_user_roles_and_duplicates(self):
         snap = self.full_roster_fixture()
         snap["catalog"].append({"key": "custom", "name": {"ru": "Custom", "en": "Custom"}})
