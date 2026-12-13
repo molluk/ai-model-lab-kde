@@ -4000,6 +4000,9 @@ class Window(QMainWindow):
         self._agent_tool_error = None
         self._agent_tool_signature = None
         self._model_details_cache = ModelDetailsCache()
+        self._client_probe = ui_monitor.CachedSnapshotPoller(ui_monitor.collect_client_availability, interval=30)
+        self._client_availability = {}
+        self._client_probe_error = None
         self.agent_tool_busy = False
         self.proc = None
         self.benchmark_v2_buffer = ""
@@ -4131,6 +4134,7 @@ class Window(QMainWindow):
         self.monitor_result_timer.timeout.connect(self.apply_log_tail)
         self.monitor_result_timer.timeout.connect(self.apply_agent_tool_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_model_details_snapshot)
+        self.monitor_result_timer.timeout.connect(self.apply_client_availability)
         self.monitor_result_timer.start(200)
 
         self.setup_tray()
@@ -4206,6 +4210,7 @@ class Window(QMainWindow):
         self._log_poller.close()
         self._agent_tool_poller.close()
         self._model_details_cache.close()
+        self._client_probe.close()
         for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer', 'gui_diag_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
@@ -4548,6 +4553,10 @@ class Window(QMainWindow):
             QApplication.clipboard().setText(command)
         elif msg.clickedButton() is docs:
             self.open_url(url)
+        self._client_probe.invalidate()
+        self._client_availability = {}
+        self._client_probe_error = None
+        self.update_client_hint()
 
     def create_browser_mode_combo(self, sid):
         """A per-service preference, shared across Models and Management tabs."""
@@ -4640,16 +4649,32 @@ class Window(QMainWindow):
         self.client_combo.blockSignals(False)
         self.update_client_hint()
 
-    def update_client_hint(self):
-        if not hasattr(self, 'client_combo'):
+    def apply_client_availability(self):
+        result = self._client_probe.take()
+        if result is None:
             return
+        self._client_probe_error = result['error']
+        self._client_availability = result['data'] if not result['error'] else {}
+        self.update_client_hint()
+
+    def update_client_hint(self):
+        if not hasattr(self, 'client_hint'):
+            return
+        self._client_probe.request()
         client = self.client_combo.currentData()
-        try:
-            client_launcher.find_executable(client)
+        result = self._client_availability.get(client, {})
+        installed = result.get('installed')
+        error = result.get('error') or self._client_probe_error
+        if installed is True:
             description = T(f'{client.capitalize()} найден. Выбор клиента сохраняется сразу и не запускает модель.')
-        except (FileNotFoundError, ValueError):
+        elif installed is False:
             description = T(f'{client.capitalize()} пока не найден. Выбор сохранится; установка — кнопка «?». ')
-        self.client_hint.setText(description)
+        else:
+            description = client.capitalize() + ': ' + T('Мониторинг: ошибка обновления' if error else 'Ожидается проверка')
+        if self.client_hint.text() != description:
+            self.client_hint.setText(description)
+        if self.client_hint.toolTip() != (error or ''):
+            self.client_hint.setToolTip(error or '')
 
     def on_client_preference_changed(self, _index):
         """Persist just one field, without requiring a running llama-server."""
@@ -6552,29 +6577,32 @@ class Window(QMainWindow):
         self.refresh_custom_services()
 
     def update_instances_table(self):
-        from datetime import datetime
-        previous = self.instances_table.item(self.instances_table.currentRow(), 0)
+        table = self.instances_table
+        previous = table.item(table.currentRow(), 0)
         selected_alias = previous.text() if previous else None
-        items = list(ui_monitor.active_states(self._monitor_snapshot.get("states", {})).items())
-        self.instances_table.setRowCount(len(items))
-        self.no_instances.setVisible(not items)
-        for i, (alias, state) in enumerate(items):
-            p = self.profile_lookup(alias) or {}
-            since = str(state.get('started_at') or '')
-            uptime = '—'
-            if since:
-                try:
-                    elapsed = max(0, int((datetime.now() - datetime.fromisoformat(since)).total_seconds()))
-                    uptime = f'{elapsed // 3600:02}:{(elapsed // 60) % 60:02}:{elapsed % 60:02}'
-                except (ValueError, TypeError):
-                    pass
-            fields = [alias, state.get('gpu') or p.get('gpu') or T('авто'),
-                      state.get('port', p.get('port', 8080)), state.get('state'),
-                      state.get('pid') or '—', uptime]
+        rows = ui_monitor.instance_table_rows(
+            self._monitor_snapshot.get("states", {}), self.cfg.get('models', []), auto=T('авто'))
+        if table.rowCount() != len(rows):
+            table.setRowCount(len(rows))
+        if self.no_instances.isHidden() != bool(rows):
+            self.no_instances.setHidden(bool(rows))
+        selected_row = None
+        for i, fields in enumerate(rows):
             for j, value in enumerate(fields):
-                self.instances_table.setItem(i, j, cell(value))
-            if alias == selected_alias:
-                self.instances_table.selectRow(i)
+                item = table.item(i, j)
+                if item is None:
+                    table.setItem(i, j, cell(value))
+                elif item.text() != value:
+                    item.setText(value)
+            if fields[0] == selected_alias:
+                selected_row = i
+        # A removed/reordered row must not silently select a different runtime.
+        if selected_alias is not None:
+            if selected_row is None:
+                table.clearSelection()
+                table.setCurrentCell(-1, -1)
+            elif table.currentRow() != selected_row:
+                table.selectRow(selected_row)
 
     def open_selected_instance_log(self):
         row = self.instances_table.currentRow()
@@ -9409,6 +9437,7 @@ class Window(QMainWindow):
 
     def refresh_status(self):
         self.refresh_agent_tools()
+        self.update_client_hint()
         if self._monitor.request(self.selected_alias()):
             self._monitor_started = time.monotonic()
             return True
@@ -9500,6 +9529,7 @@ class Window(QMainWindow):
             self._log_poller.close()
             self._agent_tool_poller.close()
             self._model_details_cache.close()
+            self._client_probe.close()
             self.gui_diag_timer.stop()
             event.accept()
             return
@@ -9536,6 +9566,7 @@ class Window(QMainWindow):
             self._log_poller.close()
             self._agent_tool_poller.close()
             self._model_details_cache.close()
+            self._client_probe.close()
             self.gui_diag_timer.stop()
             event.accept()
         elif clicked==shutdown_btn:

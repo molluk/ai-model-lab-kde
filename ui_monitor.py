@@ -268,3 +268,42 @@ def collect_full_log(alias, state, path, cursor):
         return {"path": path, "tail": tail}
     except FileNotFoundError:
         return {"path": path, "tail": None}
+
+
+def collect_client_availability():
+    """Probe local clients in a worker; distinguish missing from probe errors."""
+    import client_launcher
+
+    result = {}
+    for client in client_launcher.CLIENTS:
+        try:
+            client_launcher.find_executable(client)
+            result[client] = {'installed': True, 'error': None}
+        except FileNotFoundError:
+            result[client] = {'installed': False, 'error': None}
+        except Exception as exc:
+            result[client] = {'installed': None, 'error': f'{type(exc).__name__}: {exc}'}
+    return result
+
+
+def instance_table_rows(states, profiles, *, auto='auto', now=None):
+    """Build text cells from a snapshot without filesystem or Qt access."""
+    from datetime import datetime
+
+    indexed = model_profile_index(profiles)
+    rows = []
+    for alias, state in active_states(states).items():
+        profile = indexed.get(alias, {})
+        uptime = '—'
+        try:
+            since = datetime.fromisoformat(state.get('started_at') or '')
+            current = now if now is not None else datetime.now(since.tzinfo)
+            elapsed = max(0, int((current - since).total_seconds()))
+            uptime = f'{elapsed // 3600:02}:{(elapsed // 60) % 60:02}:{elapsed % 60:02}'
+        except (ValueError, TypeError, OverflowError):
+            pass
+        fields = (alias, state.get('gpu') or profile.get('gpu') or auto,
+                  state.get('port', profile.get('port', 8080)), state.get('state'),
+                  state.get('pid') or '—', uptime)
+        rows.append(tuple(str(value if value is not None else '—') for value in fields))
+    return rows
