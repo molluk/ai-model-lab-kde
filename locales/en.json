@@ -1100,5 +1100,6 @@
     "Состояние модели изменилось; повтори действие.": "Model state changed; repeat the action.",
     "Мониторинг: медленный ответ, показаны прежние данные": "Monitoring: slow response, showing previous data",
     "Время опроса: ": "Poll time: ",
-    "Состояние сервиса изменилось; повтори действие.": "Service state changed; repeat the action."
+    "Состояние сервиса изменилось; повтори действие.": "Service state changed; repeat the action.",
+    "Обновить состояние инструментов": "Refresh tool status"
 }

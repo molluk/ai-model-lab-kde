@@ -204,3 +204,42 @@ def model_row_changes(previous, current, sort_column, filter_columns):
         column not in previous or previous[column][0] != current[column][0])
         for column in changed)
     return changed, resort, refilter
+
+
+class CachedSnapshotPoller:
+    """TTL wrapper with explicit invalidation of any in-flight result.
+
+    All public calls belong to the UI thread, just like SnapshotPoller.
+    The worker only invokes collect; the clock controls retry cadence.
+    """
+    def __init__(self, collect, *, interval=30, clock=time.monotonic):
+        self.poller = SnapshotPoller(collect)
+        self.interval = interval
+        self.clock = clock
+        self.next_due = 0
+        self.generation = 0
+        self.requested_generation = None
+
+    def invalidate(self):
+        self.generation += 1
+        self.next_due = 0
+
+    def request(self):
+        if self.clock() < self.next_due:
+            return False
+        if not self.poller.request():
+            return False
+        self.requested_generation = self.generation
+        return True
+
+    def take(self):
+        result = self.poller.take()
+        if result is None:
+            return None
+        if self.requested_generation != self.generation:
+            return None
+        self.next_due = self.clock() + self.interval
+        return result
+
+    def close(self):
+        self.poller.close()

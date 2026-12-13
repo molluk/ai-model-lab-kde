@@ -3985,6 +3985,12 @@ class Window(QMainWindow):
         self._log_poller = ui_monitor.SnapshotPoller(ui_monitor.collect_log_tail)
         self._log_generation = 0
         self._log_cursor = None
+        self._agent_tool_poller = ui_monitor.CachedSnapshotPoller(
+            lambda: {sid: agent_tools.installed(sid) for sid in agent_tools.TOOLS}, interval=30)
+        self._agent_tool_states = {}
+        self._agent_tool_error = None
+        self._agent_tool_signature = None
+        self.agent_tool_busy = False
         self.proc = None
         self.benchmark_v2_buffer = ""
         self.benchmark_v2_decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -4109,6 +4115,7 @@ class Window(QMainWindow):
         self.monitor_result_timer = QTimer(self)
         self.monitor_result_timer.timeout.connect(self.apply_monitor_snapshot)
         self.monitor_result_timer.timeout.connect(self.apply_log_tail)
+        self.monitor_result_timer.timeout.connect(self.apply_agent_tool_snapshot)
         self.monitor_result_timer.start(200)
 
         self.setup_tray()
@@ -4172,6 +4179,7 @@ class Window(QMainWindow):
         # Closing a Qt window normally hides it without destroying its timers.
         self._monitor.close()
         self._log_poller.close()
+        self._agent_tool_poller.close()
         for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
@@ -5972,6 +5980,8 @@ class Window(QMainWindow):
         layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
         layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
         layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
+        layout.addWidget(btn(T('Обновить состояние инструментов'),
+                             lambda: self.refresh_agent_tools(invalidate=True)))
         self.refresh_agent_tools()
         return group
 
@@ -5986,11 +5996,11 @@ class Window(QMainWindow):
 
     def open_resource_scheduler(self):
         ResourceSchedulerDialog(self).exec()
-        self.refresh_agent_tools()
+        self.refresh_agent_tools(invalidate=True)
 
     def open_model_switch(self):
         ModelSwitchDialog(self).exec()
-        self.refresh_agent_tools()
+        self.refresh_agent_tools(invalidate=True)
 
     def open_career_dashboard(self):
         CareerDashboardDialog(self).exec()
@@ -6123,20 +6133,47 @@ class Window(QMainWindow):
     def open_skill_manager(self):
         SkillManagerDialog(self).exec()
 
-    def refresh_agent_tools(self):
+    def refresh_agent_tools(self, *, invalidate=False):
+        if invalidate:
+            self._agent_tool_poller.invalidate()
+            self._agent_tool_states = {}
+            self._agent_tool_error = None
+        if not self.agent_tool_busy:
+            self._agent_tool_poller.request()
+        self.render_agent_tools()
+
+    def apply_agent_tool_snapshot(self):
+        result = self._agent_tool_poller.take()
+        if result is None or self.agent_tool_busy:
+            return
+        self._agent_tool_error = result["error"]
+        self._agent_tool_states = result["data"] if not result["error"] else {}
+        self.render_agent_tools()
+
+    def render_agent_tools(self):
+        states = self._agent_tool_states
+        busy = self.agent_tool_busy
+        signature = (tuple(sorted(states.items())), busy, self._agent_tool_error)
+        if signature == self._agent_tool_signature:
+            return
+        self._agent_tool_signature = signature
         for sid, label in getattr(self, 'agent_tool_status', {}).items():
-            installed = agent_tools.installed(sid)
-            label.setText(T('Установлен') if installed else T('Не установлен'))
-            busy = getattr(self, 'agent_tool_busy', False)
-            self.agent_tool_install_buttons[sid].setVisible(not installed)
-            self.agent_tool_install_buttons[sid].setEnabled(not busy)
-            self.agent_tool_version_buttons[sid].setVisible(installed)
-            self.agent_tool_version_buttons[sid].setEnabled(not busy)
+            installed = states.get(sid)
+            if installed is None:
+                status = T('Мониторинг: ошибка обновления') if self._agent_tool_error else T('Ожидается проверка')
+            else:
+                status = T('Установлен') if installed else T('Не установлен')
+            label.setText(status)
+            label.setToolTip(self._agent_tool_error or '')
+            self.agent_tool_install_buttons[sid].setVisible(installed is not True)
+            self.agent_tool_install_buttons[sid].setEnabled(installed is False and not busy)
+            self.agent_tool_version_buttons[sid].setVisible(installed is True)
+            self.agent_tool_version_buttons[sid].setEnabled(installed is True and not busy)
 
     def install_agent_tool(self, sid):
-        if agent_tools.installed(sid):
-            QMessageBox.information(self, agent_tools.TOOLS[sid], T('Установлен'))
+        if self.agent_tool_busy or self._agent_tool_states.get(sid) is not False:
             return
+        # agent_tools.install re-checks the executable inside the Worker.
         if QMessageBox.question(self, agent_tools.TOOLS[sid], T('Скачать и установить инструмент в домашний каталог? Требуется интернет.')) != QMessageBox.StandardButton.Yes:
             return
         self.run_agent_tool(sid, 'install')
@@ -6151,10 +6188,11 @@ class Window(QMainWindow):
         if getattr(self, 'agent_tool_busy', False):
             return
         self.agent_tool_busy = True
-        self.refresh_agent_tools()
+        self._agent_tool_poller.invalidate()
+        self.render_agent_tools()
         def finished(ok, msg):
             self.agent_tool_busy = False
-            self.refresh_agent_tools()
+            self.refresh_agent_tools(invalidate=True)
             if ok:
                 QMessageBox.information(self, title, msg)
         self.async_call(title, fn, after=finished)
@@ -9131,6 +9169,7 @@ class Window(QMainWindow):
                 bar.setValue(position)
 
     def refresh_status(self):
+        self.refresh_agent_tools()
         if self._monitor.request(self.selected_alias()):
             self._monitor_started = time.monotonic()
 
@@ -9184,7 +9223,6 @@ class Window(QMainWindow):
         self.metrics_label.setText('\n'.join(details))
         self.update_builtin_services(snapshot.get("builtins", {}))
         self.refresh_custom_services()
-        self.refresh_agent_tools()
         running=[k for k,v in snapshot.get("states", {}).items() if v.get('state')=='running' and v.get('managed')]
         self.setWindowTitle(T(f'AI Model Lab — KDE · работающих моделей: {len(running)}'))
         self.status_label.setText(T('Мониторинг: ошибка обновления') if self._monitor_error else
@@ -9216,6 +9254,7 @@ class Window(QMainWindow):
             if self.tray: self.tray.hide()
             self._monitor.close()
             self._log_poller.close()
+            self._agent_tool_poller.close()
             event.accept()
             return
         dialog=QMessageBox(self)
@@ -9249,6 +9288,7 @@ class Window(QMainWindow):
             if self.tray: self.tray.hide()
             self._monitor.close()
             self._log_poller.close()
+            self._agent_tool_poller.close()
             event.accept()
         elif clicked==shutdown_btn:
             event.ignore()
