@@ -197,3 +197,15 @@ Linux-сессии и проверяет наследование cgroup и popu
 https://docs.kernel.org/admin-guide/cgroup-v2.html
 https://www.freedesktop.org/software/systemd/man/latest/systemd.scope.html
 https://man7.org/linux/man-pages/man1/systemd-run.1.html
+
+### Проверка отделившегося потомка (уточнение probe)
+
+Probe теперь дожидается выхода промежуточного launcher и читает `/proc` ещё
+живого потомка, создавшего собственную Linux-сессию. Проверяются повторные
+снимки start ticks/cgroup, отсутствие zombie, смена родителя и членство в
+выделенном scope. Потомок ограничен шестью секундами и освобождается при
+закрытии pipe; штатные runtime не запускаются и не останавливаются.
+GUI показывает два дополнительных результата; CLI требует все пять признаков
+для passed. Это ещё не проверка исчезновения всего scope после выхода наблюдателя
+и не идентификатор для production stop/restore. Реальный systemd smoke остаётся
+обязательным перед интеграцией launcher.

@@ -80,6 +80,8 @@
   сохранённой Linux-сессии, запрет освобождения записи и повторного запуска.
 - [x] Экспериментальная проверка cgroups v2/systemd user scope: GUI/CLI,
   проверка потомка после setsid и populated, без изменения штатного запуска.
+- [x] Усилен scope probe: живой потомок после выхода промежуточного launcher,
+  проверка proc identity, bounded pipe, дополнительные результаты RU/EN.
 - [ ] Runtime Recovery: реальный smoke-test scope на CachyOS, opt-in launcher
   с проверяемой идентичностью cgroup, потомки вне сессии, пробел до checkpoint,
   приватные записи, неизвестный результат POST, остановка/отмена.

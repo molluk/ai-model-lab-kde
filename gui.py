@@ -5474,7 +5474,7 @@ class Window(QMainWindow):
             report = json.loads(message)
             dialog = QDialog(self)
             dialog.setWindowTitle(T('Проверка изоляции процессов'))
-            dialog.resize(620, 370)
+            dialog.resize(620, 430)
             layout = QVBoxLayout(dialog)
             note = QLabel(T('Экспериментальная проверка cgroups v2. Штатный запуск моделей и сервисов не изменён.'))
             note.setWordWrap(True)
@@ -5484,7 +5484,9 @@ class Window(QMainWindow):
                       'ready_for_probe': T('Готовность к проверке'),
                       'same_cgroup': T('Потомок остался в cgroup'),
                       'different_session': T('Потомок создал новую сессию'),
-                      'populated': T('Cgroup содержит процессы')}
+                      'populated': T('Cgroup содержит процессы'),
+                      'launcher_exited': T('Родитель потомка завершился'),
+                      'descendant_alive': T('Отделившийся потомок оставался жив')}
             for key, label in labels.items():
                 if key in report:
                     layout.addWidget(QLabel(label + ': ' + (T('Да') if report[key] else T('Нет'))))
@@ -5505,7 +5507,7 @@ class Window(QMainWindow):
             layout.addWidget(btn(T('Закрыть'), dialog.accept))
             dialog.exec()
             if chosen and QMessageBox.question(self, T('Подтверждение'),
-                    T('Запустить краткую проверку с двумя тестовыми Python-процессами? Модели и сервисы не затрагиваются.')) == QMessageBox.StandardButton.Yes:
+                    T('Запустить краткую проверку с тремя тестовыми Python-процессами? Модели и сервисы не затрагиваются.')) == QMessageBox.StandardButton.Yes:
                 self.async_call(T('Проверка отдельного scope'), lambda: json.dumps(
                     runtime_isolation.smoke_probe(confirmed=True), ensure_ascii=False), after=show_report)
         self.async_call(T('Проверка изоляции процессов'), lambda: json.dumps(

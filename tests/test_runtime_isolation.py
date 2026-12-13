@@ -1,4 +1,4 @@
-"""Headless isolation probe contracts; never starts a real scope in unittest."""
+"""Headless isolation probe contracts; never starts a real systemd scope in unittest."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -41,7 +41,7 @@ class IsolationTests(unittest.TestCase):
     def test_probe_accepts_only_confirmed_child_result(self):
         import json
         import subprocess
-        data = {'same_cgroup': True, 'different_session': True, 'populated': True}
+        data = {key: True for key in iso.PROBE_FIELDS}
         with mock.patch.object(iso, 'capability', return_value={'ready_for_probe': True}), mock.patch.object(iso.subprocess, 'run') as run:
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(data), '')
             self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'passed')
@@ -50,10 +50,27 @@ class IsolationTests(unittest.TestCase):
             self.assertIn('--', args)
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps({**data, 'same_cgroup': False}), '')
             self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'failed')
+            for key in ('launcher_exited', 'descendant_alive'):
+                for bad in ({k: v for k, v in data.items() if k != key}, {**data, key: False}):
+                    run.return_value = subprocess.CompletedProcess([], 0, json.dumps(bad), '')
+                    self.assertEqual(iso.smoke_probe(confirmed=True)['scope_probe'], 'failed')
             run.side_effect = subprocess.TimeoutExpired('systemd-run', 15)
             report = iso.smoke_probe(confirmed=True)
             self.assertEqual(report['scope_probe'], 'unconfirmed')
             self.assertRegex(report['unit'], iso.SCOPE_RE)
+
+    @unittest.skipUnless(Path('/proc/self/cgroup').is_file() and hasattr(iso.os, 'getsid'),
+                         'Linux procfs required')
+    def test_detached_child_survives_reaped_launcher(self):
+        try:
+            own = iso.unified_path(Path('/proc/self/cgroup').read_text())
+        except ValueError:
+            self.skipTest('unified cgroup required')
+        report = iso._detached_child_snapshot()
+        self.assertEqual(report['cgroup'], own)
+        self.assertTrue(report['different_session'])
+        self.assertTrue(report['launcher_exited'])
+        self.assertTrue(report['descendant_alive'])
 
     def test_install_and_gui_contract(self):
         root = Path(__file__).resolve().parents[1]

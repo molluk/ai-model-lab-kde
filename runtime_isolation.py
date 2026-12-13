@@ -80,20 +80,65 @@ def scope_command(unit, argv):
     return ['systemd-run', '--user', '--scope', '--quiet', '--unit=' + unit, '--', *argv]
 
 
+PROBE_FIELDS = ('same_cgroup', 'different_session', 'populated',
+                'launcher_exited', 'descendant_alive')
+
+
+def _process_snapshot(pid):
+    """Read live proc identity; do not treat a zombie as a surviving child."""
+    base = Path('/proc') / str(pid)
+    stat = (base / 'stat').read_text().rsplit(')', 1)[1].split()
+    return (stat[0], int(stat[1]), int(stat[19]),
+            unified_path((base / 'cgroup').read_text()))
+
+
+def _detached_child_snapshot():
+    """Reap an intermediate launcher before inspecting its detached child.
+
+    The child waits for pipe EOF, with a hard six-second self-exit deadline.
+    Closing the observer's write end releases it even on exceptions or crashes.
+    No signals, process adoption or unbounded waits.
+    """
+    reader, writer = os.pipe()
+    try:
+        code = (
+            'import json,os,subprocess,sys; '
+            'fd=int(sys.argv[1]); '
+            'p=subprocess.Popen([sys.executable,"-c",'
+            '"import select,sys; select.select([int(sys.argv[1])],[],[],6)",str(fd)],'
+            'start_new_session=True,pass_fds=(fd,),stdin=subprocess.DEVNULL,'
+            'stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); '
+            'print(json.dumps({"pid":p.pid,"launcher":os.getpid()}),flush=True)'
+        )
+        launcher = subprocess.run([sys.executable, '-c', code, str(reader)],
+                                  pass_fds=(reader,), capture_output=True, text=True,
+                                  timeout=3, check=True)
+        reply = json.loads(launcher.stdout)
+        pid, parent = reply['pid'], reply['launcher']
+        if type(pid) is not int or type(parent) is not int or min(pid, parent) <= 1 or pid == parent:
+            raise ValueError('Invalid detached child identity')
+        before = _process_snapshot(pid)
+        sid = os.getsid(pid)
+        after = _process_snapshot(pid)
+        alive = (before[0] not in ('Z', 'X', 'x') and after[0] not in ('Z', 'X', 'x')
+                 and before[2:] == after[2:])
+        return {'cgroup': after[3], 'different_session': sid == pid and sid != os.getsid(0),
+                'launcher_exited': before[1] != parent and after[1] != parent,
+                'descendant_alive': alive}
+    finally:
+        os.close(writer)
+        os.close(reader)
+
+
 def _child(unit):
-    """Executed inside the transient scope; test a grandchild in a new session."""
+    """Inspect a live detached descendant after its own launcher exits."""
     own = unified_path(Path('/proc/self/cgroup').read_text())
     directory = scope_path(own, unit)
-    # Spawn a bounded child that leaves the Linux session but inherits cgroup.
-    code = ('import json,os,pathlib; '
-            'print(json.dumps({"pid":os.getpid(),"sid":os.getsid(0),'
-            '"cgroup":pathlib.Path("/proc/self/cgroup").read_text()}))')
-    child = subprocess.run([sys.executable, '-c', code], start_new_session=True,
-                           capture_output=True, text=True, timeout=3, check=True)
-    reply = json.loads(child.stdout)
-    same = unified_path(reply['cgroup']) == own
-    detached = reply['sid'] == reply['pid'] and reply['sid'] != os.getsid(0)
-    report = {'same_cgroup': same, 'different_session': detached,
+    child = _detached_child_snapshot()
+    report = {'same_cgroup': child['cgroup'] == own,
+              'different_session': child['different_session'],
+              'launcher_exited': child['launcher_exited'],
+              'descendant_alive': child['descendant_alive'],
               'populated': populated(directory)}
     print(json.dumps(report))
     return 0 if all(report.values()) else 1
@@ -114,10 +159,10 @@ def smoke_probe(*, confirmed=False):
             return {**report, 'scope_probe': 'failed', 'returncode': result.returncode}
         reply = json.loads(result.stdout)
         if not isinstance(reply, dict) or not all(reply.get(key) is True for key in
-                ('same_cgroup', 'different_session', 'populated')):
+                PROBE_FIELDS):
             return {**report, 'scope_probe': 'failed'}
         return {**report, 'scope_probe': 'passed', **{key: reply[key] for key in
-                ('same_cgroup', 'different_session', 'populated')}}
+                PROBE_FIELDS}}
     except subprocess.TimeoutExpired:
         # Do not automatically retry or kill a named unit on an ambiguous result.
         return {**report, 'scope_probe': 'unconfirmed', 'unit': unit}
