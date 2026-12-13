@@ -7,6 +7,7 @@ import sys
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from collections import deque
 
@@ -3963,6 +3964,8 @@ class Window(QMainWindow):
         self._monitor = ui_monitor.SnapshotPoller(
             lambda selected: ui_monitor.collect_snapshot(selected, Window.builtin_state))
         self._monitor_error = None
+        self._monitor_started = None
+        self._monitor_slow = False
         self._live_log_key = None
         self.proc = None
         self.benchmark_v2_buffer = ""
@@ -4149,7 +4152,8 @@ class Window(QMainWindow):
         new_window.show()
         self.exit_requested = True
         # Closing a Qt window normally hides it without destroying its timers.
-        for timer_name in ('timer', 'log_timer', 'auto_timer', 'column_timer', 'cache_timer'):
+        self._monitor.close()
+        for timer_name in ('timer', 'log_timer', 'monitor_result_timer', 'auto_timer', 'column_timer', 'cache_timer', 'career_timer'):
             timer = getattr(self, timer_name, None)
             if timer is not None:
                 timer.stop()
@@ -5336,6 +5340,14 @@ class Window(QMainWindow):
         self.apply_model_filters()
 
     def on_model_selected(self, *_):
+        self.render_selected_model()
+        self.reset_log_view()
+        self.refresh_model_action_button()
+        self.refresh_preferred_client_button()
+        self.refresh_client_network_button()
+        self.update_strata_metrics()
+
+    def render_selected_model(self):
         p = self.selected_model_profile()
         if not p:
             if hasattr(self, 'model_info'):
@@ -5346,13 +5358,17 @@ class Window(QMainWindow):
             return
         if hasattr(self, 'model_action_btn'):
             self.model_action_btn.setEnabled(True)
-        try: path = str(core.resolve_gguf(p)); presence = T('✓ GGUF найден')
-        except Exception as exc: path = str(exc); presence = T('⚠ Проверить GGUF')
+        path = str(p.get('path') or p.get('match') or '—')
+        presence = T('Путь проверяется при запуске')
         state = self._monitor_snapshot.get("states", {}).get(p['id'], {})
         selected_backend = None
         kv_display = str(p.get('cache_type_k','q8_0')) + ' / ' + str(p.get('cache_type_v','q8_0'))
         try:
             selected_backend = backend_manager.resolve(profile=p)
+            if selected_backend.get('kind') == 'llama' and p.get('path'):
+                target = core.model_root() / p['path']
+                path = str(target)
+                presence = T('✓ GGUF найден') if target.is_file() else T('⚠ Проверить GGUF')
             if selected_backend.get('kind') == 'strata':
                 try:
                     path = str(backend_manager.strata_config(p))
@@ -5384,18 +5400,17 @@ class Window(QMainWindow):
         except Exception as exc:
             backend_line = T('Ошибка backend: ') + str(exc) + '\n'
         purpose_display = T(p.get('purpose', '—'))
-        self.model_info.setPlainText(
-            T(f"{p['name']}\n\nНазначение: {purpose_display}\n"
+        content = T(f"{p['name']}\n\nНазначение: {purpose_display}\n"
             f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\n{backend_line}Контекст: {int(p['context']):,} токенов\n"
             f"GPU: {p.get('gpu') or 'автоматически'} · порт API: {p.get('port', 8080)}\n"
             f"Статус: {state.get('state')}\n"
             f"KV: {kv_display}\n\n"
-            f"{presence}\n{path}"))
-        self.reset_log_view()
-        self.refresh_model_action_button()
-        self.refresh_preferred_client_button()
-        self.refresh_client_network_button()
-        self.update_strata_metrics()
+            f"{presence}\n{path}")
+        if self.model_info.toPlainText() != content:
+            scroll = self.model_info.verticalScrollBar()
+            position = scroll.value()
+            self.model_info.setPlainText(content)
+            scroll.setValue(position)
 
     def update_strata_metrics(self):
         if not hasattr(self,'strata_metrics_label'):
@@ -5491,7 +5506,7 @@ class Window(QMainWindow):
         if self.model_action_busy:
             text, style = T('⏳ Выполняется операция…'), 'background:#675225;border:1px solid #d0a13c;'
             self.model_action_btn.setEnabled(False)
-        elif not status or self._monitor_error or status == 'invalid_profile':
+        elif not status or self._monitor_error or self._monitor_slow or status == 'invalid_profile':
             text, style = T('Ожидается проверка'), 'background:#202736;'
             self.model_action_btn.setEnabled(False)
         elif status == 'running':
@@ -5535,13 +5550,35 @@ class Window(QMainWindow):
             return
         selected = self.selected_alias()
         if not selected: return
-        state = multi.inspect(selected)
+        displayed = self._monitor_snapshot.get("states", {}).get(selected, {})
+        if not displayed or self._monitor_slow or self._monitor_error:
+            self.refresh_status()
+            return
+        self.model_action_busy = True
+        self.refresh_model_action_button()
+        self.async_call(T('Проверка состояния модели'), lambda: json.dumps(multi.inspect(selected), ensure_ascii=False),
+                        after=lambda ok, text: self.model_action_checked(selected, displayed, ok, text))
+
+    def model_action_checked(self, selected, displayed, ok, text):
+        self.model_action_busy = False
+        if not ok:
+            self.refresh_model_action_button()
+            return
+        state = json.loads(text)
+        self._monitor_snapshot.setdefault("states", {})[selected] = state
+        self.refresh_model_action_button()
+        # A stale button must not turn a requested stop into a new launch.
+        keys = ("state", "managed", "alive", "launch_pending", "launch_unconfirmed",
+                "local_launch_pending", "pid", "owner_id", "instance_id", "started_at")
+        if selected != self.selected_alias() or any(state.get(k) != displayed.get(k) for k in keys):
+            self.set_message(T('Состояние модели изменилось; повтори действие.'))
+            return
         if state.get('state') in ('running', 'starting', 'error') and state.get('managed') and state.get('alive'):
             self.confirm_action(T(f'Остановить только {selected}?'), lambda: multi.stop(selected), after=self.finish_model_action)
         elif state.get('state') in ('external','port_conflict'):
             QMessageBox.information(self, T('Порт занят'), T(f"На порту {state.get('port')} работает другая модель или сервер. Откроется редактор — укажи свободный порт."))
             self.open_selected_in_editor()
-        else:
+        elif state.get('state') in ('unstarted', 'stopped', 'error') and not multi.launch_reserved(state):
             profile = self.selected_model_profile() or {}
             # Only the native launch path implements cooperative cancellation.
             try:
@@ -9032,12 +9069,20 @@ class Window(QMainWindow):
         except OSError:pass
 
     def refresh_status(self):
-        self._monitor.request(self.selected_alias())
+        if self._monitor.request(self.selected_alias()):
+            self._monitor_started = time.monotonic()
 
     def apply_monitor_snapshot(self):
         result = self._monitor.take()
         if result is None:
+            if (self._monitor.pending and self._monitor_started is not None
+                    and time.monotonic() - self._monitor_started > 10 and not self._monitor_slow):
+                self._monitor_slow = True
+                self.status_label.setText(T('Мониторинг: медленный ответ, показаны прежние данные'))
+                self.refresh_model_action_button()
             return
+        self._monitor_started = None
+        self._monitor_slow = False
         if result["error"]:
             self._monitor_error = result["error"]
             self.status_label.setText(T('Мониторинг: ошибка обновления'))
@@ -9048,7 +9093,8 @@ class Window(QMainWindow):
         errors = snapshot.pop("errors", {})
         self._monitor_error = errors.get("states")
         self._monitor_snapshot.update(snapshot)
-        self.status_label.setToolTip("\n".join(errors.values()))
+        self.status_label.setToolTip(T('Время опроса: ') + f"{result['elapsed']:.2f} s" +
+                                     ("\n" + "\n".join(errors.values()) if errors else ""))
         self.render_monitor_snapshot()
 
     def render_monitor_snapshot(self):
@@ -9077,6 +9123,7 @@ class Window(QMainWindow):
                                   T('Работают: ')+(', '.join(running) if running else T('нет')))
         self.update_model_status_cells()
         self.update_instances_table()
+        self.render_selected_model()
         self.update_strata_metrics()
         self.refresh_model_action_button()
         self.refresh_test_instances()

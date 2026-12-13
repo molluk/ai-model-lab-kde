@@ -1094,5 +1094,10 @@
         "Запустить краткую проверку с тремя тестовыми Python-процессами? Модели и сервисы не затрагиваются.": "Run a brief check with three test Python processes? Models and services are unaffected."
     },
     "Ожидается проверка": "Waiting for status check",
-    "Мониторинг: ошибка обновления": "Monitoring: update failed"
+    "Мониторинг: ошибка обновления": "Monitoring: update failed",
+    "Путь проверяется при запуске": "Path is checked at launch",
+    "Проверка состояния модели": "Checking model status",
+    "Состояние модели изменилось; повтори действие.": "Model state changed; repeat the action.",
+    "Мониторинг: медленный ответ, показаны прежние данные": "Monitoring: slow response, showing previous data",
+    "Время опроса: ": "Poll time: "
 }
