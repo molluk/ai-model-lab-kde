@@ -157,3 +157,12 @@ QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -v
 прошли, включая живого отделившегося потомка. Тест install/GUI contract в этот
 прогон не включён. Полный checkout, Qt и пользовательский systemd недоступны;
 реальная проверка scope возвращает unavailable. GitHub Actions не запускались.
+
+### Android Audit Skills
+
+Добавлены четыре штатных дополнения к исходному набору Android Audit Skills:
+реестр покрытия и call graph, контрольные точки 60/70% и HANDOFF.md,
+независимая проверка документации и Android TV/GMS/IPC интеграции. Всего 55
+Markdown-only Skills; назначения через существующий GUI профилей студии.
+Локальный импорт и тесты ещё не подтверждены. Основная задача Scope Launcher
+(интеграция и приёмка) остаётся открытой.

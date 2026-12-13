@@ -1052,6 +1052,82 @@ STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
     for name, desc, instructions, skills in STUDIO_ROLES)
 
 
+# Android audit complements: keep the original generic studio Skills intact.
+# Namespaced names avoid overwriting imported upstream or user Skills.
+STUDIO_SKILLS.update({
+    "studio-codebase-audit": (
+        "Inventory an approved codebase incrementally with source-linked coverage and call graphs.",
+        """Зафиксируй revision, модули, source sets, языки, исключения и границы анализа.
+Составь реестр файлов, классов, методов, интерфейсов и точек входа; сопоставь вызовы,
+DI, навигацию, lifecycle, конфигурации и межмодульные зависимости. Учитывай overload,
+reflection, generated code, JNI и динамические вызовы; неподтверждённые связи отмечай
+как неизвестные. Не выдавай статический граф за доказательство runtime-поведения.
+Веди покрытие по файлам и символам: pending, inspected, verified, blocked; указывай
+причину пропуска и путь/строку/revision. Обновляй только затронутые Git diff записи.
+Не повторяй исследование неизменившихся классов без причины. Делегируй отдельные
+модули с раздельными отчётами; не обещай полное покрытие без проверенного реестра.
+Не запускай сборку, внешние запросы или изменение исходников без разрешения.
+"""),
+    "studio-audit-checkpoint": (
+        "Checkpoint source audits at measured context thresholds and recover from HANDOFF.md.",
+        """Если доступна достоверная статистика заполнения контекста агента, при 60%
+подготовь checkpoint, до 70% сохрани результаты и предложи поддерживаемое сокращение
+или новую сессию. Учитывай резерв для ответа и обязательных инструкций; при нехватке
+запаса сохраняйся раньше. Если метрики недоступны, не угадывай проценты: записывай
+checkpoint после класса или небольшого блока файлов. В разрешённом workspace веди
+HANDOFF.md с целью, revision, границами, завершёнными символами, путями к отчётам,
+доказательствами, неизвестными фактами и следующей задачей. Для нескольких агентов
+используй раздельные файлы; сводный HANDOFF обновляет назначенный координатор.
+Не стирай обязательные инструкции, не утверждай, что KV или история освобождены;
+проверяй checkpoint перед продолжением, сохраняй источники и исключай секреты.
+"""),
+    "studio-documentation-review": (
+        "Independently verify knowledge-base coverage, navigation, graphs and factual evidence.",
+        """Сверь документацию с текущим кодом и реестром аудита. Проверь классы, методы,
+сигнатуры, зависимости, точки входа и фактический статус функций. Для knowledge/
+сохраняй понятный README.md с назначением каждого файла, индексом модулей и
+ссылками. Проверяй Markdown/Obsidian-ссылки, anchors, Mermaid и графы: каждое ребро
+должно иметь источник или пометку гипотезы. Отдельно отмечай динамические связи
+и ограничения анализа. Проверяй актуальность по revision/diff; не исправляй
+чужой отчёт без задачи. Выдай список пробелов, противоречий, неподтверждённых
+утверждений и необходимых проверок. Не утверждай, что граф отрендерен, если
+проверена только его структура. Не публикуй приватную документацию.
+"""),
+    "studio-android-integration-audit": (
+        "Audit Android platform integrations, voice input, GMS availability and defensive IPC security.",
+        """Проверь Java/Kotlin/XML/Leanback, minSdk/targetSdk, варианты сборки, Android TV,
+manifest, exported components, permission gates, intents, Binder/IPC, PendingIntent,
+lifecycle, threading, сеть/TLS, хранение данных и логи. Проследи реальные точки
+вызова голосового ввода, SpeechRecognizer/IME, наличие GMS и fallback без GMS;
+сверяй поддержку устройства, версии Android и зависимости, не обещай доступность
+сервиса без теста. Проверяй отмену, timeout, потерю фокуса, отказ в разрешении,
+offline и восстановление сессии. Укажи доверенные границы и минимальные разрешения;
+сформируй регрессии для одобренного эмулятора/приставки. Не извлекай секреты,
+не обходи ограничения платформы, не меняй настройки устройства без разрешения.
+"""),
+})
+_ANDROID_AUDIT_BUILTINS = {
+    "generalist": ("studio-audit-checkpoint",),
+    "architect": ("studio-codebase-audit", "studio-android-integration-audit"),
+    "analyst": ("studio-codebase-audit",),
+    "researcher": ("studio-codebase-audit",),
+    "developer": ("studio-android-integration-audit",),
+    "writer": ("studio-codebase-audit", "studio-documentation-review", "studio-audit-checkpoint"),
+    "reviewer": ("studio-documentation-review",),
+}
+for _key, _extra in _ANDROID_AUDIT_BUILTINS.items():
+    BUILTIN_STUDIO_ASSIGNMENTS[_key] = tuple(dict.fromkeys(
+        (*BUILTIN_STUDIO_ASSIGNMENTS[_key], *_extra)))
+_ANDROID_AUDIT_ROLES = {
+    "Оркестратор": ("studio-codebase-audit", "studio-audit-checkpoint"),
+    "Android-инженер": ("studio-android-integration-audit",),
+    "Безопасник": ("studio-android-integration-audit",),
+    "Инженер знаний": ("studio-codebase-audit", "studio-documentation-review", "studio-audit-checkpoint"),
+}
+STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
+    (*skills, *_ANDROID_AUDIT_ROLES.get(name, ()))))) for name, desc, instructions, skills in STUDIO_ROLES)
+
+
 def studio_skill_text(name):
     description, body = STUDIO_SKILLS[name]
     return f"---\nname: {name}\ndescription: {description}\n---\n\n{body}"

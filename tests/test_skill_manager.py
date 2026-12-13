@@ -514,7 +514,7 @@ class SkillManagerTests(unittest.TestCase):
     def test_studio_assignments_cover_all_roles_and_are_first_party(self):
         assignments = sm.studio_assignments()
         self.assertEqual(len(assignments), 19)
-        self.assertEqual(len(sm.STUDIO_SKILLS), 51)
+        self.assertEqual(len(sm.STUDIO_SKILLS), 55)
         self.assertIn("studio-resource-admission", assignments["оркестратор"])
         self.assertIn("studio-context-checkpoint", assignments["оркестратор"])
         self.assertIn("studio-technical-memory-retrieval", assignments["оркестратор"])
@@ -522,6 +522,19 @@ class SkillManagerTests(unittest.TestCase):
         self.assertIn("studio-shared-context-handoff", assignments["оркестратор"])
         self.assertEqual({n for skills in assignments.values() for n in skills}, set(sm.STUDIO_SKILLS))
         self.assertTrue(all(0 < len(skills) <= 20 for skills in assignments.values()))
+
+    def test_android_audit_skills_cover_original_requirements(self):
+        assignments = sm.studio_assignments()
+        self.assertIn("studio-codebase-audit", assignments["architect"])
+        self.assertIn("studio-codebase-audit", assignments["researcher"])
+        self.assertIn("studio-audit-checkpoint", assignments["оркестратор"])
+        self.assertIn("studio-documentation-review", assignments["reviewer"])
+        self.assertIn("studio-android-integration-audit", assignments["безопасник"])
+        checkpoint = sm.studio_skill_text("studio-audit-checkpoint")
+        for marker in ("60%", "70%", "HANDOFF.md"):
+            self.assertIn(marker, checkpoint)
+        self.assertIn("Mermaid", sm.studio_skill_text("studio-documentation-review"))
+        self.assertIn("GMS", sm.studio_skill_text("studio-android-integration-audit"))
 
     def test_studio_profile_plan_preserves_existing_and_skips_hidden(self):
         snapshot = {"entries": [{"name": "developer", "model": "local", "instructions": "keep", "skills": ["custom"]}],
@@ -727,14 +740,15 @@ class SkillManagerTests(unittest.TestCase):
             role["skills"] = list(sm.studio_assignments()[role["key"]])
         snap["teams"] = [{"name": "Full", "roles": list(sm.FULL_DEVELOPMENT_ROSTER)}]
         plan = sm.skill_capacity_plan(snap, 40)
-        self.assertEqual(plan["required"], 46)
-        self.assertEqual(plan["target"], 51)
+        expected = len(sm.STUDIO_SKILLS)
+        self.assertEqual(plan["required"], expected)
+        self.assertEqual(plan["target"], expected + sm.SKILL_CAPACITY_RESERVE)
         self.assertEqual(sm.skill_capacity_plan(snap, 80)["target"], 80)
         settings = {"settings": {"skills": {"max_attached": 40, "install": False}}}
-        updated = {"settings": {"skills": {"max_attached": 51, "install": False}}}
+        updated = {"settings": {"skills": {"max_attached": expected + sm.SKILL_CAPACITY_RESERVE, "install": False}}}
         with mock.patch.object(sm, "team_snapshot", return_value=snap), \
              mock.patch.object(sm, "request", side_effect=[settings, settings, {}, updated]) as req:
-            self.assertEqual(sm.ensure_skill_capacity()["applied"], 51)
+            self.assertEqual(sm.ensure_skill_capacity()["applied"], expected + sm.SKILL_CAPACITY_RESERVE)
             self.assertIn(mock.call("PUT", "/api/settings", updated), req.call_args_list)
 
     def test_complex_problem_research_depends_on_diagnosis(self):
