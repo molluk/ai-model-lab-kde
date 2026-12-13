@@ -270,6 +270,12 @@ def pending_launch(path):
     return intent
 
 
+def require_no_scope_intent(path):
+    intent = pending_launch(path)
+    if intent and 'scope_unit' in intent:
+        raise RuntimeError('Scope launch reservation requires separate recovery')
+
+
 def runtime_revision(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                      separators=(',', ':')).encode('utf-8')).hexdigest()
@@ -528,6 +534,7 @@ def _spawn_locked(name, args, cwd=None, **extra):
 def stop(name):
     path = pid_file(name)
     with runtime_lock(path):
+        require_no_scope_intent(path)
         saved = runtime_record(path)
         meta = verified(name)
         if not meta:

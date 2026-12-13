@@ -242,6 +242,7 @@ def _start_locked(ident):
 def stop(ident):
     path = meta_path(ident)
     with core.runtime_lock(path):
+        core.require_no_scope_intent(path)
         meta = core.runtime_record(path)
         if not owned(meta):
             core.require_empty_session(meta)

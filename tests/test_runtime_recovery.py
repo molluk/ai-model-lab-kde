@@ -170,6 +170,8 @@ class RecoveryInventoryTests(unittest.TestCase):
             # A matching legacy record must not hide the pending scope.
             core.atomic_json(path, {'launch_id': plan['launch_id'], 'pid': 123, 'ticks': 42})
             self.assertIsNotNone(core.pending_launch(path))
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                multi.stop('scope')
 
     def test_scope_checkpoint_is_diagnostic_only(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(core, 'prepare'), mock.patch.object(core, 'DATA', Path(td)), mock.patch.object(multi, 'INSTANCES', Path(td) / 'instances'), mock.patch.object(custom_services, 'STATE_DIR', Path(td) / 'custom'):
@@ -186,6 +188,8 @@ class RecoveryInventoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'different identity'):
                     core.checkpoint_scope_launch(path, token, 123)
             self.assertFalse(path.exists())
+            with self.assertRaisesRegex(RuntimeError, 'separate recovery'):
+                core.stop('office')
             self.assertEqual(core.pending_launch(path)['scope_identity'], identity)
             for state in ('populated', 'empty', 'unconfirmed'):
                 with mock.patch.object(core.runtime_isolation, 'scope_state', return_value=state):

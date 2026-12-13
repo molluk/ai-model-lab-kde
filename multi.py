@@ -619,6 +619,7 @@ def stop_identity(state):
 
 
 def stop(alias, *, expected_identity=None):
+    core.require_no_scope_intent(meta_path(alias))
     state = inspect(alias)
     if expected_identity is not None and (not expected_identity or stop_identity(state) != expected_identity
                                           or state.get("state") != "running"):
