@@ -85,7 +85,7 @@ class IsolationTests(unittest.TestCase):
             for bad in ('../bad', 'B' * 32, '', None):
                 with self.assertRaises(ValueError):
                     iso.runtime_scope_plan(bad, argv, opted_in=True)
-            for bad in ([], '--bad', ['--bad'], [''], ['a', None]):
+            for bad in ([], '--bad', ['--bad'], [''], ['a', None], ['a', '\x00']):
                 with self.assertRaises(ValueError):
                     iso.runtime_scope_plan(token, bad, opted_in=True)
             run.assert_not_called()
@@ -96,10 +96,10 @@ class IsolationTests(unittest.TestCase):
             group = root / self.unit
             group.mkdir()
             events = group / 'cgroup.events'
-            events.write_text('populated 1\\n')
+            events.write_text('populated 1\n')
             identity = iso.capture_scope_identity(self.unit, '/' + self.unit, root)
             self.assertEqual(iso.scope_state(identity, root), 'populated')
-            events.write_text('populated 0\\n')
+            events.write_text('populated 0\n')
             self.assertEqual(iso.scope_state(identity, root), 'empty')
             self.assertEqual(iso.scope_state({**identity, 'inode': identity['inode'] + 1}, root), 'unconfirmed')
             self.assertEqual(iso.scope_state({**identity, 'uid': identity['uid'] + 1}, root), 'unconfirmed')

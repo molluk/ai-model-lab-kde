@@ -77,7 +77,7 @@ def capability():
 
 def _scope_argv(unit, argv):
     if (not isinstance(argv, (list, tuple)) or not argv
-            or any(not isinstance(arg, str) or '\\x00' in arg for arg in argv)
+            or any(not isinstance(arg, str) or '\x00' in arg for arg in argv)
             or not argv[0] or argv[0].startswith('-')):
         raise ValueError('Invalid scope command')
     # No shell and no resource/sandbox settings that would alter GPU access.
