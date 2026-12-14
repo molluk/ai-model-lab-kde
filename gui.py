@@ -5985,7 +5985,7 @@ class Window(QMainWindow):
             except (ValueError, TypeError):
                 status, color = palette['invalid_profile']
             cells = ui_monitor.model_row_cells(
-                profile, state, status, theme_color(color), auto=T('авто'), gpu_label=T('GPU: '),
+                profile, state, status, color, auto=T('авто'), gpu_label=T('GPU: '),
                 actual_port_label=T('Фактический порт процесса'), profile_port_label=T('Порт профиля'))
             current[alias] = cells
             old = {} if force else previous.get(alias, {})
@@ -5999,7 +5999,7 @@ class Window(QMainWindow):
                 if before is None or before[0] != text:
                     item.setText(column, text)
                 if before is None or before[1] != foreground:
-                    item.setForeground(column, QBrush(QColor(foreground)))
+                    item.setForeground(column, QBrush(QColor(theme_color(foreground))))
                 if tooltip is not None and (before is None or before[2] != tooltip):
                     item.setToolTip(column, tooltip)
                 if number is not None and (before is None or before[3] != number):
