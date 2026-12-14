@@ -13,7 +13,7 @@ from pathlib import Path
 from collections import deque
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QProcessEnvironment, QPoint, QObject, QEvent
+    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QProcessEnvironment, QPoint, QObject, QEvent, QSettings
     from PySide6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
@@ -25,7 +25,7 @@ try:
     from PySide6.QtCore import QUrl
 except ImportError:
     try:
-        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QProcessEnvironment, QUrl, QPoint, QObject, QEvent
+        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QProcessEnvironment, QUrl, QPoint, QObject, QEvent, QSettings
         from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
         from PyQt6.QtWidgets import (
             QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
@@ -48,6 +48,7 @@ import ui_team_view
 import ui_test_view
 import ui_compare_view
 import ui_service_view
+import ui_view_mode
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -4125,6 +4126,9 @@ class Window(QMainWindow):
 
         self.tabs = QTabWidget()
         self._sidebar_preview = os.environ.get('AI_LAB_UI_PREVIEW') == '1'
+        self._view_disclosures = []
+        self._view_preferences = QSettings('AI Model Lab Local', 'AI Model Lab UI')
+        self._view_mode = ui_view_mode.normalize(self._view_preferences.value(ui_view_mode.SETTINGS_KEY))
         self.page_layout = QHBoxLayout()
         self.page_layout.setSpacing(16)
         layout.addLayout(self.page_layout, 1)
@@ -4250,11 +4254,44 @@ class Window(QMainWindow):
         self.tabs.tabBar().hide()
         self.navigation_toggle = btn(T('Классическая навигация'), self.toggle_navigation_preview)
         self.header_layout.addWidget(self.navigation_toggle)
+        self.view_mode_combo = QComboBox()
+        self.view_mode_combo.setAccessibleName(T('Режим интерфейса'))
+        self.view_mode_combo.setToolTip(T('Простой или экспертный вид. Меняются только видимые подробности.'))
+        self.view_mode_combo.addItem(T('Простой режим'), ui_view_mode.SIMPLE)
+        self.view_mode_combo.addItem(T('Экспертный режим'), ui_view_mode.EXPERT)
+        self.view_mode_combo.setCurrentIndex(self.view_mode_combo.findData(self._view_mode))
+        self.view_mode_combo.currentIndexChanged.connect(self.change_view_mode)
+        self.header_layout.addWidget(self.view_mode_combo)
+        ui_view_mode.apply_disclosures(self._view_mode, self._view_disclosures)
         self.navigation_shortcut = QAction(T('Поиск разделов'), self)
         self.navigation_shortcut.setShortcut('Ctrl+K')
         self.navigation_shortcut.triggered.connect(self.focus_navigation_search)
         self.addAction(self.navigation_shortcut)
         self.refresh_navigation()
+
+    def change_view_mode(self, *_):
+        mode = ui_view_mode.normalize(self.view_mode_combo.currentData())
+        if mode == self._view_mode:
+            return
+        self._view_mode = mode
+        ui_view_mode.apply_disclosures(mode, self._view_disclosures)
+        self._view_preferences.setValue(ui_view_mode.SETTINGS_KEY, mode)
+        self._view_preferences.sync()
+        if self._view_preferences.status() != QSettings.Status.NoError:
+            self.set_message(T('Не удалось сохранить режим интерфейса.'))
+
+    def add_view_disclosure(self, layout, widget, caption):
+        """Toggle visibility only; never connect a runtime setting to the view mode."""
+        button = QPushButton(T(caption))
+        button.setCheckable(True)
+        button.setToolTip(T('Можно раскрыть независимо от общего режима интерфейса.'))
+        button.toggled.connect(widget.setVisible)
+        layout.addWidget(button)
+        layout.addWidget(widget)
+        self._view_disclosures.append(button)
+        button.setChecked(ui_view_mode.expert(self._view_mode))
+        widget.setVisible(button.isChecked())
+        return button
 
     def build_overview(self):
         scroll = QScrollArea()
@@ -5383,6 +5420,7 @@ class Window(QMainWindow):
             self.model_expert_toggle.setToolTip(T('Показать технические колонки, журнал и полную информацию'))
             self.model_expert_toggle.toggled.connect(self.set_model_expert_view)
             left_layout.addWidget(self.model_expert_toggle)
+            self._view_disclosures.append(self.model_expert_toggle)
             self.model_filters_hint = QLabel('')
             self.model_filters_hint.setWordWrap(True)
             left_layout.addWidget(self.model_filters_hint)
@@ -6331,7 +6369,7 @@ class Window(QMainWindow):
         custom_layout.addLayout(controls)
         l.addWidget(custom_box)
         if self._sidebar_preview:
-            l.addWidget(diagnostics)
+            self.add_view_disclosure(l, diagnostics, 'Диагностика и обслуживание')
         l.addWidget(btn(T('⏹ Остановить ВСЕ управляемые AI-сервисы'), self.stop_all, danger=True))
         self.refresh_custom_services()
         return w
@@ -6573,7 +6611,7 @@ class Window(QMainWindow):
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
-        layout.addWidget(self.build_agent_tools())
+        self.add_view_disclosure(layout, self.build_agent_tools(), 'Инструменты агентов')
         layout.addStretch()
         scroll.setWidget(page)
         return scroll
@@ -7492,7 +7530,12 @@ class Window(QMainWindow):
         self.bench_v2_tool_timeout.setRange(10, 600)
         self.bench_v2_tool_timeout.setValue(int(self.settings_data.get('benchmark_v2_tool_timeout', 90)))
         timeout_grid.addWidget(self.bench_v2_tool_timeout, 2, 1)
-        v2_layout.addLayout(timeout_grid)
+        if self._sidebar_preview:
+            timeout_details = QWidget()
+            timeout_details.setLayout(timeout_grid)
+            self.add_view_disclosure(v2_layout, timeout_details, 'Таймауты и бюджет (используются при запуске)')
+        else:
+            v2_layout.addLayout(timeout_grid)
 
         advanced = QGroupBox(T('Расширенные параметры Benchmark v2'))
         advanced.setCheckable(True)
@@ -8495,13 +8538,6 @@ class Window(QMainWindow):
         layout.addWidget(group)
 
         params = QGroupBox(T('Параметры генерации'))
-        if self._sidebar_preview:
-            expand = QPushButton(T('Показать технические параметры'))
-            expand.setCheckable(True)
-            expand.toggled.connect(params.setVisible)
-            expand.toggled.connect(lambda checked: expand.setText(T('Скрыть технические параметры' if checked else 'Показать технические параметры')))
-            layout.addWidget(expand)
-            params.hide()
         grid = QGridLayout(params)
         self.svg_tokens_spin = QSpinBox()
         self.svg_tokens_spin.setRange(128, 100000)
@@ -8534,7 +8570,10 @@ class Window(QMainWindow):
         self.svg_cpu_mmproj_checkbox.setChecked(bool(config.get('keep_mmproj_on_cpu', True)))
         grid.addWidget(self.svg_flash_checkbox, 2, 0, 1, 2)
         grid.addWidget(self.svg_cpu_mmproj_checkbox, 2, 2, 1, 2)
-        layout.addWidget(params)
+        if self._sidebar_preview:
+            self.add_view_disclosure(layout, params, 'Технические параметры генерации')
+        else:
+            layout.addWidget(params)
 
         warning = QLabel(T('Модель может искажать текст, цифры и мелкие подписи. SVG диаграмм и схем обязательно проверяй вручную.'))
         warning.setWordWrap(True)
@@ -8840,7 +8879,15 @@ class Window(QMainWindow):
         self.lab_profile_info.setMinimumHeight(185)
         self.lab_profile_info.setMaximumHeight(230)
         profile_layout.addWidget(self.lab_profile_info)
-        middle.addWidget(profile_box, 1)
+        if self._sidebar_preview:
+            profile_container = QWidget()
+            profile_container_layout = QVBoxLayout(profile_container)
+            profile_container_layout.setContentsMargins(0, 0, 0, 0)
+            self.add_view_disclosure(profile_container_layout, profile_box, 'Конфигурация и backend')
+            profile_container_layout.addStretch()
+            middle.addWidget(profile_container, 1)
+        else:
+            middle.addWidget(profile_box, 1)
 
         chart_box = QGroupBox(T('Телеметрия выбранного испытания'))
         chart_layout = QVBoxLayout(chart_box)
