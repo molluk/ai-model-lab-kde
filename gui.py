@@ -72,6 +72,7 @@ import context_compaction
 import resource_scheduler
 import model_switch
 import adaptive_resources
+import auto_tune
 import dreamteam_integration
 import skill_optimization
 import pi_bridge_manager
@@ -4016,6 +4017,7 @@ class Window(QMainWindow):
         self._client_availability = {}
         self._client_probe_error = None
         self._client_launch_job = None
+        self._auto_tune_busy = False
         self._benchmark_profiles_poller = ui_monitor.CachedSnapshotPoller(
             ui_monitor.collect_benchmark_profiles, interval=10)
         self._benchmark_profiles_error = None
@@ -5183,6 +5185,8 @@ class Window(QMainWindow):
             'Не ограничивает llama-server, уже открытые сессии, WebUI '
             'и сторонние программы.'))
         f.addWidget(self.model_network_btn)
+        self.auto_tune_button = btn(T('AutoTune — подобрать параметры'), self.open_auto_tune)
+        f.addWidget(self.auto_tune_button)
         f.addWidget(btn(T('✎ Редактировать параметры'), self.open_selected_in_editor))
         for sid, caption, action in (
             ('webui', T('🌐 Открыть WebUI'), self.open_webui),
@@ -9306,6 +9310,70 @@ class Window(QMainWindow):
     def select_alias_in_trees(self,alias):
         self.select_tree_alias(self.tree,alias)
         self.select_tree_alias(self.settings_tree,alias)
+
+    def open_auto_tune(self):
+        alias = self.selected_alias()
+        if not alias or self._auto_tune_busy:
+            return
+        profile = self.profile_lookup(alias)
+        if not profile:
+            return
+        try:
+            maximum = min(32768, int(profile['context']))
+            if maximum < 4096:
+                raise ValueError('Invalid saved context')
+        except (KeyError, TypeError, ValueError):
+            QMessageBox.warning(self, 'AutoTune', T('Проверь контекст сохранённого профиля.'))
+            return
+        context, ok = QInputDialog.getInt(self, 'AutoTune', T('Контекст для пробной конфигурации'),
+                                         min(8192, maximum), 4096, maximum, 1024)
+        if not ok:
+            return
+        reserve, ok = QInputDialog.getInt(self, 'AutoTune', T('Резерв свободной VRAM, MiB'),
+                                         2048, 1024, 16384, 256)
+        if not ok:
+            return
+        self._auto_tune_busy = True
+        self.auto_tune_button.setEnabled(False)
+
+        def completed(ok, message):
+            self._auto_tune_busy = False
+            self.auto_tune_button.setEnabled(True)
+            if not ok:
+                return
+            result = json.loads(message)
+            dialog = QDialog(self)
+            dialog.setWindowTitle('AutoTune · ' + alias)
+            dialog.resize(720, 500)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Расчётный вариант, не проверенный запуском. Профиль не изменён. Для подтверждения нужны локальные испытания RAM, VRAM и качества.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            if result['changes'] is None:
+                warning = QLabel(T('Движок вернул дополнительные параметры размещения. Требуется ручная проверка; частичный перенос запрещён.'))
+                warning.setWordWrap(True)
+                layout.addWidget(warning)
+            else:
+                table = QTableWidget(5, 3)
+                table.setHorizontalHeaderLabels([T('Параметр'), T('Текущий'), T('Предложение')])
+                for row, (key, value) in enumerate(result['changes'].items()):
+                    for col, item in enumerate((key, result['current'].get(key), value)):
+                        table.setItem(row, col, cell(item))
+                table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+                table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+                layout.addWidget(table)
+            output = QPlainTextEdit(json.dumps(result, ensure_ascii=False, indent=2))
+            output.setReadOnly(True)
+            layout.addWidget(output, 1)
+            row = QHBoxLayout()
+            row.addWidget(btn(T('Копировать отчёт'), lambda: QApplication.clipboard().setText(output.toPlainText())))
+            row.addWidget(btn(T('Закрыть'), dialog.accept))
+            layout.addLayout(row)
+            dialog.exec()
+
+        self.async_call('AutoTune · ' + alias,
+                        lambda: json.dumps(auto_tune.recommend(alias, context=context, reserve_mib=reserve),
+                                           ensure_ascii=False), after=completed)
 
     def open_selected_in_editor(self,*_):
         alias=self.selected_alias()

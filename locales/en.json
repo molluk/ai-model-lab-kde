@@ -1113,5 +1113,14 @@
     "Запустить тест GUI": "Run GUI test",
     "Подготовка запуска клиента…": "Preparing client launch…",
     "Клиент не найден": "Client not found",
-    "Данные не обновлены": "Data not refreshed"
+    "Данные не обновлены": "Data not refreshed",
+    "AutoTune — подобрать параметры": "AutoTune — suggest settings",
+    "Проверь контекст сохранённого профиля.": "Check the saved profile context.",
+    "Контекст для пробной конфигурации": "Context for the trial configuration",
+    "Резерв свободной VRAM, MiB": "Free VRAM reserve, MiB",
+    "Расчётный вариант, не проверенный запуском. Профиль не изменён. Для подтверждения нужны локальные испытания RAM, VRAM и качества.": "Estimated candidate, not launch-tested. Profile unchanged. Local RAM, VRAM and quality tests are required.",
+    "Движок вернул дополнительные параметры размещения. Требуется ручная проверка; частичный перенос запрещён.": "The engine returned additional placement settings. Manual review is required; partial transfer is not allowed.",
+    "Предложение": "Suggestion",
+    "Текущий": "Current",
+    "Параметр": "Parameter"
 }
