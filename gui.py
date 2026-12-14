@@ -6776,8 +6776,13 @@ class Window(QMainWindow):
         buttons = QHBoxLayout()
         self.experiment_auto_tune_button = btn(T('AutoTune — подобрать параметры'), self.open_experiment_auto_tune)
         buttons.addWidget(self.experiment_auto_tune_button)
-        buttons.addWidget(btn(T('Очистить настройки'), self.clear_benchmark_experiment))
-        buttons.addWidget(btn(T('Сохранить модель'), self.save_benchmark_experiment, primary=True))
+        self.experiment_clear_button = btn(T('Очистить настройки'), self.clear_benchmark_experiment)
+        self.experiment_clear_button.setToolTip(T('Вернуть сохранённые значения модели'))
+        self.experiment_save_button = btn(T('Сохранить модель'), self.save_benchmark_experiment, primary=True)
+        buttons.addWidget(self.experiment_clear_button)
+        buttons.addWidget(self.experiment_save_button)
+        self.experiment_clear_button.setEnabled(False)
+        self.experiment_save_button.setEnabled(False)
         layout.addLayout(buttons)
         v2_layout.addWidget(self.experiment_group)
         self.bench_v2_models.currentItemChanged.connect(self.show_benchmark_experiment)
@@ -7019,6 +7024,9 @@ class Window(QMainWindow):
         if not profile:
             self.experiment_group.setEnabled(False)
             self.experiment_label.setText(T('Выбери модель'))
+            self.experiment_label.setToolTip('')
+            self.experiment_clear_button.setEnabled(False)
+            self.experiment_save_button.setEnabled(False)
             for field in self.experiment_fields.values():
                 field.clear()
             return
@@ -7026,14 +7034,25 @@ class Window(QMainWindow):
         values = draft['fields'] if draft else {key: experiments.display(profile.get(key))
                                                  for key in experiments.FIELDS}
         self.experiment_group.setEnabled(not self.benchmark_v2_active)
-        stale = draft and draft['base'] != experiments.fingerprint(profile)
-        self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' +
-            T('Исходный профиль изменился — очисти черновик.' if stale else
-              'Несохранённый эксперимент' if draft else 'Настройки сохранённой модели'))
+        self.update_experiment_feedback(alias, profile, draft)
         for key, field in self.experiment_fields.items():
             value = values.get(key, '')
             if field.text() != value:
                 field.setText(value)
+
+    def update_experiment_feedback(self, alias, profile, draft):
+        status, count, reason = experiments.inspect_draft(profile, draft)
+        labels = {
+            'saved': T('Настройки сохранённой модели'),
+            'modified': T('Изменено параметров: {count}').format(count=count),
+            'stale': T('Исходный профиль изменился — очисти черновик.'),
+            'invalid': T('Проверь экспериментальные параметры'),
+        }
+        message = labels[status] + (' · ' + reason if reason else '')
+        self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' + message)
+        self.experiment_label.setToolTip(reason)
+        self.experiment_clear_button.setEnabled(draft is not None)
+        self.experiment_save_button.setEnabled(status == 'modified')
 
     def edit_benchmark_experiment(self, key, value):
         alias = self.benchmark_experiment_alias()
@@ -7044,9 +7063,7 @@ class Window(QMainWindow):
             'base': experiments.fingerprint(profile),
             'fields': {k: experiments.display(profile.get(k)) for k in experiments.FIELDS}})
         draft['fields'][key] = value
-        self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' +
-            T('Исходный профиль изменился — очисти черновик.' if draft['base'] != experiments.fingerprint(profile)
-              else 'Несохранённый эксперимент'))
+        self.update_experiment_feedback(alias, profile, draft)
 
     def clear_benchmark_experiment(self):
         self._experiment_drafts.pop(self.benchmark_experiment_alias(), None)
@@ -7070,7 +7087,7 @@ class Window(QMainWindow):
         return entries
 
     def save_benchmark_experiment(self):
-        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+        if self.benchmark_v2_active or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning):
             return
         if self.editor_dirty:
             QMessageBox.warning(self, 'Benchmark v2', T('Сначала сохрани или отмени изменения в основном редакторе.'))
@@ -7085,14 +7102,19 @@ class Window(QMainWindow):
                 return
             profile = self.profile_lookup(alias)
             updated = experiments.apply(profile, entry['changes'])
+            original_draft = json.loads(json.dumps(self._experiment_drafts.get(alias)))
             diff = '\n'.join(f"{key}: {experiments.display(profile.get(key)) or '—'} → {value}"
                              for key, value in entry['changes'].items())
             if QMessageBox.question(self, T('Сохранить модель'),
                     str(alias) + '\n\n' + diff + '\n\n' +
                     T('Изменить основной профиль? Будет создана резервная копия. Работающий сервер не перезапускается.')) != QMessageBox.StandardButton.Yes:
                 return
-            if self.editor_dirty or self.profile_lookup(alias) != profile:
-                raise ValueError(T('Исходный профиль изменился — очисти черновик.'))
+            current = self.profile_lookup(alias)
+            if (self.editor_dirty or not current or experiments.fingerprint(current) != entry['base']
+                    or self._experiment_drafts.get(alias) != original_draft
+                    or self.benchmark_v2_active
+                    or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)):
+                raise ValueError(T('Состояние изменилось. Повтори сохранение.'))
             data = {**self.cfg, 'models': [updated if p.get('id') == alias else p
                                           for p in self.cfg.get('models', [])]}
             self.save_model_folder_change(data)
@@ -9625,7 +9647,7 @@ class Window(QMainWindow):
             warning.setWordWrap(True)
             layout.addWidget(warning)
         else:
-            table = QTableWidget(5, 3)
+            table = QTableWidget(len(result['changes']), 3)
             table.setHorizontalHeaderLabels([T('Параметр'), T('Текущий'), T('Предложение')])
             for row, (key, value) in enumerate(result['changes'].items()):
                 for col, item in enumerate((key, result['current'].get(key), value)):
