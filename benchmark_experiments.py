@@ -147,3 +147,18 @@ def automatic_draft_decision(current, proposed, original):
     if current is None:
         return 'apply'
     return 'confirm'
+
+
+def inspect_draft(profile, draft):
+    """Pure UI status; never mutate the profile or the draft."""
+    if draft is None:
+        return 'saved', 0, ''
+    if draft['base'] != fingerprint(profile):
+        return 'stale', 0, ''
+    try:
+        changes = parse_fields(profile, draft['fields'])
+        if changes:
+            apply(profile, changes)
+    except (ValueError, TypeError, KeyError) as exc:
+        return 'invalid', 0, str(exc)
+    return ('modified' if changes else 'saved'), len(changes), ''
