@@ -5408,6 +5408,11 @@ class Window(QMainWindow):
             self.model_summary_purpose.setTextFormat(Qt.TextFormat.PlainText)
             self.model_summary_purpose.setWordWrap(True)
             f.addWidget(self.model_summary_purpose)
+            self.model_summary_details = QLabel('—')
+            self.model_summary_details.setTextFormat(Qt.TextFormat.PlainText)
+            self.model_summary_details.setWordWrap(True)
+            self.model_summary_details.setObjectName('Subheader')
+            f.addWidget(self.model_summary_details)
         self.model_info = QPlainTextEdit(); self.model_info.setReadOnly(True)
         self.model_info.setMinimumHeight(210)
         f.addWidget(self.model_info, 1)
@@ -5691,6 +5696,7 @@ class Window(QMainWindow):
         self.strata_metrics_label.setVisible(expert)
         self.model_logs_group.setVisible(expert)
         self.update_model_view_columns()
+        self.refresh_model_action_button()
         if expert:
             self.update_live_log()
 
@@ -5915,6 +5921,8 @@ class Window(QMainWindow):
         cache = self._model_details_cache
         if not p:
             cache.select(None, None)
+            if hasattr(self, 'model_summary_details'):
+                self.model_summary_details.setText('—')
             if hasattr(self, 'model_info'):
                 content = T('Выбери модель внутри папки.')
                 if self.model_info.toPlainText() != content:
@@ -5959,6 +5967,14 @@ class Window(QMainWindow):
             backend_line += T('Ошибка backend: ') + error + '\n'
             if cache.error:
                 presence = T('Мониторинг: ошибка обновления')
+        if hasattr(self, 'model_summary_details'):
+            context = p.get('context')
+            context_text = str(context) if type(context) is int and context > 0 else '—'
+            summary = T('Контекст (настроенный)') + ': ' + context_text + ' · ' + presence
+            if error:
+                summary += '\n' + T('Ошибка backend: ') + str(error)
+            if self.model_summary_details.text() != summary:
+                self.model_summary_details.setText(summary)
         purpose_display = T(p.get('purpose', '—'))
         content = T(f"{p['name']}\n\nНазначение: {purpose_display}\n"
             f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\n{backend_line}Контекст: {int(p['context']):,} токенов\n"
@@ -6070,7 +6086,7 @@ class Window(QMainWindow):
             text, style = T('Ожидается проверка'), 'background:#202736;'
             self.model_action_btn.setEnabled(False)
         elif status == 'running':
-            text, style = T('🟢 Запущена — остановить эту модель'), 'background:#255b47;border:1px solid #56b790;'
+            text, style = (T('🟢 Запущена — остановить эту модель') if self._model_expert else T('Остановить модель')), 'background:#255b47;border:1px solid #56b790;'
         elif status == 'starting' and state.get('launch_pending'):
             text, style = T('🟡 STRATA загружается — ожидается подтверждение runtime'), 'background:#5a4a20;border:1px solid #d6b15b;'
             self.model_action_btn.setEnabled(False)
@@ -6088,7 +6104,7 @@ class Window(QMainWindow):
             text, style = T('🔴 Ошибка — попробовать запустить снова'), 'background:#63333b;border:1px solid #ae5364;'
         else:
             p = self.selected_model_profile()
-            text, style = T(f"⚪ Запустить на GPU {p.get('gpu') or 'авто'} · :{p.get('port',8080)}"), 'background:#245e9a;border:1px solid #438de1;'
+            text, style = (T(f"⚪ Запустить на GPU {p.get('gpu') or 'авто'} · :{p.get('port',8080)}") if self._model_expert else T('Запустить модель')), 'background:#245e9a;border:1px solid #438de1;'
         self.model_action_btn.setText(text)
         self.model_action_btn.setStyleSheet(style + 'font-weight:700;')
 
