@@ -51,7 +51,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(matching_routes('', lambda x: x), list(SIDEBAR_ORDER))
 
     def test_search_localized(self):
-        self.assertEqual(matching_routes('agents', lambda x: 'Services and agents' if x == 'Сервисы и агенты' else x), ['services'])
+        self.assertEqual(matching_routes('agents', lambda x: 'Agents' if x == 'Агенты' else x), ['agents'])
 
 
 if __name__ == '__main__':
