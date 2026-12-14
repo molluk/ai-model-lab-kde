@@ -6536,6 +6536,7 @@ class Window(QMainWindow):
         layout = QVBoxLayout(group)
         self.team_overview_data = None
         self.team_overview_job = None
+        self.team_overview_discard = False
         row = QHBoxLayout()
         self.team_overview_combo = QComboBox()
         self.team_overview_combo.setAccessibleName(T('Сохранённая команда'))
@@ -6553,6 +6554,7 @@ class Window(QMainWindow):
         self.team_overview_table.setHorizontalHeaderLabels([
             '#', T('Агент'), T('Назначенная модель'), 'Skills', T('Состояние конфигурации')])
         self.team_overview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.team_overview_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.team_overview_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.team_overview_table.setSortingEnabled(False)
         header = self.team_overview_table.horizontalHeader()
@@ -6575,6 +6577,7 @@ class Window(QMainWindow):
         if self.team_overview_job is not None:
             return
         previous = self.team_overview_combo.currentText()
+        self.team_overview_discard = False
         self.team_overview_data = None
         self.team_overview_combo.clear()
         self.team_overview_combo.setEnabled(False)
@@ -6588,6 +6591,8 @@ class Window(QMainWindow):
         self.jobs.append(job)
 
         def loaded(text):
+            if self.team_overview_discard:
+                return
             try:
                 self.team_overview_data = json.loads(text)
                 teams = self.team_overview_data['teams']
@@ -6608,6 +6613,8 @@ class Window(QMainWindow):
                 failed(str(exc))
 
         def failed(message):
+            if self.team_overview_discard:
+                return
             self.team_overview_data = None
             self.team_overview_combo.clear()
             self.team_overview_combo.setEnabled(False)
@@ -6644,7 +6651,7 @@ class Window(QMainWindow):
                   'hidden': T('Роль скрыта')}
         self.team_overview_table.setRowCount(len(members))
         for index, member in enumerate(members):
-            model = member['model'] or T('По умолчанию') if member['resolved'] else '—'
+            model = (member['model'] or T('По умолчанию')) if member['resolved'] else '—'
             missing = member['missing_skills']
             skills = ('—' if not member['resolved'] else
                       str(len(member['skills'])) + (' · ' + T('Не проверено') if missing is None
@@ -6679,9 +6686,11 @@ class Window(QMainWindow):
         self.team_overview_skills.setPlainText('\n'.join(lines))
 
     def invalidate_team_overview(self):
-        if not hasattr(self, 'team_overview_combo') or self.team_overview_job is not None:
+        if not hasattr(self, 'team_overview_combo'):
             return
-        if self.team_overview_data is not None:
+        if self.team_overview_job is not None:
+            self.team_overview_discard = True
+        if self.team_overview_data is not None or self.team_overview_discard:
             self.team_overview_data = None
             self.team_overview_combo.clear()
             self.team_overview_combo.setEnabled(False)
