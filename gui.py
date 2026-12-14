@@ -47,6 +47,7 @@ import ui_agent_view
 import ui_team_view
 import ui_test_view
 import ui_compare_view
+import ui_service_view
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -6213,11 +6214,23 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(640)
+        content.setMinimumHeight(640 if not self._sidebar_preview else 0)
         l = QVBoxLayout(content)
         w.setWidget(content)
+        if self._sidebar_preview:
+            heading = QLabel(T('Управление сервисами'))
+            heading.setObjectName('Header')
+            l.addWidget(heading)
+            runtime_box = QGroupBox(T('Активные экземпляры моделей'))
+            runtime_layout = QVBoxLayout(runtime_box)
+            self.service_runtime_summary = QLabel(T('Ожидается проверка'))
+            self.service_runtime_summary.setWordWrap(True)
+            runtime_layout.addWidget(self.service_runtime_summary)
+            l.addWidget(runtime_box)
+        else:
+            runtime_layout = l
         label = QLabel(T('Все llama.cpp запускаются независимо по портам/GPU. Остановка одного не затрагивает другие серверы.'))
-        label.setWordWrap(True); l.addWidget(label)
+        label.setWordWrap(True); runtime_layout.addWidget(label)
         self.instances_table = QTableWidget(0, 6)
         self.instances_table.setHorizontalHeaderLabels([T('Модель'), 'GPU', T('Порт'), T('Статус'), 'PID', T('Время работы')])
         self.instances_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -6229,13 +6242,17 @@ class Window(QMainWindow):
         self.instances_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.no_instances = QLabel(T('Нет активных экземпляров llama.cpp'))
         self.no_instances.setObjectName('Subheader')
-        l.addWidget(self.no_instances)
-        l.addWidget(self.instances_table)
+        runtime_layout.addWidget(self.no_instances)
+        runtime_layout.addWidget(self.instances_table)
         row = QHBoxLayout()
         row.addWidget(btn(T('📄 Лог выбранного'), self.open_selected_instance_log))
-        row.addWidget(btn(T('⏹ Остановить выбранный экземпляр'), self.stop_selected_instance, danger=True))
+        self.instance_stop_button = btn(T('⏹ Остановить выбранный экземпляр'), self.stop_selected_instance, danger=True)
+        row.addWidget(self.instance_stop_button)
         row.addWidget(btn(T('⏹ Остановить все llama.cpp'), self.stop_all_llama, danger=True))
-        l.addLayout(row)
+        runtime_layout.addLayout(row)
+        if self._sidebar_preview:
+            self.instance_stop_button.setEnabled(False)
+            self.instances_table.itemSelectionChanged.connect(self.update_service_runtime_summary)
         self.service_labels = {}
         self.service_buttons = {}
         self.service_open_buttons = {}
@@ -6247,6 +6264,15 @@ class Window(QMainWindow):
             ('dreamteam', 'DreamTeam · :8765', core.dreamteam_start, lambda: core.stop('dreamteam'), self.open_dreamteam),
             ('comfy', 'ComfyUI · :8188', core.comfy_start, lambda: core.stop('comfy'), lambda: self.open_service('comfy')),
         ]
+        if self._sidebar_preview:
+            services_box = QGroupBox(T('Встроенные приложения'))
+            services_layout = QVBoxLayout(services_box)
+            self.service_counts_label = QLabel(T('Ожидается проверка'))
+            self.service_counts_label.setWordWrap(True)
+            services_layout.addWidget(self.service_counts_label)
+            l.addWidget(services_box)
+        else:
+            services_layout = l
         for sid, name, _start, _stop, open_action in self.builtin_services:
             group = QGroupBox(name)
             item = QHBoxLayout(group)
@@ -6261,13 +6287,19 @@ class Window(QMainWindow):
             self.service_open_buttons[sid] = open_button
             item.addWidget(open_button)
             item.addWidget(self.create_browser_mode_combo(sid))
-            l.addWidget(group)
+            services_layout.addWidget(group)
 
-        l.addWidget(btn(T('Диагностика Runtime Recovery'), self.open_runtime_recovery))
-        l.addWidget(btn(T('Проверка изоляции процессов'), self.open_runtime_isolation))
         if self._sidebar_preview:
-            l.addWidget(btn(T('Управление агентами и Skills'),
+            diagnostics = QGroupBox(T('Диагностика и обслуживание'))
+            diagnostics_layout = QVBoxLayout(diagnostics)
+        else:
+            diagnostics_layout = l
+        diagnostics_layout.addWidget(btn(T('Диагностика Runtime Recovery'), self.open_runtime_recovery))
+        diagnostics_layout.addWidget(btn(T('Проверка изоляции процессов'), self.open_runtime_isolation))
+        if self._sidebar_preview:
+            diagnostics_layout.addWidget(btn(T('Управление агентами и Skills'),
                             lambda: ui_routes.navigate(self, 'agents')))
+            diagnostics_layout.addWidget(btn(T('Медиа и инструменты'), lambda: ui_routes.navigate(self, 'media')))
         else:
             l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
             l.addWidget(self.build_agent_tools())
@@ -6296,6 +6328,8 @@ class Window(QMainWindow):
         controls.addStretch()
         custom_layout.addLayout(controls)
         l.addWidget(custom_box)
+        if self._sidebar_preview:
+            l.addWidget(diagnostics)
         l.addWidget(btn(T('⏹ Остановить ВСЕ управляемые AI-сервисы'), self.stop_all, danger=True))
         self.refresh_custom_services()
         return w
@@ -7047,13 +7081,28 @@ class Window(QMainWindow):
         return self._service_monitor_slow or section in self._service_monitor_errors
 
     def update_builtin_services(self, snapshot):
+        if hasattr(self, 'service_counts_label'):
+            counts = ui_service_view.service_counts(self.service_labels, snapshot, self.service_busy,
+                                                   self.service_snapshot_stale('builtins'))
+            summary = T('Работают: {running} · Остановлены: {stopped} · Внешние: {external} · Операция: {busy} · Неизвестно: {unknown}').format(**counts)
+            if self.service_counts_label.text() != summary:
+                self.service_counts_label.setText(summary)
+        if hasattr(self, 'media_comfy_status'):
+            state = ui_service_view.service_display_state('comfy', snapshot, self.service_busy,
+                                                          self.service_snapshot_stale('builtins'))
+            text = {'running': T('Работает'), 'stopped': T('Остановлен'),
+                    'external': T('Внешний процесс'), 'busy': T('⏳ Выполняется…'),
+                    'unknown': T('Ожидается проверка')}[state]
+            if self.media_comfy_status.text() != text:
+                self.media_comfy_status.setText(text)
+            self.media_comfy_open.setEnabled(state != 'busy')
         for sid, lab in self.service_labels.items():
             button = self.service_buttons[sid]
             if sid in self.service_busy:
                 label, caption, color, enabled = T('⏳ Выполняется…'), T('⏳ Выполняется…'), '#ffc578', False
             else:
                 state = snapshot.get(sid)
-                if state is None or self.service_snapshot_stale('builtins'):
+                if state not in ('running', 'stopped', 'external') or self.service_snapshot_stale('builtins'):
                     label, caption, color, enabled = T('Ожидается проверка'), T('Ожидается проверка'), '#91a4bc', False
                 elif state == 'running':
                     label, caption, color, enabled = T('● Работает'), T('■ Остановить'), '#63d6ac', True
@@ -7265,6 +7314,22 @@ class Window(QMainWindow):
                 table.setCurrentCell(-1, -1)
             elif table.currentRow() != selected_row:
                 table.selectRow(selected_row)
+        self.update_service_runtime_summary()
+
+    def update_service_runtime_summary(self, *_):
+        if not hasattr(self, 'service_runtime_summary'):
+            return
+        counts = ui_service_view.runtime_summary(self._monitor_snapshot.get('states'),
+                                                bool(self._monitor_error or self._monitor_slow))
+        if counts is None:
+            text = T('Состояние экземпляров не подтверждено. Показанные строки могут быть устаревшими.')
+        else:
+            text = T('Активные процессы: {active} · Готовы: {ready} · Загружаются: {starting}').format(**counts)
+        if self.service_runtime_summary.text() != text:
+            self.service_runtime_summary.setText(text)
+        self.no_instances.setVisible(counts is not None and counts['active'] == 0)
+        selected = self.instances_table.currentRow() >= 0 and bool(self.instances_table.selectedItems())
+        self.instance_stop_button.setEnabled(counts is not None and selected)
 
     def open_selected_instance_log(self):
         row = self.instances_table.currentRow()
@@ -7274,6 +7339,9 @@ class Window(QMainWindow):
         self.show_log_dialog(item.text())
 
     def stop_selected_instance(self):
+        if self._sidebar_preview and (self._monitor_error or self._monitor_slow or 'states' not in self._monitor_snapshot):
+            self.refresh_status()
+            return
         row = self.instances_table.currentRow()
         item = self.instances_table.item(row, 0) if row >= 0 else None
         if not item: return
@@ -8364,9 +8432,26 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(900)
+        content.setMinimumHeight(900 if not self._sidebar_preview else 0)
         layout = QVBoxLayout(content)
         w.setWidget(content)
+        if self._sidebar_preview:
+            heading = QLabel(T('Медиа и генерация'))
+            heading.setObjectName('Header')
+            layout.addWidget(heading)
+            comfy = QGroupBox('ComfyUI')
+            comfy_layout = QVBoxLayout(comfy)
+            self.media_comfy_status = QLabel(T('Ожидается проверка'))
+            comfy_layout.addWidget(self.media_comfy_status)
+            explanation = QLabel(T('Генерация изображений и 3D через внешний интерфейс ComfyUI. Открытие при необходимости запустит сервис.'))
+            explanation.setWordWrap(True)
+            comfy_layout.addWidget(explanation)
+            comfy_row = QHBoxLayout()
+            self.media_comfy_open = btn(T('Запустить или открыть ComfyUI'), lambda: self.open_service('comfy'))
+            comfy_row.addWidget(self.media_comfy_open)
+            comfy_row.addWidget(btn(T('Управление сервисами'), lambda: ui_routes.navigate(self, 'services')))
+            comfy_layout.addLayout(comfy_row)
+            layout.addWidget(comfy)
 
         intro = QLabel(T('Экспериментальные локальные инструменты обработки изображений. Модели и веса не входят в AI Model Lab.'))
         intro.setWordWrap(True)
@@ -8408,6 +8493,13 @@ class Window(QMainWindow):
         layout.addWidget(group)
 
         params = QGroupBox(T('Параметры генерации'))
+        if self._sidebar_preview:
+            expand = QPushButton(T('Показать технические параметры'))
+            expand.setCheckable(True)
+            expand.toggled.connect(params.setVisible)
+            expand.toggled.connect(lambda checked: expand.setText(T('Скрыть технические параметры' if checked else 'Показать технические параметры')))
+            layout.addWidget(expand)
+            params.hide()
         grid = QGridLayout(params)
         self.svg_tokens_spin = QSpinBox()
         self.svg_tokens_spin.setRange(128, 100000)
@@ -10756,6 +10848,7 @@ class Window(QMainWindow):
                 self.status_label.setText(T('Мониторинг: медленный ответ, показаны прежние данные'))
                 self.refresh_model_action_button()
                 self.render_model_summary(self.selected_model_profile())
+                self.update_service_runtime_summary()
                 self.render_overview()
             return
         self._monitor_started = None
@@ -10767,6 +10860,7 @@ class Window(QMainWindow):
             self.status_label.setToolTip(self._monitor_error)
             self.refresh_model_action_button()
             self.render_model_summary(self.selected_model_profile())
+            self.update_service_runtime_summary()
             self.render_overview()
             return
         snapshot = result["data"]
