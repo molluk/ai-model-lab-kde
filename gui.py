@@ -5072,6 +5072,8 @@ class Window(QMainWindow):
     def show_tab_from_tray(self, route):
         self.show_from_tray()
         ui_routes.navigate(self, route)
+        if route == 'tests' and self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            self.show_test_page('progress' if self.benchmark_v2_active else 'classic')
 
     def quit_from_tray(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
@@ -6516,6 +6518,11 @@ class Window(QMainWindow):
         for index, (title, entries) in enumerate(ui_agent_view.GROUPS):
             group = QGroupBox(T(title))
             body = QVBoxLayout(group)
+            if any(handler == 'open_agent_catalog' for _, handler in entries):
+                description = QLabel(T('Создание и редактирование агентов — в каталоге. Состав команды — в конструкторе.'))
+                description.setWordWrap(True)
+                description.setObjectName('Subheader')
+                body.addWidget(description)
             for caption, handler in entries:
                 action = btn(T(caption), getattr(self, handler),
                              primary=handler == 'open_team_builder')
@@ -7286,9 +7293,31 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(1120)
+        content.setMinimumHeight(1120 if not self._sidebar_preview else 0)
         l = QVBoxLayout(content)
         w.setWidget(content)
+        if self._sidebar_preview:
+            workspace = QWidget()
+            outer = QVBoxLayout(workspace)
+            heading = QLabel(T('Лаборатория испытаний'))
+            heading.setObjectName('Header')
+            outer.addWidget(heading)
+            self.test_workspace = QTabWidget()
+            outer.addWidget(self.test_workspace, 1)
+            self.test_prepare_page = w
+            self.test_workspace.addTab(w, T('Подготовка Benchmark v2'))
+            self.test_progress_page = QScrollArea()
+            self.test_progress_page.setWidgetResizable(True)
+            progress_content = QWidget()
+            progress_layout = QVBoxLayout(progress_content)
+            self.test_progress_page.setWidget(progress_content)
+            self.test_workspace.addTab(self.test_progress_page, T('Ход испытания'))
+            self.test_classic_page = QScrollArea()
+            self.test_classic_page.setWidgetResizable(True)
+            classic_content = QWidget()
+            classic_layout = QVBoxLayout(classic_content)
+            self.test_classic_page.setWidget(classic_content)
+            self.test_workspace.addTab(self.test_classic_page, T('Одиночные тесты'))
 
         # Benchmark v2: sequential, multi-profile test run with structured progress.
         v2 = QGroupBox(T('Benchmark v2 — последовательное сравнение одной, нескольких или всех моделей'))
@@ -7430,47 +7459,66 @@ class Window(QMainWindow):
         self.bench_v2_cancel_btn = btn(T('⏹ Остановить Benchmark v2'), self.cancel_benchmark_v2, False, True)
         self.bench_v2_cancel_btn.setEnabled(False)
         v2_buttons.addWidget(self.bench_v2_run_btn)
-        v2_buttons.addWidget(self.bench_v2_cancel_btn)
+        if self._sidebar_preview:
+            v2_buttons.addWidget(btn(T('Ход испытания'), lambda: self.show_test_page('progress')))
+        else:
+            v2_buttons.addWidget(self.bench_v2_cancel_btn)
         v2_buttons.addWidget(btn(T('📁 Папка отчётов'), lambda: self.open_url(core.REPORTS.as_uri())))
         v2_layout.addLayout(v2_buttons)
+        if self._sidebar_preview:
+            progress_box = QGroupBox(T('Benchmark v2 — выполнение'))
+            run_layout = QVBoxLayout(progress_box)
+            run_actions = QHBoxLayout()
+            run_actions.addWidget(self.bench_v2_cancel_btn)
+            run_actions.addWidget(btn(T('К подготовке'), lambda: self.show_test_page('prepare')))
+            run_actions.addWidget(btn(T('Паспорта моделей'), lambda: ui_routes.navigate(self, 'lab')))
+            run_actions.addWidget(btn(T('Отчёты'), lambda: ui_routes.navigate(self, 'results')))
+            run_layout.addLayout(run_actions)
+            progress_layout.addWidget(progress_box, 1)
+        else:
+            run_layout = v2_layout
 
         self.bench_v2_progress = QProgressBar()
         self.bench_v2_progress.setRange(0, 100)
         self.bench_v2_progress.setValue(0)
         self.bench_v2_progress.setFormat(T('Общий прогресс: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_progress)
+        run_layout.addWidget(self.bench_v2_progress)
         self.bench_v2_models_progress = QProgressBar()
         self.bench_v2_models_progress.setRange(0, 100)
         self.bench_v2_models_progress.setValue(0)
         self.bench_v2_models_progress.setFormat(T('Общий прогресс моделей: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_models_progress)
+        run_layout.addWidget(self.bench_v2_models_progress)
         self.bench_v2_model_progress = QProgressBar()
         self.bench_v2_model_progress.setRange(0, 100)
         self.bench_v2_model_progress.setValue(0)
         self.bench_v2_model_progress.setFormat(T('Текущая модель: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_model_progress)
+        run_layout.addWidget(self.bench_v2_model_progress)
         self.bench_v2_stage_progress = QProgressBar()
         self.bench_v2_stage_progress.setRange(0, 100)
         self.bench_v2_stage_progress.setValue(0)
         self.bench_v2_stage_progress.setFormat(T('Текущий этап: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_stage_progress)
+        run_layout.addWidget(self.bench_v2_stage_progress)
         self.bench_v2_live_details = QLabel(T('Модель, этап, затраченное время и ETA появятся здесь.'))
         self.bench_v2_live_details.setWordWrap(True)
         self.bench_v2_live_details.setObjectName('Subheader')
-        v2_layout.addWidget(self.bench_v2_live_details)
+        run_layout.addWidget(self.bench_v2_live_details)
         self.bench_v2_status = QLabel(T('Ожидание'))
         self.bench_v2_status.setWordWrap(True)
         self.bench_v2_status.setObjectName('Subheader')
-        v2_layout.addWidget(self.bench_v2_status)
+        run_layout.addWidget(self.bench_v2_status)
         self.bench_v2_output = QPlainTextEdit()
         self.bench_v2_output.setReadOnly(True)
         self.bench_v2_output.setMaximumBlockCount(3000)
-        self.bench_v2_output.setMaximumHeight(190)
+        if not self._sidebar_preview:
+            self.bench_v2_output.setMaximumHeight(190)
+        else:
+            self.bench_v2_output.setMinimumHeight(190)
         self.bench_v2_output.setPlaceholderText(T('Здесь появятся результаты этапов. Текущий процесс и процент обновляются отдельно, без новых строк в журнале.'))
-        v2_layout.addWidget(self.bench_v2_output)
+        run_layout.addWidget(self.bench_v2_output)
         l.addWidget(v2)
 
         # Preserve the original single-instance tests for focused/manual checks.
+        single_layout = classic_layout if self._sidebar_preview else l
         options = QGroupBox(T('Классические одиночные тесты (для уже запущенной модели)'))
         form = QGridLayout(options)
         form.addWidget(QLabel(T('Испытание')), 0, 0)
@@ -7518,18 +7566,26 @@ class Window(QMainWindow):
         self.cancel_btn.setEnabled(False)
         row.addWidget(self.cancel_btn)
         row.addWidget(btn(T('📁 Папка отчётов'), lambda: self.open_url(core.REPORTS.as_uri())))
-        l.addWidget(options)
-        l.addLayout(row)
+        single_layout.addWidget(options)
+        single_layout.addLayout(row)
         warn = QLabel(T('⚠ Android: Pi получает только инструменты чтения, но это НЕ файловая песочница. Не запускай на секретных репозиториях без отдельной изоляции.'))
         warn.setWordWrap(True)
-        l.addWidget(warn)
+        single_layout.addWidget(warn)
         self.test_output = QTextEdit()
         self.test_output.setReadOnly(True)
         self.test_output.setPlaceholderText(T('Здесь будет вывод теста, результаты записываются в папку data/reports/'))
-        l.addWidget(self.test_output, 1)
+        single_layout.addWidget(self.test_output, 1)
         self.render_benchmark_profiles(ui_monitor.benchmark_profile_rows(self.cfg.get('models', [])))
         self.refresh_benchmark_v2_profiles()
-        return w
+        return workspace if self._sidebar_preview else w
+
+    def show_test_page(self, page):
+        if not hasattr(self, 'test_workspace'):
+            return
+        widget = {'prepare': self.test_prepare_page, 'progress': self.test_progress_page,
+                  'classic': self.test_classic_page}.get(page)
+        if widget is not None:
+            self.test_workspace.setCurrentWidget(widget)
 
     def experiment_model_item(self, alias):
         for index in range(self.bench_v2_models.count()):
@@ -7569,6 +7625,7 @@ class Window(QMainWindow):
             self.bench_v2_models.setCurrentItem(item)
             item.setCheckState(Qt.CheckState.Checked)
             self.tabs.setCurrentWidget(self.tab_tests)
+            self.show_test_page('prepare')
         self.show_benchmark_experiment()
         self.set_message(T('Параметры перенесены в тесты. Основной профиль не изменён.'))
         return True
@@ -7931,6 +7988,7 @@ class Window(QMainWindow):
         self.bench_v2_status.setText(T('Подготовка Benchmark v2…'))
         self.bench_v2_output.clear()
         self.bench_v2_output.appendPlainText(T(f'Выбрано моделей: {len(selected)}'))
+        self.show_test_page('progress')
         self.proc = QProcess(self)
         self.proc.setWorkingDirectory(str(core.ROOT))
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -8126,6 +8184,7 @@ class Window(QMainWindow):
             return
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
+        self.show_test_page('classic')
         ui_routes.navigate(self, 'tests')
 
     def test_pipe(self):
