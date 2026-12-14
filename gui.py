@@ -6240,8 +6240,10 @@ class Window(QMainWindow):
         self.instances_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.instances_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.instances_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        self.no_instances = QLabel(T('Нет активных экземпляров llama.cpp'))
+        self.no_instances = QLabel(T('Нет активных экземпляров моделей' if self._sidebar_preview else 'Нет активных экземпляров llama.cpp'))
         self.no_instances.setObjectName('Subheader')
+        if self._sidebar_preview:
+            self.no_instances.hide()
         runtime_layout.addWidget(self.no_instances)
         runtime_layout.addWidget(self.instances_table)
         row = QHBoxLayout()
