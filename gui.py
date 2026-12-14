@@ -46,6 +46,7 @@ import ui_model_view
 import ui_agent_view
 import ui_team_view
 import ui_test_view
+import ui_compare_view
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -8791,6 +8792,11 @@ class Window(QMainWindow):
         history_actions.addWidget(btn(T('Открыть папку выбранного отчёта'), self.open_lab_report))
         history_actions.addStretch()
         history_layout.addLayout(history_actions)
+        if self._sidebar_preview:
+            hint = QLabel(T('Выберите две записи через Ctrl для сравнения. Сначала качество, затем наблюдаемые ресурсы и скорость.'))
+            hint.setWordWrap(True)
+            history_layout.addWidget(hint)
+            history_layout.addWidget(self.build_lab_comparison_view())
         self.lab_detail = QPlainTextEdit()
         self.lab_detail.setReadOnly(True)
         self.lab_detail.setMinimumHeight(100)
@@ -8900,6 +8906,7 @@ class Window(QMainWindow):
                     item.setForeground(QBrush(QColor(color)))
                 self.lab_history.setItem(row, column, item)
         self.lab_history.blockSignals(False)
+        self.clear_lab_comparison_view()
 
         if visible:
             self.render_lab_passport(str(selected_alias), visible[0])
@@ -9038,13 +9045,85 @@ class Window(QMainWindow):
         samples = model_dashboard.load_telemetry(record.get('telemetry_path')) if record else []
         self.lab_chart.set_samples(samples, self.lab_metric_combo.currentData())
 
+    def build_lab_comparison_view(self):
+        self.lab_comparison_box = QGroupBox(T('Сравнение двух испытаний'))
+        layout = QVBoxLayout(self.lab_comparison_box)
+        self.lab_compare_names = QLabel('')
+        self.lab_compare_names.setTextFormat(Qt.TextFormat.PlainText)
+        self.lab_compare_names.setWordWrap(True)
+        layout.addWidget(self.lab_compare_names)
+        self.lab_compare_verdict = QLabel('')
+        self.lab_compare_verdict.setTextFormat(Qt.TextFormat.PlainText)
+        self.lab_compare_verdict.setWordWrap(True)
+        self.lab_compare_verdict.setObjectName('Subheader')
+        layout.addWidget(self.lab_compare_verdict)
+        self.lab_compare_quality = QTableWidget(0, 3)
+        self.lab_compare_quality.setHorizontalHeaderLabels([T('Проверка качества'), 'A', 'B'])
+        self.lab_compare_metrics = QTableWidget(0, 4)
+        self.lab_compare_metrics.setHorizontalHeaderLabels([T('Наблюдаемый показатель'), 'A', 'B', 'B − A'])
+        for table in (self.lab_compare_quality, self.lab_compare_metrics):
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            table.setSortingEnabled(False)
+            table.verticalHeader().hide()
+            header = table.horizontalHeader()
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for column in range(1, table.columnCount()):
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+            table.setMinimumHeight(215 if table is self.lab_compare_quality else 270)
+            layout.addWidget(table)
+        hint = QLabel(T('Разность B − A — наблюдение, не рейтинг. MTP: разность в процентных пунктах. Подробности конфигурации ниже.'))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.lab_comparison_box.hide()
+        return self.lab_comparison_box
+
+    def clear_lab_comparison_view(self):
+        if hasattr(self, 'lab_comparison_box'):
+            self.lab_comparison_box.hide()
+            self.lab_compare_quality.setRowCount(0)
+            self.lab_compare_metrics.setRowCount(0)
+            self.lab_compare_names.clear()
+            self.lab_compare_verdict.clear()
+
+    def render_lab_comparison_view(self, first, second, quality, a, b, verdict, reasons):
+        if not hasattr(self, 'lab_comparison_box'):
+            return
+        names = []
+        for label, record in (('A', first), ('B', second)):
+            names.append(f"{label}: {record.get('name') or record.get('alias')} · "
+                         f"{self._lab_time(record.get('timestamp'))} · {record.get('kind')}")
+        self.lab_compare_names.setText('\n'.join(names))
+        self.lab_compare_verdict.setText('\n'.join([verdict, *reasons]))
+        rows = []
+        for key, left, right in quality['rows']:
+            values = []
+            for record, status in ((first, left), (second, right)):
+                state, score = ui_compare_view.quality_cell(record, key, status)
+                name = T(model_dashboard.STATUS_TITLES.get(state, state))
+                values.append(name + (' · ' + score if score is not None else ''))
+            rows.append((T(model_dashboard.STAGE_TITLES.get(key, key)), *values))
+        for table, data in ((self.lab_compare_quality, rows),
+                            (self.lab_compare_metrics, ui_compare_view.metric_rows(a, b))):
+            table.setRowCount(len(data))
+            for row, values in enumerate(data):
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(T(value) if column == 0 else value)
+                    item.setToolTip(item.text())
+                    table.setItem(row, column, item)
+        self.lab_comparison_box.show()
+
     def update_lab_selection(self):
         selected = self.selected_lab_records()
+        if len(selected) != 2:
+            self.clear_lab_comparison_view()
         if len(selected) == 1:
             record = selected[0]
             self.render_lab_passport(str(record.get('alias') or '__all__'), record)
         elif len(selected) == 2:
             self.compare_lab_records()
+        elif self._sidebar_preview:
+            self.lab_detail.setPlainText(T('Выберите две записи для сравнения.') if selected else '')
 
     def compare_lab_records(self):
         selected = self.selected_lab_records()
@@ -9082,8 +9161,11 @@ class Window(QMainWindow):
             'different_backend': T('Различаются backend'),
             'incomplete_quality': T('Не завершены или несопоставимы проверки качества'),
         }
-        lines.append(verdicts[quality['verdict']])
-        lines.extend('• ' + reasons[reason] for reason in quality['reasons'])
+        verdict = verdicts[quality['verdict']]
+        reason_lines = ['• ' + reasons[reason] for reason in quality['reasons']]
+        self.render_lab_comparison_view(first, second, quality, a, b, verdict, reason_lines)
+        lines.append(verdict)
+        lines.extend(reason_lines)
         lines.extend(f"{key}: {left or '—'} → {right or '—'}"
                      for key, left, right in quality['rows'])
         lines.extend(['', T('Ресурсы и скорость (наблюдения, не оценка качества)')])
