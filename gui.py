@@ -43,6 +43,7 @@ import ui_monitor
 import ui_routes
 import ui_overview
 import ui_model_view
+import ui_agent_view
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -4142,6 +4143,8 @@ class Window(QMainWindow):
         if self._sidebar_preview:
             self.tab_overview = self.build_overview()
             self.tabs.addTab(self.tab_overview, T('Обзор'))
+            self.tab_agents = self.build_agents()
+            self.tabs.addTab(self.tab_agents, T('Агенты'))
             self.build_navigation_preview()
             ui_routes.navigate(self, 'overview')
 
@@ -4290,7 +4293,8 @@ class Window(QMainWindow):
         grid = QGridLayout(actions)
         for index, (route, label) in enumerate((
                 ('models', T('Выбрать модель')),
-                ('services', T('Сервисы и агенты')),
+                ('agents', T('Агенты')),
+                ('services', T('Сервисы')),
                 ('tests', T('Провести испытание')),
                 ('lab', T('Паспорта моделей')),
                 ('results', T('Посмотреть отчёты')),
@@ -6254,8 +6258,12 @@ class Window(QMainWindow):
 
         l.addWidget(btn(T('Диагностика Runtime Recovery'), self.open_runtime_recovery))
         l.addWidget(btn(T('Проверка изоляции процессов'), self.open_runtime_isolation))
-        l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
-        l.addWidget(self.build_agent_tools())
+        if self._sidebar_preview:
+            l.addWidget(btn(T('Управление агентами и Skills'),
+                            lambda: ui_routes.navigate(self, 'agents')))
+        else:
+            l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
+            l.addWidget(self.build_agent_tools())
 
         custom_box = QGroupBox(T('Пользовательские AI-сервисы'))
         custom_layout = QVBoxLayout(custom_box)
@@ -6487,9 +6495,48 @@ class Window(QMainWindow):
         refresh()
         dialog.exec()
 
+    def build_agents(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+        heading = QLabel(T('Агенты'))
+        heading.setObjectName('Header')
+        layout.addWidget(heading)
+        note = QLabel(T('Настройте команду, навыки, ресурсы и внешние интеграции.'))
+        note.setWordWrap(True)
+        note.setObjectName('Subheader')
+        layout.addWidget(note)
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        for index, (title, entries) in enumerate(ui_agent_view.GROUPS):
+            group = QGroupBox(T(title))
+            body = QVBoxLayout(group)
+            for caption, handler in entries:
+                action = btn(T(caption), getattr(self, handler),
+                             primary=handler == 'open_team_builder')
+                action.setMinimumHeight(36)
+                body.addWidget(action)
+            body.addStretch()
+            grid.addWidget(group, index // 2, index % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid)
+        layout.addWidget(self.build_agent_tools())
+        layout.addStretch()
+        scroll.setWidget(page)
+        return scroll
+
     def build_agent_tools(self):
         group = QGroupBox(T('Инструменты агентов'))
         layout = QVBoxLayout(group)
+        if self._sidebar_preview:
+            self.agent_tools_summary = QLabel(T('Ожидается проверка'))
+            self.agent_tools_summary.setWordWrap(True)
+            self.agent_tools_summary.setObjectName('Subheader')
+            layout.addWidget(self.agent_tools_summary)
         self.agent_tool_status = {}
         self.agent_tool_install_buttons = {}
         self.agent_tool_version_buttons = {}
@@ -6514,16 +6561,17 @@ class Window(QMainWindow):
         row.addWidget(btn(T('OCR: проверить LLM'), lambda: self.run_ocr(False)))
         row.addWidget(btn(T('OCR: ревью Git diff'), lambda: self.run_ocr(True)))
         layout.addLayout(row)
-        layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
-        layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
-        layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
-        layout.addWidget(btn('VRAM/RAM Scheduler', self.open_resource_scheduler))
-        layout.addWidget(btn(T('Переключение моделей'), self.open_model_switch))
-        layout.addWidget(btn(T('Career Dashboard'), self.open_career_dashboard))
-        layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
-        layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
-        layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
-        layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
+        if not self._sidebar_preview:
+            layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
+            layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
+            layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
+            layout.addWidget(btn('VRAM/RAM Scheduler', self.open_resource_scheduler))
+            layout.addWidget(btn(T('Переключение моделей'), self.open_model_switch))
+            layout.addWidget(btn(T('Career Dashboard'), self.open_career_dashboard))
+            layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
+            layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
+            layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
+            layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         layout.addWidget(btn(T('Обновить состояние инструментов'),
                              lambda: self.refresh_agent_tools(invalidate=True)))
         self.refresh_agent_tools()
@@ -6701,6 +6749,12 @@ class Window(QMainWindow):
         if signature == self._agent_tool_signature:
             return
         self._agent_tool_signature = signature
+        if hasattr(self, 'agent_tools_summary'):
+            installed, missing, unknown = ui_agent_view.tool_counts(
+                agent_tools.TOOLS, states, unavailable=bool(busy or self._agent_tool_error))
+            self.agent_tools_summary.setText(
+                T('Установлено: {installed} · Не установлено: {missing} · Не проверено: {unknown}').format(
+                    installed=installed, missing=missing, unknown=unknown))
         for sid, label in getattr(self, 'agent_tool_status', {}).items():
             installed = states.get(sid)
             if installed is None:
