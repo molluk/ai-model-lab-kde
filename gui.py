@@ -44,6 +44,7 @@ import ui_routes
 import ui_overview
 import ui_model_view
 import ui_agent_view
+import ui_team_view
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -6509,6 +6510,7 @@ class Window(QMainWindow):
         note.setWordWrap(True)
         note.setObjectName('Subheader')
         layout.addWidget(note)
+        layout.addWidget(self.build_team_overview())
         grid = QGridLayout()
         grid.setSpacing(12)
         for index, (title, entries) in enumerate(ui_agent_view.GROUPS):
@@ -6528,6 +6530,164 @@ class Window(QMainWindow):
         layout.addStretch()
         scroll.setWidget(page)
         return scroll
+
+    def build_team_overview(self):
+        group = QGroupBox(T('Состав сохранённой команды'))
+        layout = QVBoxLayout(group)
+        self.team_overview_data = None
+        self.team_overview_job = None
+        row = QHBoxLayout()
+        self.team_overview_combo = QComboBox()
+        self.team_overview_combo.setAccessibleName(T('Сохранённая команда'))
+        self.team_overview_combo.setEnabled(False)
+        self.team_overview_combo.currentIndexChanged.connect(self.render_team_overview)
+        row.addWidget(self.team_overview_combo, 1)
+        self.team_overview_refresh = btn(T('Загрузить состав'), self.refresh_team_overview)
+        row.addWidget(self.team_overview_refresh)
+        layout.addLayout(row)
+        self.team_overview_status = QLabel(T('Загрузите сохранённые команды из локального DreamTeam.'))
+        self.team_overview_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.team_overview_status.setWordWrap(True)
+        layout.addWidget(self.team_overview_status)
+        self.team_overview_table = QTableWidget(0, 5)
+        self.team_overview_table.setHorizontalHeaderLabels([
+            '#', T('Агент'), T('Назначенная модель'), 'Skills', T('Состояние конфигурации')])
+        self.team_overview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.team_overview_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.team_overview_table.setSortingEnabled(False)
+        header = self.team_overview_table.horizontalHeader()
+        for column in (0, 3, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        self.team_overview_table.setMinimumHeight(220)
+        self.team_overview_table.setMaximumHeight(380)
+        layout.addWidget(self.team_overview_table)
+        self.team_overview_skills = QPlainTextEdit()
+        self.team_overview_skills.setReadOnly(True)
+        self.team_overview_skills.setPlaceholderText(T('Выберите агента, чтобы увидеть его Skills.'))
+        self.team_overview_skills.setMaximumHeight(100)
+        layout.addWidget(self.team_overview_skills)
+        self.team_overview_table.itemSelectionChanged.connect(self.render_team_overview_skills)
+        return group
+
+    def refresh_team_overview(self):
+        if self.team_overview_job is not None:
+            return
+        previous = self.team_overview_combo.currentText()
+        self.team_overview_data = None
+        self.team_overview_combo.clear()
+        self.team_overview_combo.setEnabled(False)
+        self.team_overview_table.setRowCount(0)
+        self.team_overview_skills.clear()
+        self.team_overview_status.setText(T('Чтение сохранённой конфигурации…'))
+        self.team_overview_refresh.setEnabled(False)
+        language = get_language()
+        job = Worker(lambda: json.dumps(ui_team_view.collect(language), ensure_ascii=False), self)
+        self.team_overview_job = job
+        self.jobs.append(job)
+
+        def loaded(text):
+            try:
+                self.team_overview_data = json.loads(text)
+                teams = self.team_overview_data['teams']
+                self.team_overview_combo.blockSignals(True)
+                try:
+                    for index, team in enumerate(teams):
+                        self.team_overview_combo.addItem(team['name'], index)
+                    found = self.team_overview_combo.findText(previous)
+                    self.team_overview_combo.setCurrentIndex(max(0, found) if teams else -1)
+                finally:
+                    self.team_overview_combo.blockSignals(False)
+                self.team_overview_combo.setEnabled(bool(teams))
+                self.team_overview_status.setText(
+                    T('Снимок конфигурации: ') + time.strftime('%H:%M:%S') if teams
+                    else T('Сохранённых команд нет. Создайте команду в конструкторе.'))
+                self.render_team_overview()
+            except (ValueError, KeyError, TypeError) as exc:
+                failed(str(exc))
+
+        def failed(message):
+            self.team_overview_data = None
+            self.team_overview_combo.clear()
+            self.team_overview_combo.setEnabled(False)
+            self.team_overview_table.setRowCount(0)
+            self.team_overview_skills.clear()
+            self.team_overview_status.setText(T('Не удалось прочитать команды. Проверьте локальный DreamTeam.'))
+            self.team_overview_status.setToolTip(message[:500])
+
+        def finished():
+            if job in self.jobs:
+                self.jobs.remove(job)
+            self.team_overview_job = None
+            self.team_overview_refresh.setEnabled(True)
+            self.team_overview_refresh.setText(T('Обновить состав'))
+            job.deleteLater()
+
+        self.team_overview_status.setToolTip('')
+        job.done.connect(loaded)
+        job.failed.connect(failed)
+        job.finished.connect(finished)
+        job.start()
+
+    def selected_team_overview(self):
+        index = self.team_overview_combo.currentData()
+        teams = (self.team_overview_data or {}).get('teams', [])
+        return teams[index] if type(index) is int and 0 <= index < len(teams) else None
+
+    def render_team_overview(self, *_):
+        if not hasattr(self, 'team_overview_table'):
+            return
+        team = self.selected_team_overview()
+        members = team['members'] if team else []
+        labels = {'configured': T('В каталоге'), 'missing': T('Роль отсутствует'),
+                  'hidden': T('Роль скрыта')}
+        self.team_overview_table.setRowCount(len(members))
+        for index, member in enumerate(members):
+            model = member['model'] or T('По умолчанию') if member['resolved'] else '—'
+            missing = member['missing_skills']
+            skills = ('—' if not member['resolved'] else
+                      str(len(member['skills'])) + (' · ' + T('Не проверено') if missing is None
+                      else (' · ' + T('Недоступно: ') + str(len(missing)) if missing else '')))
+            for column, value in enumerate((str(index + 1), member['name'], model,
+                                           skills, labels[member['status']])):
+                item = QTableWidgetItem(str(value))
+                item.setToolTip(str(value))
+                self.team_overview_table.setItem(index, column, item)
+        if members:
+            self.team_overview_table.selectRow(0)
+        self.render_team_overview_skills()
+
+    def render_team_overview_skills(self):
+        team = self.selected_team_overview()
+        index = self.team_overview_table.currentRow()
+        if not team or not 0 <= index < len(team['members']):
+            self.team_overview_skills.clear()
+            return
+        member = team['members'][index]
+        missing = member['missing_skills']
+        if not member['resolved']:
+            self.team_overview_skills.setPlainText(T('Роль недоступна в каталоге.'))
+            return
+        lines = [member['name']]
+        if missing is None:
+            lines.append(T('Библиотека Skills не проверена.'))
+        lines.extend(name + (' · ' + T('Недоступен') if missing is not None and name in missing else '')
+                     for name in member['skills'])
+        if not member['skills']:
+            lines.append(T('Skills не назначены.'))
+        self.team_overview_skills.setPlainText('\n'.join(lines))
+
+    def invalidate_team_overview(self):
+        if not hasattr(self, 'team_overview_combo') or self.team_overview_job is not None:
+            return
+        if self.team_overview_data is not None:
+            self.team_overview_data = None
+            self.team_overview_combo.clear()
+            self.team_overview_combo.setEnabled(False)
+            self.team_overview_table.setRowCount(0)
+            self.team_overview_skills.clear()
+            self.team_overview_status.setText(T('Конфигурация могла измениться. Обновите состав.'))
 
     def build_agent_tools(self):
         group = QGroupBox(T('Инструменты агентов'))
@@ -6579,9 +6739,11 @@ class Window(QMainWindow):
 
     def open_team_builder(self):
         TeamBuilderDialog(self).exec()
+        self.invalidate_team_overview()
 
     def open_agent_catalog(self):
         AgentCatalogDialog(self).exec()
+        self.invalidate_team_overview()
 
     def open_agent_dashboard(self):
         AgentDashboardDialog(self).exec()
@@ -6724,6 +6886,7 @@ class Window(QMainWindow):
 
     def open_skill_manager(self):
         SkillManagerDialog(self).exec()
+        self.invalidate_team_overview()
 
     def refresh_agent_tools(self, *, invalidate=False):
         if invalidate:
