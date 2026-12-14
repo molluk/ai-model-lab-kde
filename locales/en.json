@@ -1162,6 +1162,23 @@
         "Устаревший профиль": "Outdated base profile",
         "Выбери вариант": "Select variant",
         "Удалить только сохранённый вариант?": "Delete only the saved variant?",
-        "Вариант удалён. Основной профиль не изменён.": "Variant deleted. Main profile unchanged."
+        "Вариант удалён. Основной профиль не изменён.": "Variant deleted. Main profile unchanged.",
+        "Недостаточно сопоставимых данных для вывода о качестве": "Insufficient comparable evidence to assess quality",
+        "Компромисс: разные сильные стороны, победитель не определён": "Trade-off: different strengths, no winner",
+        "A лучше по измеренным проверкам качества": "A performs better on measured quality checks",
+        "B лучше по измеренным проверкам качества": "B performs better on measured quality checks",
+        "Равенство по измеренным проверкам качества": "Equal measured quality",
+        "Нужны два отчёта Benchmark v2": "Two Benchmark v2 reports required",
+        "Разные модели": "Different models",
+        "Испытание не завершено": "Run not completed cleanly",
+        "Использован существующий сервер": "Existing server reused",
+        "Нет снимка условий теста": "Test conditions snapshot missing",
+        "Различаются условия теста": "Different test conditions",
+        "Нет идентификатора весов": "Missing weights identifier",
+        "Различаются веса или базовые параметры": "Different weights or base settings",
+        "Версия backend не подтверждена": "Backend version not confirmed",
+        "Различаются backend": "Different backends",
+        "Не завершены или несопоставимы проверки качества": "Incomplete or incomparable quality checks",
+        "Ресурсы и скорость (наблюдения, не оценка качества)": "Resources and speed (observations, not quality scores)"
     }
 }
