@@ -1214,6 +1214,15 @@
         "Некорректный профиль": "Invalid profile",
         "Контекст (настроенный)": "Configured context",
         "Запустить модель": "Start model",
-        "Остановить модель": "Stop model"
+        "Остановить модель": "Stop model",
+        "Сервисы": "Services",
+        "Команда и роли": "Team and roles",
+        "Навыки и безопасность": "Skills and safety",
+        "Ресурсы и выполнение": "Resources and execution",
+        "Опыт и развитие": "Experience and growth",
+        "Интеграции агентов": "Agent integrations",
+        "Настройте команду, навыки, ресурсы и внешние интеграции.": "Configure your team, skills, resources and external integrations.",
+        "Управление агентами и Skills": "Manage agents and skills",
+        "Установлено: {installed} · Не установлено: {missing} · Не проверено: {unknown}": "Installed: {installed} · Not installed: {missing} · Not checked: {unknown}"
     }
 }
