@@ -5,12 +5,12 @@ from experiment_comparison import compare, SCORED
 
 def record():
     return {'kind': 'benchmark_v2', 'alias': 'm', 'status': 'completed',
-            'summary': {'status': 'completed', 'started_by_benchmark': True,
+            'summary': {'status': 'completed', 'started_by_benchmark': True, 'shutdown_status': 'stopped',
                         'comparison_conditions': {'runner_sha256': 'r', 'arguments': {'budget': 600},
                                                   'host': 'h', 'base_fingerprint': 'b'},
                         'profile': {'path': 'm.gguf', 'context': 32768},
                         'backend': {'id': 'llama', 'server_bin': '/bin/llama', 'version': '1'},
-                        'suites': {'kotlin_di': {'status': 'PASS', 'compiled': True, 'runtime_passed': True},
+                        'suites': {'kotlin_di': {'status': 'PASS', 'compiled': True, 'runtime_passed': True, 'runtime_status': 'PASS'},
                                    **{k: {'status': 'PASS', 'passed': 4, 'total': 4} for k in SCORED}}}}
 
 
@@ -55,6 +55,20 @@ class ComparisonTests(unittest.TestCase):
     def test_different_weight_path(self):
         self.b['summary']['profile']['path'] = 'other.gguf'
         self.assertIn('different_profile', compare(self.a, self.b)['reasons'])
+
+    def test_runtime_timeout_not_quality_failure(self):
+        self.b['summary']['suites']['kotlin_di'].update(status='RUNTIME_FAILED', runtime_passed=False,
+                                                        runtime_status='TIMEOUT')
+        self.assertIn('incomplete_quality', compare(self.a, self.b)['reasons'])
+
+    def test_runtime_failure(self):
+        self.b['summary']['suites']['kotlin_di'].update(status='RUNTIME_FAILED', runtime_passed=False,
+                                                        runtime_status='FAIL')
+        self.assertEqual(compare(self.a, self.b)['verdict'], 'a_quality')
+
+    def test_shutdown_timeout(self):
+        self.b['summary']['shutdown_status'] = 'killed_after_timeout'
+        self.assertIn('incomplete_run', compare(self.a, self.b)['reasons'])
 
     def test_missing_suite(self):
         del self.b['summary']['suites']['code_16384']
