@@ -1299,6 +1299,15 @@
         "Можно раскрыть независимо от общего режима интерфейса.": "Expand independently of the global interface mode.",
         "Таймауты и бюджет (используются при запуске)": "Timeouts and budget (used when running)",
         "Технические параметры генерации": "Technical generation settings",
-        "Конфигурация и backend": "Configuration and backend"
+        "Конфигурация и backend": "Configuration and backend",
+        "Внешний вид": "Appearance",
+        "Системная тема": "System theme",
+        "Тёмная тема": "Dark theme",
+        "Светлая тема": "Light theme",
+        "Цветовая тема": "Color theme",
+        "Тема уже применена.": "Theme already applied.",
+        "Тема будет применена при следующем запуске.": "Theme will be applied on the next launch.",
+        "Не удалось сохранить тему интерфейса.": "Could not save the interface theme.",
+        "Выберите модель": "Select a model"
     }
 }
