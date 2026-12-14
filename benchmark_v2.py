@@ -8,6 +8,9 @@ from pathlib import Path
 import backend_manager
 import core
 import model_dashboard
+import benchmark_experiments as experiments
+import uuid
+import multi
 
 STOP = threading.Event()
 OUT_LOCK = threading.Lock()
@@ -476,11 +479,13 @@ def stop_owned(process):
         if CHILD_PID == process.pid: CHILD_PID = None
         return "killed_after_timeout"
 
-def ensure_server(profile, timeout):
+def ensure_server(profile, timeout, *, experimental=False):
     global CHILD_PID
     alias, port = str(profile["id"]), int(profile.get("port", 8080))
     backend = backend_manager.resolve(profile=profile)
     if core.port_open(port):
+        if experimental:
+            raise RuntimeError(f'Experimental profile requires a free port {port}; existing server left untouched')
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and not STOP.is_set():
             health = core.json_api(f"http://127.0.0.1:{port}/health", timeout=1)
@@ -491,6 +496,27 @@ def ensure_server(profile, timeout):
         raise RuntimeError(f"Порт {port} занят, но сервер не подтвердил alias {alias}; процесс не затронут.")
     command = core.server_command(profile, backend=backend)
     env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
+    runtime_profile = profile
+    if experimental:
+        if backend.get('kind') != 'llama':
+            raise ValueError('Experiments currently support llama.cpp only')
+        if any(k.startswith('LLAMA_ARG_') for k in env):
+            raise ValueError('LLAMA_ARG_* overrides prevent reproducible experiments')
+        # Resolve the original model before replacing only the final API alias.
+        runtime_alias = 'bench-exp-' + uuid.uuid4().hex
+        if command[-2:] != ['--alias', alias]:
+            raise RuntimeError('Unexpected server command layout')
+        command[-1] = runtime_alias
+        runtime_profile = dict(profile, id=runtime_alias)
+        with multi.locked():
+            multi.check_local_journals(alias, port)
+            for record in multi.INSTANCES.glob('*.json'):
+                prior = core.runtime_record(record)
+                if (record.stem == alias or prior.get('port') == port) and (
+                        multi.owned(prior) or multi.launch_reserved(prior)):
+                    raise RuntimeError('Model runtime is already active or reserved')
+            if (core.verified('llama') or {}).get('alias') == alias or core.port_open(port):
+                raise RuntimeError(f'Experimental port {port} or model is in use; no process started')
     if backend.get("kind") == "strata":
         env.pop("STRATA_API_KEY", None)
     log_path = core.LOGS / f"benchmark_v2_{safe_name(alias)}_{dt.datetime.now():%Y%m%d_%H%M%S}.log"
@@ -506,9 +532,11 @@ def ensure_server(profile, timeout):
                 raise RuntimeError(f"llama-server завершился с кодом {process.returncode}; лог: {log_path}")
             health = core.json_api(f"http://127.0.0.1:{port}/health", timeout=1)
             p = props(port) if isinstance(health, dict) and health.get("status") == "ok" else {}
-            if backend_manager.ready_for_profile(profile, backend, health, p):
+            if backend_manager.ready_for_profile(runtime_profile, backend, health, p):
+                if process.poll() is not None:
+                    raise RuntimeError('Benchmark server exited before readiness')
                 return {"port": port, "props": p, "owned": True, "process": process,
-                        "command": command, "log": str(log_path)}
+                        "command": command, "log": str(log_path), "api_alias": runtime_profile['id']}
             time.sleep(1)
         raise TimeoutError(f"Истекло время загрузки {alias}; лог: {log_path}")
     except Exception:
@@ -941,7 +969,7 @@ def speed_suite(port,alias,args,remaining):
         "mtp":mtp,
     }
 
-def run_model(profile,index,total,root,progress,args):
+def run_model(profile,index,total,root,progress,args, *, experiment=None):
     alias=str(profile["id"]); name=str(profile.get("name") or alias)
     folder=root/"models"/safe_name(alias); folder.mkdir(parents=True,mode=0o700)
     (folder/"suites").mkdir()
@@ -949,21 +977,24 @@ def run_model(profile,index,total,root,progress,args):
     backend_info=backend_snapshot(profile)
     profile_fields=("context","port","gpu","backend","path","match","mmproj","ngl","n_cpu_moe",
                     "parallel","batch","ubatch","flash_attn","no_kv_offload","cache_type_k",
-                    "cache_type_v","jinja","reasoning_off","thinking_off","image_min_tokens","sampling")
+                    "cache_type_v","jinja","reasoning_off","thinking_off","image_min_tokens","sampling","extra_args")
     profile_snapshot={key:profile.get(key) for key in profile_fields}
     result={"alias":alias,"name":name,"status":"running","suites":{},"report_dir":str(folder),
             "profile":profile_snapshot,"backend":backend_info,
-            "started_at":dt.datetime.now().astimezone().isoformat()}
+            "started_at":dt.datetime.now().astimezone().isoformat(),
+            "experiment":experiment}
     server=None
     metrics_before=None
     def tick(): sample_hardware(samples,str(profile.get("gpu") or ""),telemetry_start)
     try:
         server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
-                            lambda:ensure_server(profile,args.startup_timeout),tick)
+                            lambda:ensure_server(profile,args.startup_timeout,experimental=True) if experiment
+                            else ensure_server(profile,args.startup_timeout),tick)
         result.update(started_by_benchmark=server["owned"],pid=server["process"].pid if server["process"] else None,
                       port=server["port"],startup_s=round(time.monotonic()-telemetry_start,2),
                       actual_command=server["command"],server_log=server["log"])
-        port=server["port"]; metrics_before=read_server_metrics(port); budget_start=time.monotonic()
+        port=server["port"]; api_alias=server.get('api_alias',alias); result['api_alias']=api_alias
+        metrics_before=read_server_metrics(port); budget_start=time.monotonic()
         def remaining(): return max(0,args.profile_budget-(time.monotonic()-budget_start))
         def execute(stage,label,limit,fn):
             if STOP.is_set():
@@ -982,35 +1013,35 @@ def run_model(profile,index,total,root,progress,args):
             result["suites"][stage]=value
             (folder/"suites"/f"{stage}.json").write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
         execute("warmup","Warm-up запрос",args.request_timeout,
-                lambda t:chat(port,alias,[{"role":"user","content":"Ответь одним словом: READY"}],t,32))
+                lambda t:chat(port,api_alias,[{"role":"user","content":"Ответь одним словом: READY"}],t,32))
         execute("speed","Скорость генерации",args.speed_timeout*args.speed_repeats,
-                lambda t:speed_suite(port,alias,args,remaining))
+                lambda t:speed_suite(port,api_alias,args,remaining))
         execute("qa_logic_instructions","Логика / арифметика / инструкции",args.request_timeout,
-                lambda t:qa_suite(port,alias,t))
+                lambda t:qa_suite(port,api_alias,t))
         execute("kotlin_di","Kotlin + DI · генерация, анализ, Gradle",args.di_timeout+args.compile_timeout,
-                lambda t:kotlin_suite(port,alias,folder,args,
+                lambda t:kotlin_suite(port,api_alias,folder,args,
                                       max(1,min(args.di_timeout,int(t)-min(args.compile_timeout,max(1,int(t*.33))))),
                                       max(1,min(args.compile_timeout,max(1,int(t*.33))))))
         if int(profile.get("context",0) or 0)>=4608:
             execute("text_4096","Контекстное извлечение · около 4K",args.context_timeout,
-                    lambda t:context_suite(port,alias,t,4096,False))
+                    lambda t:context_suite(port,api_alias,t,4096,False))
         else:
             progress.skip(alias,"text_4096","Контекст 4K: NA")
             result["suites"]["text_4096"]={"status":"NA_CONTEXT_LIMIT"}
         if int(profile.get("context",0) or 0)>=17408:
             execute("code_16384","Анализ кода · около 16K",args.context_timeout,
-                    lambda t:context_suite(port,alias,t,16384,True))
+                    lambda t:context_suite(port,api_alias,t,16384,True))
         else:
             progress.skip(alias,"code_16384","Код 16K: NA")
             result["suites"]["code_16384"]={"status":"NA_CONTEXT_LIMIT"}
-        execute("logs","Диагностика логов",args.request_timeout,lambda t:logs_suite(port,alias,t))
+        execute("logs","Диагностика логов",args.request_timeout,lambda t:logs_suite(port,api_alias,t))
         execute("tool_calling","Последовательный Tool Calling",args.tool_timeout*3,
-                lambda t:tool_suite(port,alias,max(1,t/3)))
+                lambda t:tool_suite(port,api_alias,max(1,t/3)))
         mm=profile.get("mmproj")
         mm_path=(core.model_root()/str(mm)).expanduser() if mm else None
         if mm_path and mm_path.is_file():
             execute("vision","Vision · четыре цветовых квадранта",args.context_timeout,
-                    lambda t:vision_suite(port,alias,t))
+                    lambda t:vision_suite(port,api_alias,t))
         else:
             progress.skip(alias,"vision","Vision: NA — нет mmproj")
             result["suites"]["vision"]={"status":"NA","reason":"Нет доступного mmproj."}
@@ -1051,6 +1082,7 @@ def run_model(profile,index,total,root,progress,args):
 def parse_args(argv=None):
     p=argparse.ArgumentParser(description="AI Model Lab Benchmark v2")
     p.add_argument("--profile",action="append",default=[]); p.add_argument("--all",action="store_true")
+    p.add_argument('--experimental-overrides', default='{}', help='JSON map of reviewed per-profile overrides')
     for name,default in DEFAULTS.items():
         typ=float if name=="sample_interval" else int
         p.add_argument("--"+name.replace("_","-"),type=typ,default=default)
@@ -1078,6 +1110,17 @@ def main(argv=None):
         if missing: print("Не найдены профили: "+", ".join(missing),file=sys.stderr); return 2
         seen=set(); profiles=[by_id[x] for x in args.profile if not (x in seen or seen.add(x))]
     if not profiles: print("Нет профилей моделей в models.json.",file=sys.stderr); return 2
+    try:
+        if len(args.experimental_overrides) > 65536:
+            raise ValueError('Experiment data too large')
+        overrides = json.loads(args.experimental_overrides)
+        profiles = experiments.prepare(profiles, overrides)
+        for profile in profiles:
+            if profile['id'] in overrides and backend_manager.resolve(profile=profile)['kind'] != 'llama':
+                raise ValueError('Experiments currently support llama.cpp only')
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        print('Experimental settings: ' + str(exc), file=sys.stderr)
+        return 2
     root=report_root(); started=dt.datetime.now().astimezone()
     progress=Progress(len(profiles),profiles=profiles,history=load_stage_history())
     progress._emit_progress(message=f"Подготовлено моделей: {len(profiles)} · последовательно")
@@ -1088,7 +1131,9 @@ def main(argv=None):
         alias=str(profile.get("id") or "")
         progress.begin_model(alias,profile.get("name") or alias,index=i,total=len(profiles))
         log(f"[{i}/{len(profiles)}] {profile.get('name') or profile.get('id')}")
-        results.append(run_model(profile,i,len(profiles),root,progress,args))
+        experiment = overrides.get(alias)
+        results.append(run_model(profile,i,len(profiles),root,progress,args,experiment=experiment)
+                       if experiment else run_model(profile,i,len(profiles),root,progress,args))
     status="cancelled" if STOP.is_set() else ("completed" if len(results)==len(profiles) and all(x["status"]=="completed" for x in results) else "completed_with_errors")
     summary={"schema_version":3,"benchmark":"AI Model Lab Benchmark v2","status":status,
              "started_at":started.isoformat(),"finished_at":dt.datetime.now().astimezone().isoformat(),

@@ -112,7 +112,8 @@ def load_records(reports_root, limit=300):
             finished = detail.get("finished_at") or model.get("finished_at") or global_data.get("finished_at")
             records.append({
                 "alias": alias,
-                "name": str(detail.get("name") or model.get("name") or alias),
+                "name": str(detail.get("name") or model.get("name") or alias) + (" · Эксперимент" if detail.get("experiment") else ""),
+                "experimental": bool(detail.get("experiment")),
                 "kind": "benchmark_v2",
                 "status": str(detail.get("status") or model.get("status") or "unknown"),
                 "summary": detail,
@@ -424,6 +425,10 @@ def render_model_report(model):
         "- GGUF: " + _md(profile.get("path") or profile.get("match")),
         "- GPU: " + _md(profile.get("gpu")),
     ]
+    if model.get("experiment"):
+        lines.append("- Экспериментальный профиль: " + _md(model["experiment"].get("changes")))
+        lines.append("- Временный API alias: " + _md(model.get("api_alias")))
+        lines.append("- Изменения не сохранялись в основной профиль при запуске теста.")
     if model.get("started_by_benchmark") is False:
         lines.append("- Использован существующий сервер. Совпадение alias не доказывает совпадение всех фактических параметров с текущим профилем.")
     if model.get("error"):
@@ -529,6 +534,8 @@ def overview_rows(models):
         suites = model.get("suites") or {}
         row = model_report_values(model)
         row.update({k: model.get(k) for k in ("alias", "name", "status", "startup_s")})
+        if model.get("experiment"):
+            row["name"] = str(row.get("name") or row.get("alias")) + " · Эксперимент"
         row.update({k: (suites.get(k) or {}).get("status") for k in STAGE_TITLES
                     if k in OVERVIEW_FIELDS})
         yield {k: row.get(k) for k in OVERVIEW_FIELDS}

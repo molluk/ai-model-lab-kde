@@ -1,0 +1,106 @@
+"""Validated, non-persistent Benchmark v2 profile overrides."""
+import copy
+import hashlib
+import json
+import re
+import shlex
+
+INTS = {'context': (4096, 524288), 'ngl': (0, 999), 'parallel': (1, 64),
+        'batch': (1, 65536), 'ubatch': (1, 65536), 'n_cpu_moe': (0, 999)}
+CACHE = {'f16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl'}
+FIELDS = (*INTS, 'cache_type_k', 'cache_type_v', 'no_kv_offload')
+FLAGS = {'context': {'-c', '--ctx-size'}, 'ngl': {'-ngl', '--n-gpu-layers', '--gpu-layers'},
+         'parallel': {'-np', '--parallel'}, 'batch': {'-b', '--batch-size'},
+         'ubatch': {'-ub', '--ubatch-size'}, 'n_cpu_moe': {'--n-cpu-moe', '-ncmoe', '--cpu-moe'},
+         'cache_type_k': {'--cache-type-k', '-ctk'}, 'cache_type_v': {'--cache-type-v', '-ctv'},
+         'no_kv_offload': {'--no-kv-offload', '-nkvo', '--kv-offload'}}
+
+
+def fingerprint(profile):
+    return hashlib.sha256(json.dumps(profile, sort_keys=True, ensure_ascii=False,
+                                     separators=(',', ':')).encode()).hexdigest()
+
+
+def display(value):
+    if value is None:
+        return ''
+    if type(value) is bool:
+        return 'true' if value else 'false'
+    return str(value)
+
+
+def parse_fields(profile, fields):
+    """Blank means inherit; a typed 0 or false is not blank."""
+    changes = {}
+    for key, text in fields.items():
+        if key not in FIELDS or not isinstance(text, str):
+            raise ValueError('Unknown experiment field: ' + str(key))
+        text = text.strip()
+        if not text:
+            continue
+        if key in INTS:
+            if not re.fullmatch(r'[0-9]{1,6}', text):
+                raise ValueError('Invalid integer: ' + key)
+            value = int(text)
+        elif key == 'no_kv_offload':
+            if text.lower() not in ('true', 'false'):
+                raise ValueError('Use true or false: ' + key)
+            value = text.lower() == 'true'
+        else:
+            value = text
+        if key not in profile or value != profile[key] or type(value) is not type(profile[key]):
+            changes[key] = value
+    return changes
+
+
+def apply(profile, changes):
+    if not isinstance(changes, dict) or set(changes) - set(FIELDS):
+        raise ValueError('Unsupported experiment fields')
+    for key, value in changes.items():
+        if key in INTS:
+            low, high = INTS[key]
+            valid = type(value) is int and low <= value <= high
+        elif key == 'no_kv_offload':
+            valid = type(value) is bool
+        else:
+            valid = isinstance(value, str) and value in CACHE
+        if not valid:
+            raise ValueError('Invalid experiment value: ' + key)
+    candidate = copy.deepcopy(profile)
+    candidate.update(changes)
+    batch = int(candidate.get('batch', 1024))
+    ubatch = int(candidate.get('ubatch', 256))
+    if not 1 <= ubatch <= batch <= 65536:
+        raise ValueError('Micro batch must not exceed batch')
+    extra = candidate.get('extra_args') or []
+    if isinstance(extra, str):
+        extra = shlex.split(extra)
+    if not isinstance(extra, list) or any(not isinstance(x, str) for x in extra):
+        raise ValueError('Invalid extra_args')
+    used = {x.split('=', 1)[0] for x in extra}
+    if any(used & FLAGS[key] for key in changes):
+        raise ValueError('Experiment conflicts with extra_args; review the profile first')
+    return candidate
+
+
+def prepare(profiles, experiments):
+    """Check the exact saved base revision before using a draft in a new runner."""
+    if not isinstance(experiments, dict) or len(experiments) > 100:
+        raise ValueError('Invalid experiment map')
+    selected = {p['id'] for p in profiles}
+    if set(experiments) - selected:
+        raise ValueError('Experiment refers to an unselected profile')
+    result = []
+    for profile in profiles:
+        entry = experiments.get(profile['id'])
+        if entry is None:
+            result.append(profile)
+            continue
+        if not isinstance(entry, dict) or set(entry) != {'base', 'changes'}:
+            raise ValueError('Invalid experiment entry')
+        if entry['base'] != fingerprint(profile):
+            raise ValueError('Saved profile changed: ' + profile['id'])
+        if not entry['changes']:
+            raise ValueError('Empty experiment: ' + profile['id'])
+        result.append(apply(profile, entry['changes']))
+    return result

@@ -1122,5 +1122,17 @@
     "Движок вернул дополнительные параметры размещения. Требуется ручная проверка; частичный перенос запрещён.": "The engine returned additional placement settings. Manual review is required; partial transfer is not allowed.",
     "Предложение": "Suggestion",
     "Текущий": "Current",
-    "Параметр": "Parameter"
+    "Параметр": "Parameter",
+    "Экспериментальные параметры модели": "Experimental model settings",
+    "Выбери строку модели выше. Пустое поле наследует сохранённый профиль. Изменения действуют только в Benchmark v2 до явного сохранения.": "Select a model above. Blank inherits the saved profile. Changes only affect Benchmark v2 until explicitly saved.",
+    "Очистить настройки": "Clear settings",
+    "Сохранить модель": "Save model",
+    "Выбери модель": "Select a model",
+    "Исходный профиль изменился — очисти черновик.": "The base profile changed — clear the draft.",
+    "Несохранённый эксперимент": "Unsaved experiment",
+    "Настройки сохранённой модели": "Saved model settings",
+    "Эксперименты пока поддерживают только llama.cpp.": "Experiments currently support llama.cpp only.",
+    "Сначала сохрани или отмени изменения в основном редакторе.": "Save or discard changes in the main editor first.",
+    "Изменить основной профиль? Будет создана резервная копия. Работающий сервер не перезапускается.": "Update the main profile? A backup will be created. The running server will not restart.",
+    "Экспериментальные параметры применяются только к новому серверу. Останови основной экземпляр, если его порт занят. Основные профили не изменятся.": "Experimental settings apply only to a new server. Stop the main instance if its port is occupied. Main profiles will not change."
 }

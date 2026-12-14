@@ -73,6 +73,7 @@ import resource_scheduler
 import model_switch
 import adaptive_resources
 import auto_tune
+import benchmark_experiments as experiments
 import dreamteam_integration
 import skill_optimization
 import pi_bridge_manager
@@ -4018,6 +4019,7 @@ class Window(QMainWindow):
         self._client_probe_error = None
         self._client_launch_job = None
         self._auto_tune_busy = False
+        self._experiment_drafts = {}
         self._benchmark_profiles_poller = ui_monitor.CachedSnapshotPoller(
             ui_monitor.collect_benchmark_profiles, interval=10)
         self._benchmark_profiles_error = None
@@ -6743,6 +6745,41 @@ class Window(QMainWindow):
         select_row.addWidget(btn(T('Снять все отметки'), self.clear_benchmark_v2_selection, slim=True))
         select_row.addStretch()
         v2_layout.addLayout(select_row)
+        self.experiment_group = QGroupBox(T('Экспериментальные параметры модели'))
+        layout = QVBoxLayout(self.experiment_group)
+        note = QLabel(T('Выбери строку модели выше. Пустое поле наследует сохранённый профиль. Изменения действуют только в Benchmark v2 до явного сохранения.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.experiment_label = QLabel('')
+        self.experiment_label.setWordWrap(True)
+        layout.addWidget(self.experiment_label)
+        grid = QGridLayout()
+        self.experiment_fields = {}
+        for index, (key, title, hint) in enumerate((
+                ('context', T('Контекст (токены)'), '4096–524288'),
+                ('ngl', 'GPU layers', '0–999'),
+                ('parallel', T('Параллельные слоты'), '1–64'),
+                ('batch', 'Batch', '1–65536'),
+                ('ubatch', 'Micro batch', '1–65536'),
+                ('n_cpu_moe', 'CPU MoE layers', '0–999'),
+                ('cache_type_k', 'KV K', 'f16 / q8_0 / q4_0'),
+                ('cache_type_v', 'KV V', 'f16 / q8_0 / q4_0'),
+                ('no_kv_offload', 'No KV offload', 'true / false'))):
+            field = QLineEdit()
+            field.setPlaceholderText(hint)
+            field.setAccessibleName(title)
+            field.textEdited.connect(lambda value, k=key: self.edit_benchmark_experiment(k, value))
+            self.experiment_fields[key] = field
+            grid.addWidget(QLabel(title), index // 3 * 2, index % 3)
+            grid.addWidget(field, index // 3 * 2 + 1, index % 3)
+        layout.addLayout(grid)
+        buttons = QHBoxLayout()
+        buttons.addWidget(btn(T('Очистить настройки'), self.clear_benchmark_experiment))
+        buttons.addWidget(btn(T('Сохранить модель'), self.save_benchmark_experiment, primary=True))
+        layout.addLayout(buttons)
+        v2_layout.addWidget(self.experiment_group)
+        self.bench_v2_models.currentItemChanged.connect(self.show_benchmark_experiment)
+        self.experiment_group.setEnabled(False)
 
         timeout_grid = QGridLayout()
         timeout_grid.addWidget(QLabel(T('Общий бюджет на профиль, с')), 0, 0)
@@ -6917,6 +6954,99 @@ class Window(QMainWindow):
         self.refresh_benchmark_v2_profiles()
         return w
 
+    def benchmark_experiment_alias(self):
+        item = self.bench_v2_models.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def show_benchmark_experiment(self, *_):
+        alias = self.benchmark_experiment_alias()
+        profile = self.profile_lookup(alias) if alias else None
+        if not profile:
+            self.experiment_group.setEnabled(False)
+            self.experiment_label.setText(T('Выбери модель'))
+            for field in self.experiment_fields.values():
+                field.clear()
+            return
+        draft = self._experiment_drafts.get(alias)
+        values = draft['fields'] if draft else {key: experiments.display(profile.get(key))
+                                                 for key in experiments.FIELDS}
+        self.experiment_group.setEnabled(not self.benchmark_v2_active)
+        stale = draft and draft['base'] != experiments.fingerprint(profile)
+        self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' +
+            T('Исходный профиль изменился — очисти черновик.' if stale else
+              'Несохранённый эксперимент' if draft else 'Настройки сохранённой модели'))
+        for key, field in self.experiment_fields.items():
+            value = values.get(key, '')
+            if field.text() != value:
+                field.setText(value)
+
+    def edit_benchmark_experiment(self, key, value):
+        alias = self.benchmark_experiment_alias()
+        profile = self.profile_lookup(alias) if alias else None
+        if not profile:
+            return
+        draft = self._experiment_drafts.setdefault(alias, {
+            'base': experiments.fingerprint(profile),
+            'fields': {k: experiments.display(profile.get(k)) for k in experiments.FIELDS}})
+        draft['fields'][key] = value
+        self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' +
+            T('Исходный профиль изменился — очисти черновик.' if draft['base'] != experiments.fingerprint(profile)
+              else 'Несохранённый эксперимент'))
+
+    def clear_benchmark_experiment(self):
+        self._experiment_drafts.pop(self.benchmark_experiment_alias(), None)
+        self.show_benchmark_experiment()
+
+    def benchmark_experiment_entries(self, aliases):
+        entries = {}
+        for alias in aliases:
+            draft = self._experiment_drafts.get(alias)
+            if not draft:
+                continue
+            profile = self.profile_lookup(alias)
+            if not profile or draft['base'] != experiments.fingerprint(profile):
+                raise ValueError(T('Исходный профиль изменился — очисти черновик.') + ': ' + alias)
+            changes = experiments.parse_fields(profile, draft['fields'])
+            if changes:
+                if backend_manager.resolve(profile=profile)['kind'] != 'llama':
+                    raise ValueError(T('Эксперименты пока поддерживают только llama.cpp.'))
+                experiments.apply(profile, changes)
+                entries[alias] = {'base': draft['base'], 'changes': changes}
+        return entries
+
+    def save_benchmark_experiment(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        if self.editor_dirty:
+            QMessageBox.warning(self, 'Benchmark v2', T('Сначала сохрани или отмени изменения в основном редакторе.'))
+            return
+        alias = self.benchmark_experiment_alias()
+        if not alias:
+            return
+        try:
+            entry = self.benchmark_experiment_entries([alias]).get(alias)
+            if not entry:
+                self.clear_benchmark_experiment()
+                return
+            profile = self.profile_lookup(alias)
+            updated = experiments.apply(profile, entry['changes'])
+            diff = '\n'.join(f"{key}: {experiments.display(profile.get(key)) or '—'} → {value}"
+                             for key, value in entry['changes'].items())
+            if QMessageBox.question(self, T('Сохранить модель'),
+                    str(alias) + '\n\n' + diff + '\n\n' +
+                    T('Изменить основной профиль? Будет создана резервная копия. Работающий сервер не перезапускается.')) != QMessageBox.StandardButton.Yes:
+                return
+            if self.editor_dirty or self.profile_lookup(alias) != profile:
+                raise ValueError(T('Исходный профиль изменился — очисти черновик.'))
+            data = {**self.cfg, 'models': [updated if p.get('id') == alias else p
+                                          for p in self.cfg.get('models', [])]}
+            self.save_model_folder_change(data)
+            self._experiment_drafts.pop(alias, None)
+            self.show_benchmark_experiment()
+            self.set_message(T('✓ Профиль сохранён в models.json'))
+        except Exception as exc:
+            QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
     def refresh_benchmark_v2_profiles(self):
         if hasattr(self, 'bench_v2_models'):
             self._benchmark_profiles_poller.request()
@@ -6936,6 +7066,7 @@ class Window(QMainWindow):
 
     def render_benchmark_profiles(self, rows):
         if rows == getattr(self, '_benchmark_v2_profile_signature', None):
+            self.show_benchmark_experiment()
             return
         widget = self.bench_v2_models
         previous = {}
@@ -6945,6 +7076,7 @@ class Window(QMainWindow):
         current = widget.currentItem()
         current_alias = current.data(Qt.ItemDataRole.UserRole) if current else None
         position = widget.verticalScrollBar().value()
+        prior_block = widget.blockSignals(True)
         widget.clear()
         for alias, label in rows:
             item = QListWidgetItem(label)
@@ -6960,6 +7092,10 @@ class Window(QMainWindow):
             widget.addItem(empty)
         widget.verticalScrollBar().setValue(position)
         self._benchmark_v2_profile_signature = rows
+        if rows and widget.currentItem() is None:
+            widget.setCurrentRow(0)
+        widget.blockSignals(prior_block)
+        self.show_benchmark_experiment()
 
     def select_all_benchmark_v2(self):
         for index in range(self.bench_v2_models.count()):
@@ -6991,6 +7127,14 @@ class Window(QMainWindow):
         if not selected:
             QMessageBox.warning(self, T('Benchmark v2'), T('Отметь хотя бы одну модель для испытания.'))
             return
+        try:
+            entries = self.benchmark_experiment_entries(selected)
+            encoded_experiments = json.dumps(entries, ensure_ascii=True, separators=(',', ':'))
+            if len(encoded_experiments) > 65536:
+                raise ValueError('Experiment data too large')
+        except Exception as exc:
+            QMessageBox.warning(self, 'Benchmark v2', str(exc))
+            return
         script = core.ROOT / 'benchmark_v2.py'
         if not script.is_file():
             QMessageBox.warning(self, T('Benchmark v2'), T('Не найден benchmark_v2.py. Обнови программу из ветки feature/benchmark-v2.'))
@@ -7001,6 +7145,8 @@ class Window(QMainWindow):
             T(f'Будет проверено моделей: {len(selected)}. Испытания выполняются последовательно.'),
             T('Уже работающие серверы останутся запущенными; будут остановлены только серверы, запущенные самим Benchmark v2.'),
         ]
+        if entries:
+            details.append(T('Экспериментальные параметры применяются только к новому серверу. Останови основной экземпляр, если его порт занят. Основные профили не изменятся.') + '\n' + ', '.join(entries))
         if allow_network:
             details.append(T('Gradle сможет загружать плагины и зависимости из сети.'))
         else:
@@ -7034,6 +7180,8 @@ class Window(QMainWindow):
         args = []
         for alias in selected:
             args.extend(['--profile', alias])
+        if entries:
+            args.extend(['--experimental-overrides', encoded_experiments])
         args += [
             '--profile-budget', str(self.bench_v2_profile_budget.value()),
             '--request-timeout', str(self.bench_v2_request_timeout.value()),
@@ -7071,6 +7219,7 @@ class Window(QMainWindow):
             self.proc = None
             return
         self.benchmark_v2_active = True
+        self.experiment_group.setEnabled(False)
         self.bench_v2_run_btn.setEnabled(False)
         self.bench_v2_cancel_btn.setEnabled(True)
         self.run_btn.setEnabled(False)
@@ -7150,6 +7299,7 @@ class Window(QMainWindow):
             self.bench_v2_output.appendPlainText(self.benchmark_v2_buffer.strip())
         self.benchmark_v2_buffer = ''
         self.benchmark_v2_active = False
+        self.show_benchmark_experiment()
         self.bench_v2_run_btn.setEnabled(True)
         self.bench_v2_cancel_btn.setEnabled(False)
         self.run_btn.setEnabled(True)
