@@ -75,6 +75,7 @@ import adaptive_resources
 import auto_tune
 import benchmark_experiments as experiments
 import experiment_library
+import experiment_comparison
 import dreamteam_integration
 import skill_optimization
 import pi_bridge_manager
@@ -8419,6 +8420,32 @@ class Window(QMainWindow):
             T('Тип испытания совпадает: ') + ('да' if first.get('kind') == second.get('kind') else 'НЕТ — результаты не полностью сопоставимы'),
             '',
         ]
+        quality = experiment_comparison.compare(first, second)
+        verdicts = {
+            'not_comparable': T('Недостаточно сопоставимых данных для вывода о качестве'),
+            'tradeoff': T('Компромисс: разные сильные стороны, победитель не определён'),
+            'a_quality': T('A лучше по измеренным проверкам качества'),
+            'b_quality': T('B лучше по измеренным проверкам качества'),
+            'equal_quality': T('Равенство по измеренным проверкам качества'),
+        }
+        reasons = {
+            'different_kind': T('Нужны два отчёта Benchmark v2'),
+            'different_model': T('Разные модели'),
+            'incomplete_run': T('Испытание не завершено'),
+            'reused_runtime': T('Использован существующий сервер'),
+            'missing_conditions': T('Нет снимка условий теста'),
+            'different_conditions': T('Различаются условия теста'),
+            'missing_profile': T('Нет идентификатора весов'),
+            'different_profile': T('Различаются веса или базовые параметры'),
+            'missing_backend': T('Версия backend не подтверждена'),
+            'different_backend': T('Различаются backend'),
+            'incomplete_quality': T('Не завершены или несопоставимы проверки качества'),
+        }
+        lines.append(verdicts[quality['verdict']])
+        lines.extend('• ' + reasons[reason] for reason in quality['reasons'])
+        lines.extend(f"{key}: {left or '—'} → {right or '—'}"
+                     for key, left, right in quality['rows'])
+        lines.extend(['', T('Ресурсы и скорость (наблюдения, не оценка качества)')])
         comparisons = [
             ('generation_tps', T('Генерация, tok/s')),
             ('prompt_tps', T('Обработка промпта, tok/s')),
