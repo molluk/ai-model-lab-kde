@@ -1277,6 +1277,19 @@
         "Компиляция подтверждена; runtime не подтверждён": "Compilation verified; runtime unverified",
         "Ошибка выполнения": "Runtime failure",
         "Проблема стенда": "Test infrastructure issue",
-        "Нет зависимостей": "Dependencies unavailable"
+        "Нет зависимостей": "Dependencies unavailable",
+        "Управление сервисами": "Service management",
+        "Активные экземпляры моделей": "Active model instances",
+        "Нет активных экземпляров моделей": "No active model instances",
+        "Встроенные приложения": "Built-in applications",
+        "Диагностика и обслуживание": "Diagnostics and maintenance",
+        "Работают: {running} · Остановлены: {stopped} · Внешние: {external} · Операция: {busy} · Неизвестно: {unknown}": "Running: {running} · Stopped: {stopped} · External: {external} · Busy: {busy} · Unknown: {unknown}",
+        "Состояние экземпляров не подтверждено. Показанные строки могут быть устаревшими.": "Instance status is unconfirmed. Displayed rows may be stale.",
+        "Активные процессы: {active} · Готовы: {ready} · Загружаются: {starting}": "Active processes: {active} · Ready: {ready} · Loading: {starting}",
+        "Медиа и генерация": "Media and generation",
+        "Генерация изображений и 3D через внешний интерфейс ComfyUI. Открытие при необходимости запустит сервис.": "Generate images and 3D through external ComfyUI. Opening it starts the service if necessary.",
+        "Запустить или открыть ComfyUI": "Start or open ComfyUI",
+        "Показать технические параметры": "Show technical settings",
+        "Скрыть технические параметры": "Hide technical settings"
     }
 }
