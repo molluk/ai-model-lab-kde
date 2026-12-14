@@ -42,6 +42,7 @@ import core
 import ui_monitor
 import ui_routes
 import ui_overview
+import ui_model_view
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -5290,6 +5291,9 @@ class Window(QMainWindow):
         w.setWidget(content)
         left_wrap = QWidget(); left_layout = QVBoxLayout(left_wrap)
         left_layout.setContentsMargins(0, 0, 0, 0); left_layout.setSpacing(6)
+        self._model_expert = not self._sidebar_preview
+        self._model_view_changing = False
+        self._model_hidden_widths = {}
         self.tree = ModelFolderTree(); self.tree.setColumnCount(8)
         self.tree.setHeaderLabels(['★', T('Модель'), T('Статус'), T('Контекст'),
                                    'GPU', T('Порт'), 'PID', T('Назначение')])
@@ -5347,11 +5351,35 @@ class Window(QMainWindow):
             (T('Проверить каталоги…'), lambda: self.scan_custom_roots(True)),
             (T('Добавить профиль Ultra'), self.install_ultra_from_gui),
         ]
-        for n, (title, handler) in enumerate(controls):
-            action = slim_btn(title, handler, primary=(n == 0), danger=(n == 2))
-            action.setMinimumWidth(0)
-            actions.addWidget(action, n // 3, n % 3)
-        left_layout.addLayout(actions)
+        if self._sidebar_preview:
+            toolbar = QHBoxLayout()
+            toolbar.addWidget(btn(T('Добавить модель'), self.add_model))
+            toolbar.addWidget(btn(T('Найти модели'), self.import_local_models))
+            more = QToolButton()
+            more.setText(T('Действия с моделями'))
+            more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(more)
+            for caption, handler in controls:
+                menu.addAction(caption, lambda _checked=False, fn=handler: fn())
+            menu.addSeparator()
+            menu.addAction(T('📁 Создать папку'), self.create_model_folder)
+            more.setMenu(menu)
+            toolbar.addWidget(more)
+            left_layout.addLayout(toolbar)
+            self.model_expert_toggle = QPushButton(T('Расширенный вид'))
+            self.model_expert_toggle.setCheckable(True)
+            self.model_expert_toggle.setToolTip(T('Показать технические колонки, журнал и полную информацию'))
+            self.model_expert_toggle.toggled.connect(self.set_model_expert_view)
+            left_layout.addWidget(self.model_expert_toggle)
+            self.model_filters_hint = QLabel('')
+            self.model_filters_hint.setWordWrap(True)
+            left_layout.addWidget(self.model_filters_hint)
+        else:
+            for n, (title, handler) in enumerate(controls):
+                action = slim_btn(title, handler, primary=(n == 0), danger=(n == 2))
+                action.setMinimumWidth(0)
+                actions.addWidget(action, n // 3, n % 3)
+            left_layout.addLayout(actions)
         self.status_label = QLabel(T('Статус: ожидание')); self.status_label.setObjectName('Subheader')
         self.status_label.setWordWrap(True); left_layout.addWidget(self.status_label)
         logs_group = QGroupBox(T('Живой журнал выбранной модели')); logs_layout = QVBoxLayout(logs_group)
@@ -5363,9 +5391,23 @@ class Window(QMainWindow):
         log_buttons.addWidget(btn(T('Показать последнюю запись'), self.reset_log_view))
         logs_layout.addLayout(log_buttons)
         left_layout.addWidget(logs_group, 2)
+        self.model_logs_group = logs_group
         split.addWidget(left_wrap)
         right = QWidget(); r = QVBoxLayout(right)
         box = QGroupBox(T('Выбранная модель')); f = QVBoxLayout(box)
+        if self._sidebar_preview:
+            self.model_summary_name = QLabel('—')
+            self.model_summary_name.setObjectName('Header')
+            self.model_summary_name.setTextFormat(Qt.TextFormat.PlainText)
+            self.model_summary_name.setWordWrap(True)
+            f.addWidget(self.model_summary_name)
+            self.model_summary_status = QLabel('—')
+            self.model_summary_status.setWordWrap(True)
+            f.addWidget(self.model_summary_status)
+            self.model_summary_purpose = QLabel('')
+            self.model_summary_purpose.setTextFormat(Qt.TextFormat.PlainText)
+            self.model_summary_purpose.setWordWrap(True)
+            f.addWidget(self.model_summary_purpose)
         self.model_info = QPlainTextEdit(); self.model_info.setReadOnly(True)
         self.model_info.setMinimumHeight(210)
         f.addWidget(self.model_info, 1)
@@ -5424,6 +5466,8 @@ class Window(QMainWindow):
         split.setSizes([680, 510])
         self.column_timer = QTimer(self); self.column_timer.setSingleShot(True)
         self.column_timer.timeout.connect(self.persist_columns)
+        if self._sidebar_preview:
+            self.set_model_expert_view(False)
         self.populate_model_tree()
         first = self.first_visible_model_item()
         if first is not None:
@@ -5431,12 +5475,13 @@ class Window(QMainWindow):
         return w
 
     def defer_column_save(self, *args):
-        if hasattr(self, 'column_timer') and not self._tree_loading:
+        if hasattr(self, 'column_timer') and not self._tree_loading and not self._model_view_changing:
             self.column_timer.start(700)
 
     def persist_columns(self):
         settings = core.settings()
-        settings['ui_columns'] = [self.tree.columnWidth(i) for i in range(self.tree.columnCount())]
+        settings['ui_columns'] = [self._model_hidden_widths.get(i, self.tree.columnWidth(i))
+                                  for i in range(self.tree.columnCount())]
         core.atomic_json(core.SETTINGS, settings)
         self.settings_data = settings
 
@@ -5638,6 +5683,63 @@ class Window(QMainWindow):
             if first:
                 self.tree.setCurrentItem(first)
 
+    def set_model_expert_view(self, expert):
+        self._model_expert = expert
+        if not hasattr(self, 'model_expert_toggle'):
+            return
+        self.model_info.setVisible(expert)
+        self.strata_metrics_label.setVisible(expert)
+        self.model_logs_group.setVisible(expert)
+        self.update_model_view_columns()
+        if expert:
+            self.update_live_log()
+
+    def update_model_view_columns(self):
+        if not hasattr(self, 'model_expert_toggle'):
+            return
+        hidden = ui_model_view.hidden_columns(self._model_expert, self.column_filters, self.column_sort[0])
+        self._model_view_changing = True
+        try:
+            for column in ui_model_view.TECHNICAL_COLUMNS:
+                if column in hidden and not self.tree.isColumnHidden(column):
+                    self._model_hidden_widths[column] = self.tree.columnWidth(column)
+                    self.tree.setColumnHidden(column, True)
+                elif column not in hidden and self.tree.isColumnHidden(column):
+                    self.tree.setColumnHidden(column, False)
+                    width = self._model_hidden_widths.pop(column, None)
+                    if width:
+                        self.tree.setColumnWidth(column, width)
+        finally:
+            self._model_view_changing = False
+        count = len(self.column_filters)
+        self.model_filters_hint.setText(
+            T('Активных фильтров: {count}').format(count=count) if count else '')
+        self.model_filters_hint.setVisible(bool(count))
+
+    def render_model_summary(self, profile):
+        if not hasattr(self, 'model_summary_name'):
+            return
+        state = self._monitor_snapshot.get('states', {}).get(profile.get('id')) if profile else None
+        status = ui_model_view.model_status(profile, state, bool(self._monitor_error or self._monitor_slow))
+        labels = {
+            'no_selection': T('Выбери модель внутри папки.'),
+            'unknown': T('Ожидается проверка'),
+            'running': T('Модель готова'),
+            'starting': T('Модель загружается'),
+            'error': T('Ошибка модели'),
+            'external': T('Порт занят внешним процессом'),
+            'port_conflict': T('Конфликт портов'),
+            'invalid_profile': T('Некорректный профиль'),
+            'stopped': T('Остановлена'),
+            'unstarted': T('Не запущена'),
+        }
+        values = (str(profile.get('name') or profile.get('id') or '—') if profile else '—',
+                  labels[status], T(str(profile.get('purpose') or '')) if profile else '')
+        for label, value in zip((self.model_summary_name, self.model_summary_status,
+                                 self.model_summary_purpose), values):
+            if label.text() != value:
+                label.setText(value)
+
     def open_model_column_filter(self, column):
         """Header click opens searchable, multi-select filter + explicit sort."""
         if not 0 <= column < self.tree.columnCount():
@@ -5664,6 +5766,7 @@ class Window(QMainWindow):
         for idx, title in enumerate(headers):
             self.tree.headerItem().setText(
                 idx, title + (' ●' if idx in self.column_filters else ' ▾'))
+        self.update_model_view_columns()
         self.apply_model_filters()
 
     def populate_model_tree(self):
@@ -5808,6 +5911,7 @@ class Window(QMainWindow):
 
     def render_selected_model(self):
         p = self.selected_model_profile()
+        self.render_model_summary(p)
         cache = self._model_details_cache
         if not p:
             cache.select(None, None)
@@ -10177,7 +10281,7 @@ class Window(QMainWindow):
         if hasattr(self,'test_output'):self.test_output.append('\n'+text)
 
     def live_log_visible(self):
-        return (hasattr(self, 'live_logs') and self.isVisible() and not self.isMinimized()
+        return (hasattr(self, 'live_logs') and self._model_expert and self.isVisible() and not self.isMinimized()
                 and self.tabs.currentWidget() is getattr(self, 'tab_models', None))
 
     def update_live_log(self):
@@ -10246,6 +10350,7 @@ class Window(QMainWindow):
                 self._monitor_slow = True
                 self.status_label.setText(T('Мониторинг: медленный ответ, показаны прежние данные'))
                 self.refresh_model_action_button()
+                self.render_model_summary(self.selected_model_profile())
                 self.render_overview()
             return
         self._monitor_started = None
@@ -10256,6 +10361,7 @@ class Window(QMainWindow):
             self.status_label.setText(T('Мониторинг: ошибка обновления'))
             self.status_label.setToolTip(self._monitor_error)
             self.refresh_model_action_button()
+            self.render_model_summary(self.selected_model_profile())
             self.render_overview()
             return
         snapshot = result["data"]
