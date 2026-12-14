@@ -1290,6 +1290,15 @@
         "Генерация изображений и 3D через внешний интерфейс ComfyUI. Открытие при необходимости запустит сервис.": "Generate images and 3D through external ComfyUI. Opening it starts the service if necessary.",
         "Запустить или открыть ComfyUI": "Start or open ComfyUI",
         "Показать технические параметры": "Show technical settings",
-        "Скрыть технические параметры": "Hide technical settings"
+        "Скрыть технические параметры": "Hide technical settings",
+        "Режим интерфейса": "Interface mode",
+        "Простой или экспертный вид. Меняются только видимые подробности.": "Simple or expert view. Only visible details change.",
+        "Простой режим": "Simple mode",
+        "Экспертный режим": "Expert mode",
+        "Не удалось сохранить режим интерфейса.": "Could not save the interface mode.",
+        "Можно раскрыть независимо от общего режима интерфейса.": "Expand independently of the global interface mode.",
+        "Таймауты и бюджет (используются при запуске)": "Timeouts and budget (used when running)",
+        "Технические параметры генерации": "Technical generation settings",
+        "Конфигурация и backend": "Configuration and backend"
     }
 }
