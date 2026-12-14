@@ -3,15 +3,16 @@
 # Registry order retains the classic tab order. Sidebar order is independent.
 ROUTES = (
     ('models', 'tab_models', 'Модели'),
-    ('services', 'tab_services', 'Сервисы и агенты'),
+    ('services', 'tab_services', 'Сервисы'),
     ('tests', 'tab_tests', 'Тесты'),
     ('results', 'tab_results', 'Отчёты'),
     ('settings', 'tab_settings', 'Настройки'),
     ('lab', 'tab_lab', 'Паспорта моделей'),
     ('media', 'tab_image_tools', 'Медиа и инструменты'),
     ('overview', 'tab_overview', 'Обзор'),
+    ('agents', 'tab_agents', 'Агенты'),
 )
-SIDEBAR_ORDER = ('overview', 'models', 'services', 'tests', 'lab', 'results', 'media', 'settings')
+SIDEBAR_ORDER = ('overview', 'models', 'agents', 'services', 'tests', 'lab', 'results', 'media', 'settings')
 
 
 def route_widget(owner, route):
