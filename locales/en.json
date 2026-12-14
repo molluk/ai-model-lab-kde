@@ -1200,6 +1200,20 @@
         "Данные обновляются автоматически. Прочерк означает, что данные недоступны или устарели.": "Data refreshes automatically. A dash indicates unavailable or stale data.",
         "Работает": "Running",
         "Внешний процесс": "External process",
-        "Остановлен": "Stopped"
+        "Остановлен": "Stopped",
+        "Добавить модель": "Add model",
+        "Найти модели": "Find models",
+        "Действия с моделями": "Model actions",
+        "Расширенный вид": "Advanced view",
+        "Показать технические колонки, журнал и полную информацию": "Show technical columns, live log and full details",
+        "Активных фильтров: {count}": "Active filters: {count}",
+        "Модель готова": "Model ready",
+        "Ошибка модели": "Model error",
+        "Порт занят внешним процессом": "Port occupied by an external process",
+        "Конфликт портов": "Port conflict",
+        "Некорректный профиль": "Invalid profile",
+        "Контекст (настроенный)": "Configured context",
+        "Запустить модель": "Start model",
+        "Остановить модель": "Stop model"
     }
 }
