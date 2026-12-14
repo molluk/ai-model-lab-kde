@@ -9,8 +9,9 @@ ROUTES = (
     ('settings', 'tab_settings', 'Настройки'),
     ('lab', 'tab_lab', 'Паспорта моделей'),
     ('media', 'tab_image_tools', 'Медиа и инструменты'),
+    ('overview', 'tab_overview', 'Обзор'),
 )
-SIDEBAR_ORDER = ('models', 'services', 'tests', 'lab', 'results', 'media', 'settings')
+SIDEBAR_ORDER = ('overview', 'models', 'services', 'tests', 'lab', 'results', 'media', 'settings')
 
 
 def route_widget(owner, route):
