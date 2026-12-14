@@ -2,6 +2,7 @@
 """AI Model Lab KDE — Qt6 frontend for standalone local AI laboratory."""
 from __future__ import annotations
 import json
+import os
 import codecs
 import sys
 import shutil
@@ -39,6 +40,7 @@ except ImportError:
 
 import core
 import ui_monitor
+import ui_routes
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -4114,7 +4116,11 @@ class Window(QMainWindow):
         layout.addWidget(self.metrics_scroll)
 
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, 1)
+        self._sidebar_preview = os.environ.get('AI_LAB_UI_PREVIEW') == '1'
+        self.page_layout = QHBoxLayout()
+        self.page_layout.setSpacing(16)
+        layout.addLayout(self.page_layout, 1)
+        self.page_layout.addWidget(self.tabs, 1)
         self.tab_models = self.build_models()
         self.tabs.addTab(self.tab_models, T('🧠 Модели'))
         self.tab_services = self.build_services()
@@ -4130,6 +4136,8 @@ class Window(QMainWindow):
         self.tabs.addTab(self.tab_lab, T('📈 Паспорта моделей'))
         self.tab_image_tools = self.build_image_tools()
         self.tabs.addTab(self.tab_image_tools, T('🖼 Инструменты'))
+        if self._sidebar_preview:
+            self.build_navigation_preview()
 
         # Persistent build identity, visible even when the selected tab changes.
         footer = QHBoxLayout()
@@ -4188,6 +4196,103 @@ class Window(QMainWindow):
         self.sync_monitor_activity()
 
 
+    def build_navigation_preview(self):
+        """Reuse the real pages; navigation is reversible within the same window."""
+        self.navigation_panel = QWidget()
+        self.navigation_panel.setObjectName('NavigationPreview')
+        self.navigation_panel.setMinimumWidth(184)
+        self.navigation_panel.setMaximumWidth(240)
+        self.navigation_panel.setStyleSheet('''
+            QWidget#NavigationPreview { background:#1a2333; border:1px solid #33445d; border-radius:10px; }
+            QListWidget#RouteList { background:#1a2333; border:none; outline:0; }
+            QListWidget#RouteList::item { min-height:36px; padding:4px 8px; border-radius:6px; }
+            QListWidget#RouteList::item:selected { background:#2a405c; color:#ffffff; }
+            QListWidget#RouteList::item:focus { border:2px solid #62a9ff; }
+        ''')
+        panel = QVBoxLayout(self.navigation_panel)
+        panel.setContentsMargins(10, 12, 10, 12)
+        panel.setSpacing(8)
+        title = QLabel(T('Разделы'))
+        title.setObjectName('Subheader')
+        panel.addWidget(title)
+        self.navigation_search = QLineEdit()
+        self.navigation_search.setPlaceholderText(T('Найти раздел…'))
+        self.navigation_search.setAccessibleName(T('Поиск разделов'))
+        panel.addWidget(self.navigation_search)
+        self.navigation_list = QListWidget()
+        self.navigation_list.setObjectName('RouteList')
+        self.navigation_list.setAccessibleName(T('Разделы'))
+        self.navigation_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel.addWidget(self.navigation_list, 1)
+        self.navigation_list.currentItemChanged.connect(self.navigation_selected)
+        self.navigation_search.textChanged.connect(self.refresh_navigation)
+        self.navigation_search.returnPressed.connect(self.activate_first_navigation_result)
+        note = QLabel(T('Новая навигация · предварительная версия'))
+        note.setWordWrap(True)
+        note.setObjectName('Subheader')
+        panel.addWidget(note)
+        self.page_layout.insertWidget(0, self.navigation_panel)
+        self.tabs.currentChanged.connect(self.sync_navigation)
+        self.tabs.tabBar().hide()
+        self.navigation_toggle = btn(T('Классическая навигация'), self.toggle_navigation_preview)
+        self.centralWidget().layout().itemAt(0).layout().addWidget(self.navigation_toggle)
+        self.navigation_shortcut = QAction(T('Поиск разделов'), self)
+        self.navigation_shortcut.setShortcut('Ctrl+K')
+        self.navigation_shortcut.triggered.connect(self.focus_navigation_search)
+        self.addAction(self.navigation_shortcut)
+        self.refresh_navigation()
+
+    def focus_navigation_search(self):
+        if self.navigation_panel.isHidden():
+            self.toggle_navigation_preview()
+        self.navigation_search.setFocus()
+        self.navigation_search.selectAll()
+
+    def toggle_navigation_preview(self):
+        show_sidebar = self.navigation_panel.isHidden()
+        self.navigation_panel.setVisible(show_sidebar)
+        self.tabs.tabBar().setVisible(not show_sidebar)
+        self.navigation_toggle.setText(T('Классическая навигация' if show_sidebar else 'Новая навигация'))
+        if show_sidebar:
+            self.sync_navigation()
+
+    def refresh_navigation(self, *_):
+        labels = {key: T(label) for key, _, label in ui_routes.ROUTES}
+        routes = ui_routes.matching_routes(self.navigation_search.text(), T)
+        previous = self.navigation_list.blockSignals(True)
+        try:
+            self.navigation_list.clear()
+            for key in routes:
+                item = QListWidgetItem(labels[key])
+                item.setData(Qt.ItemDataRole.UserRole, key)
+                self.navigation_list.addItem(item)
+        finally:
+            self.navigation_list.blockSignals(previous)
+        self.sync_navigation()
+
+    def sync_navigation(self, *_):
+        route = ui_routes.current_route(self)
+        previous = self.navigation_list.blockSignals(True)
+        try:
+            self.navigation_list.setCurrentRow(-1)
+            for index in range(self.navigation_list.count()):
+                if self.navigation_list.item(index).data(Qt.ItemDataRole.UserRole) == route:
+                    self.navigation_list.setCurrentRow(index)
+                    break
+        finally:
+            self.navigation_list.blockSignals(previous)
+
+    def navigation_selected(self, current, _previous):
+        if current is not None:
+            ui_routes.navigate(self, current.data(Qt.ItemDataRole.UserRole))
+
+    def activate_first_navigation_result(self):
+        if self.navigation_list.count():
+            item = self.navigation_list.item(0)
+            ui_routes.navigate(self, item.data(Qt.ItemDataRole.UserRole))
+            self.navigation_list.setCurrentItem(item)
+            self.navigation_list.setFocus()
+
     def switch_language(self, _index):
         """Persist locale and rebuild widgets. Detached model servers are unaffected."""
         language = self.language_combo.currentData()
@@ -4219,7 +4324,7 @@ class Window(QMainWindow):
         core.atomic_json(core.SETTINGS, state)
         self.settings_data = state
         set_language(language)
-        old_tab = self.tabs.currentIndex()
+        old_route = ui_routes.current_route(self)
         alias = self.selected_alias()
         old_geometry = self.geometry()
         new_window = Window()
@@ -4227,7 +4332,7 @@ class Window(QMainWindow):
         if alias:
             new_window.select_tree_alias(new_window.tree, alias)
             new_window.select_tree_alias(new_window.settings_tree, alias)
-        new_window.tabs.setCurrentIndex(old_tab)
+        ui_routes.navigate(new_window, old_route)
         app = QApplication.instance()
         app._ai_lab_window = new_window
         new_window.show()
@@ -4793,8 +4898,8 @@ class Window(QMainWindow):
         menu = QMenu(self)
         action_show = menu.addAction(T('Открыть AI Model Lab'))
         action_show.triggered.connect(self.show_from_tray)
-        menu.addAction(T('Тесты'), lambda: self.show_tab_from_tray(2))
-        menu.addAction(T('Управление'), lambda: self.show_tab_from_tray(1))
+        menu.addAction(T('Тесты'), lambda: self.show_tab_from_tray('tests'))
+        menu.addAction(T('Управление'), lambda: self.show_tab_from_tray('services'))
         menu.addSeparator()
         quit_action = menu.addAction(T('Закрыть приложение (серверы оставить)'))
         quit_action.triggered.connect(self.quit_from_tray)
@@ -4849,14 +4954,14 @@ class Window(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def show_tab_from_tray(self, index):
+    def show_tab_from_tray(self, route):
         self.show_from_tray()
-        self.tabs.setCurrentIndex(index)
+        ui_routes.navigate(self, route)
 
     def quit_from_tray(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             QMessageBox.information(self, T('Активный тест'), T('Сначала останови тест, чтобы не потерять отчёт.'))
-            self.show_tab_from_tray(2)
+            self.show_tab_from_tray('tests')
             return
         self.exit_requested = True
         self.close()
@@ -4875,7 +4980,7 @@ class Window(QMainWindow):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             QMessageBox.information(self, T('Активный тест'),
                                     T('Сначала останови активное испытание.'))
-            self.show_tab_from_tray(2)
+            self.show_tab_from_tray('tests')
             return
         if self.image_tool_running():
             QMessageBox.information(self, T('Генерация SVG'), T('Сначала дождись завершения генерации SVG или останови её.'))
@@ -7388,7 +7493,7 @@ class Window(QMainWindow):
         self.bench_v2_cancel_btn.setEnabled(True)
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(False)
-        self.tabs.setCurrentIndex(2)
+        ui_routes.navigate(self, 'tests')
 
     def benchmark_v2_pipe(self):
         if not self.proc:
@@ -7566,7 +7671,7 @@ class Window(QMainWindow):
             return
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.tabs.setCurrentIndex(2)
+        ui_routes.navigate(self, 'tests')
 
     def test_pipe(self):
         if self.proc:
@@ -9593,7 +9698,7 @@ class Window(QMainWindow):
         self.persist_profiles()
         self.populate_settings_tree();self.populate_model_tree()
         self.select_alias_in_trees(alias)
-        self.tabs.setCurrentIndex(4)
+        ui_routes.navigate(self, 'settings')
 
     def clone_model(self):
         if self.editor_dirty and not self.confirm_discard_or_save(): return
@@ -9609,7 +9714,7 @@ class Window(QMainWindow):
         self.persist_profiles()
         self.populate_settings_tree();self.populate_model_tree()
         self.select_alias_in_trees(clone['id'])
-        self.tabs.setCurrentIndex(4)
+        ui_routes.navigate(self, 'settings')
         QMessageBox.information(self,T('Копия модели'),T(f"Создан {clone['id']} на порту {clone['port']}.\nПроверь GPU: сейчас он скопирован из исходного профиля."))
 
     def delete_model(self):
@@ -9780,7 +9885,7 @@ class Window(QMainWindow):
     def open_selected_in_editor(self,*_):
         alias=self.selected_alias()
         if not alias:return
-        self.tabs.setCurrentIndex(4)
+        ui_routes.navigate(self, 'settings')
         self.select_tree_alias(self.settings_tree,alias)
         self.editor_tabs.setCurrentIndex(0)
         QTimer.singleShot(0, lambda: self.settings_scroll.verticalScrollBar().setValue(self.editor_split.y()))
@@ -9838,7 +9943,7 @@ class Window(QMainWindow):
             return
         item = self.tree.currentItem()
         key = (item.data(0, Qt.ItemDataRole.UserRole), item.data(0, FOLDER_ROLE)) if item else None
-        self._gui_load_original = (self.tabs.currentIndex(), key,
+        self._gui_load_original = (ui_routes.current_route(self), key,
                                    self.tree.verticalScrollBar().value(),
                                    self.tree.horizontalScrollBar().value())
         self._gui_load_plan = GuiLoadPlan(cycles=10)
@@ -9909,7 +10014,7 @@ class Window(QMainWindow):
                         if not item.isHidden() and (item.parent() is None or not item.parent().isHidden()):
                             self.tree.setCurrentItem(item)
                         break
-            self.tabs.setCurrentIndex(tab)
+            ui_routes.navigate(self, tab)
             self.tree.verticalScrollBar().setValue(vertical)
             self.tree.horizontalScrollBar().setValue(horizontal)
         self.gui_diag_button.setText(T('Диагностика GUI'))
