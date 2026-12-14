@@ -6774,6 +6774,8 @@ class Window(QMainWindow):
             grid.addWidget(field, index // 3 * 2 + 1, index % 3)
         layout.addLayout(grid)
         buttons = QHBoxLayout()
+        self.experiment_auto_tune_button = btn(T('AutoTune — подобрать параметры'), self.open_experiment_auto_tune)
+        buttons.addWidget(self.experiment_auto_tune_button)
         buttons.addWidget(btn(T('Очистить настройки'), self.clear_benchmark_experiment))
         buttons.addWidget(btn(T('Сохранить модель'), self.save_benchmark_experiment, primary=True))
         layout.addLayout(buttons)
@@ -9518,8 +9520,47 @@ class Window(QMainWindow):
         self.select_tree_alias(self.settings_tree,alias)
 
     def open_auto_tune(self):
-        alias = self.selected_alias()
+        self.open_auto_tune_for(self.selected_alias())
+
+    def open_experiment_auto_tune(self):
+        self.open_auto_tune_for(self.benchmark_experiment_alias())
+
+    def store_auto_tune_candidate(self, alias, result, original):
+        """Populate a test draft automatically without changing selection or launch state."""
+        if result.get('status') != 'candidate' or not result.get('changes'):
+            return T('AutoTune: требуется ручная проверка, черновик не изменён.')
+        if self.benchmark_v2_active or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning):
+            return T('AutoTune: активный тест, черновик не изменён.')
+        try:
+            draft = experiments.draft_from_candidate(self.profile_lookup(alias), result['alias'],
+                                                      result['base'], result['changes'])
+        except (ValueError, TypeError, KeyError) as exc:
+            return T('AutoTune: черновик не изменён.') + '\n' + str(exc)
+        current = self._experiment_drafts.get(alias)
+        decision = experiments.automatic_draft_decision(current, draft, original)
+        if decision == 'conflict':
+            return T('AutoTune: черновик изменился во время расчёта. Ручные изменения сохранены.')
+        if decision == 'confirm':
+            if QMessageBox.question(self, 'AutoTune',
+                    T('Заменить текущий экспериментальный черновик? Основной профиль не изменится.')) != QMessageBox.StandardButton.Yes:
+                return T('AutoTune: существующий черновик сохранён.')
+            profile = self.profile_lookup(alias)
+            if (not profile or experiments.fingerprint(profile) != draft['base']
+                    or self._experiment_drafts.get(alias) != original
+                    or self.benchmark_v2_active
+                    or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)):
+                return T('AutoTune: черновик не изменён.')
+        if decision != 'unchanged':
+            self._experiment_drafts[alias] = draft
+        if self.benchmark_experiment_alias() == alias:
+            self.show_benchmark_experiment()
+        return T('AutoTune: параметры автоматически подставлены в тесты. Основной профиль не изменён.')
+
+    def open_auto_tune_for(self, alias):
         if not alias or self._auto_tune_busy:
+            return
+        if self.benchmark_v2_active or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning):
+            QMessageBox.warning(self, 'AutoTune', T('Сначала заверши текущий тест.'))
             return
         profile = self.profile_lookup(alias)
         if not profile:
@@ -9539,57 +9580,67 @@ class Window(QMainWindow):
                                          2048, 1024, 16384, 256)
         if not ok:
             return
+        original_draft = json.loads(json.dumps(self._experiment_drafts.get(alias)))
         self._auto_tune_busy = True
         self.auto_tune_button.setEnabled(False)
+        self.experiment_auto_tune_button.setEnabled(False)
 
         def completed(ok, message):
+            # Keep the operation single-flight through any confirmation dialog.
+            try:
+                if not ok:
+                    return
+                result = json.loads(message)
+                transfer_status = self.store_auto_tune_candidate(alias, result, original_draft)
+                self.set_message(transfer_status)
+                self.show_auto_tune_report(alias, result, transfer_status)
+            finally:
+                self._auto_tune_busy = False
+                self.auto_tune_button.setEnabled(True)
+                self.experiment_auto_tune_button.setEnabled(True)
+
+        try:
+            self.async_call('AutoTune · ' + alias,
+                            lambda: json.dumps(auto_tune.recommend(alias, context=context, reserve_mib=reserve),
+                                               ensure_ascii=False), after=completed)
+        except Exception as exc:
             self._auto_tune_busy = False
             self.auto_tune_button.setEnabled(True)
-            if not ok:
-                return
-            result = json.loads(message)
-            dialog = QDialog(self)
-            dialog.setWindowTitle('AutoTune · ' + alias)
-            dialog.resize(720, 500)
-            layout = QVBoxLayout(dialog)
-            note = QLabel(T('Расчётный вариант, не проверенный запуском. Профиль не изменён. Для подтверждения нужны локальные испытания RAM, VRAM и качества.'))
-            note.setWordWrap(True)
-            layout.addWidget(note)
-            if result['changes'] is None:
-                warning = QLabel(T('Движок вернул дополнительные параметры размещения. Требуется ручная проверка; частичный перенос запрещён.'))
-                warning.setWordWrap(True)
-                layout.addWidget(warning)
-            else:
-                table = QTableWidget(5, 3)
-                table.setHorizontalHeaderLabels([T('Параметр'), T('Текущий'), T('Предложение')])
-                for row, (key, value) in enumerate(result['changes'].items()):
-                    for col, item in enumerate((key, result['current'].get(key), value)):
-                        table.setItem(row, col, cell(item))
-                table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-                table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-                layout.addWidget(table)
-            output = QPlainTextEdit(json.dumps(result, ensure_ascii=False, indent=2))
-            output.setReadOnly(True)
-            layout.addWidget(output, 1)
-            row = QHBoxLayout()
-            row.addWidget(btn(T('Копировать отчёт'), lambda: QApplication.clipboard().setText(output.toPlainText())))
-            def transfer():
-                try:
-                    draft = experiments.draft_from_candidate(self.profile_lookup(alias), result['alias'],
-                                                              result['base'], result['changes'])
-                    if self.import_experiment_draft(alias, draft):
-                        dialog.accept()
-                except (ValueError, TypeError, KeyError) as exc:
-                    QMessageBox.warning(dialog, 'AutoTune', str(exc))
-            if result['status'] == 'candidate' and result['changes']:
-                row.addWidget(btn(T('Перенести в тесты'), transfer, primary=True))
-            row.addWidget(btn(T('Закрыть'), dialog.accept))
-            layout.addLayout(row)
-            dialog.exec()
+            self.experiment_auto_tune_button.setEnabled(True)
+            QMessageBox.warning(self, 'AutoTune', str(exc))
 
-        self.async_call('AutoTune · ' + alias,
-                        lambda: json.dumps(auto_tune.recommend(alias, context=context, reserve_mib=reserve),
-                                           ensure_ascii=False), after=completed)
+    def show_auto_tune_report(self, alias, result, transfer_status):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('AutoTune · ' + alias)
+        dialog.resize(720, 500)
+        layout = QVBoxLayout(dialog)
+        note = QLabel(T('Расчётный вариант, не проверенный запуском. Профиль не изменён. Для подтверждения нужны локальные испытания RAM, VRAM и качества.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        status = QLabel(transfer_status)
+        status.setWordWrap(True)
+        layout.addWidget(status)
+        if result['changes'] is None:
+            warning = QLabel(T('Движок вернул дополнительные параметры размещения. Требуется ручная проверка; частичный перенос запрещён.'))
+            warning.setWordWrap(True)
+            layout.addWidget(warning)
+        else:
+            table = QTableWidget(5, 3)
+            table.setHorizontalHeaderLabels([T('Параметр'), T('Текущий'), T('Предложение')])
+            for row, (key, value) in enumerate(result['changes'].items()):
+                for col, item in enumerate((key, result['current'].get(key), value)):
+                    table.setItem(row, col, cell(item))
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            layout.addWidget(table)
+        output = QPlainTextEdit(json.dumps(result, ensure_ascii=False, indent=2))
+        output.setReadOnly(True)
+        layout.addWidget(output, 1)
+        row = QHBoxLayout()
+        row.addWidget(btn(T('Копировать отчёт'), lambda: QApplication.clipboard().setText(output.toPlainText())))
+        row.addWidget(btn(T('Закрыть'), dialog.accept))
+        layout.addLayout(row)
+        dialog.exec()
 
     def open_selected_in_editor(self,*_):
         alias=self.selected_alias()

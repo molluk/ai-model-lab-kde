@@ -1143,5 +1143,11 @@
     "Выбери одну запись экспериментального теста.": "Select one experimental test record.",
     "Повторить эксперимент": "Repeat experiment",
     "Экспериментальный снимок, не текущий профиль.": "Experimental snapshot, not the current profile.",
-    "Перенести в тесты": "Transfer to tests"
+    "Перенести в тесты": "Transfer to tests",
+    "AutoTune: требуется ручная проверка, черновик не изменён.": "AutoTune: manual review required; draft unchanged.",
+    "AutoTune: активный тест, черновик не изменён.": "AutoTune: test running; draft unchanged.",
+    "AutoTune: черновик не изменён.": "AutoTune: draft unchanged.",
+    "AutoTune: черновик изменился во время расчёта. Ручные изменения сохранены.": "AutoTune: draft changed during calculation. Manual edits preserved.",
+    "AutoTune: существующий черновик сохранён.": "AutoTune: existing draft preserved.",
+    "AutoTune: параметры автоматически подставлены в тесты. Основной профиль не изменён.": "AutoTune: test draft populated automatically. Main profile unchanged."
 }

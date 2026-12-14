@@ -136,3 +136,14 @@ def draft_from_report(profile, record):
             for key, value in entry['changes'].items()):
         raise ValueError('Report parameters do not match experimental overrides')
     return draft
+
+
+def automatic_draft_decision(current, proposed, original):
+    """Never overwrite edits made while a background calculation was running."""
+    if current == proposed:
+        return 'unchanged'
+    if current != original:
+        return 'conflict'
+    if current is None:
+        return 'apply'
+    return 'confirm'
