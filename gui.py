@@ -49,6 +49,7 @@ import ui_test_view
 import ui_compare_view
 import ui_service_view
 import ui_view_mode
+import ui_theme
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -128,6 +129,17 @@ QScrollBar::handle:horizontal {{ background:#536983;border-radius:4px; }}
 '''
 
 
+_ACTIVE_THEME = 'dark'
+
+
+def theme_color(value):
+    return ui_theme.color(value, _ACTIVE_THEME)
+
+
+def theme_css(value):
+    return ui_theme.stylesheet(value, _ACTIVE_THEME)
+
+
 def btn(text, callback, primary=False, danger=False, slim=False):
     b = QPushButton(text)
     names = []
@@ -191,13 +203,13 @@ class Sparkline(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor('#1a2333'))
-        p.setPen(QColor('#aec4df'))
+        p.fillRect(self.rect(), QColor(theme_color('#1a2333')))
+        p.setPen(QColor(theme_color('#aec4df')))
         p.setFont(QFont('Sans', 9))
         text = '—' if not self.samples else f'{self.samples[-1]:.1f} {self.unit}'
         p.drawText(12, 19, f'{self.title}  {text}')
         left, top, right, bottom = 13, 35, self.width() - 13, self.height() - 14
-        p.setPen(QPen(QColor('#384e68'), 1))
+        p.setPen(QPen(QColor(theme_color('#384e68')), 1))
         p.drawLine(left, bottom, right, bottom)
         values = list(self.samples)
         if len(values) < 2:
@@ -208,7 +220,7 @@ class Sparkline(QWidget):
             x = left + (right - left) * i / max(59, len(values) - 1)
             y = bottom - min(v / vmax, 1) * (bottom - top)
             points.append((int(x), int(y)))
-        p.setPen(QPen(QColor('#69b6ff'), 2))
+        p.setPen(QPen(QColor(theme_color('#69b6ff')), 2))
         for (x1, y1), (x2, y2) in zip(points, points[1:]):
             p.drawLine(x1, y1, x2, y2)
 
@@ -238,9 +250,9 @@ class TelemetryPlot(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#1a2333"))
+        painter.fillRect(self.rect(), QColor(theme_color('#1a2333')))
         title, unit = self.METRICS.get(self.metric, (self.metric, ""))
-        painter.setPen(QColor("#e9f0fb"))
+        painter.setPen(QColor(theme_color('#e9f0fb')))
         painter.setFont(QFont("Sans", 10, QFont.Weight.DemiBold))
         painter.drawText(14, 23, f"{title} · {unit}")
 
@@ -251,12 +263,12 @@ class TelemetryPlot(QWidget):
             if isinstance(value, (int, float)) and isinstance(seconds, (int, float)):
                 values.append((float(seconds), float(value)))
         if not values:
-            painter.setPen(QColor("#a1b4cf"))
+            painter.setPen(QColor(theme_color('#a1b4cf')))
             painter.setFont(QFont("Sans", 10))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Нет данных телеметрии для выбранного отчёта")
             return
         if len(values) == 1:
-            painter.setPen(QColor("#a1b4cf"))
+            painter.setPen(QColor(theme_color('#a1b4cf')))
             painter.drawText(14, 45, f"Одна точка: {values[0][1]:.2f} {unit}")
             return
 
@@ -280,9 +292,9 @@ class TelemetryPlot(QWidget):
             fraction = index / 4
             y = int(bottom - fraction * (bottom - top))
             tick = low + fraction * (high - low)
-            painter.setPen(QPen(QColor("#34465f"), 1))
+            painter.setPen(QPen(QColor(theme_color('#34465f')), 1))
             painter.drawLine(left, y, right, y)
-            painter.setPen(QColor("#a1b4cf"))
+            painter.setPen(QColor(theme_color('#a1b4cf')))
             painter.drawText(5, y + 4, f"{tick:.1f}")
 
         points = []
@@ -290,16 +302,16 @@ class TelemetryPlot(QWidget):
             x = left + (seconds - first_time) / span * (right - left)
             y = bottom - (value - low) / (high - low) * (bottom - top)
             points.append((int(x), int(y)))
-        painter.setPen(QPen(QColor("#69b6ff"), 2))
+        painter.setPen(QPen(QColor(theme_color('#69b6ff')), 2))
         for first, second in zip(points, points[1:]):
             painter.drawLine(first[0], first[1], second[0], second[1])
-        painter.setBrush(QColor("#69b6ff"))
+        painter.setBrush(QColor(theme_color('#69b6ff')))
         for x, y in (points[0], points[-1]):
             painter.drawEllipse(x - 3, y - 3, 6, 6)
-        painter.setPen(QColor("#a1b4cf"))
+        painter.setPen(QColor(theme_color('#a1b4cf')))
         painter.drawText(left, self.height() - 10, f"{first_time:.0f} с")
         painter.drawText(max(left + 5, right - 55), self.height() - 10, f"{last_time:.0f} с")
-        painter.setPen(QColor("#e9f0fb"))
+        painter.setPen(QColor(theme_color('#e9f0fb')))
         painter.drawText(right - 145, 23, f"последнее: {values[-1][1]:.2f} {unit}")
 
 
@@ -4065,10 +4077,18 @@ class Window(QMainWindow):
         self.career_job = None
         self.career_report = None
 
+        self._sidebar_preview = os.environ.get('AI_LAB_UI_PREVIEW') == '1'
+        self._view_preferences = QSettings('AI Model Lab Local', 'AI Model Lab UI')
+        self._theme_preference = ui_theme.normalize(self._view_preferences.value(ui_theme.SETTINGS_KEY))
+        self._applied_theme_preference = self._theme_preference
+        global _ACTIVE_THEME
+        rgb = QApplication.instance().palette().window().color().getRgb()[:3]
+        _ACTIVE_THEME = ui_theme.resolve(self._theme_preference, rgb) if self._sidebar_preview else 'dark'
+        self._applied_theme = _ACTIVE_THEME
         self.setWindowTitle(T('AI Model Lab — KDE · локальная лаборатория'))
         self.resize(1320, 900)
         self.setMinimumSize(980, 680)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(theme_css(STYLE))
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -4125,9 +4145,7 @@ class Window(QMainWindow):
         layout.addWidget(self.metrics_scroll)
 
         self.tabs = QTabWidget()
-        self._sidebar_preview = os.environ.get('AI_LAB_UI_PREVIEW') == '1'
         self._view_disclosures = []
-        self._view_preferences = QSettings('AI Model Lab Local', 'AI Model Lab UI')
         self._view_mode = ui_view_mode.normalize(self._view_preferences.value(ui_view_mode.SETTINGS_KEY))
         self.page_layout = QHBoxLayout()
         self.page_layout.setSpacing(16)
@@ -4155,6 +4173,7 @@ class Window(QMainWindow):
             self.tabs.addTab(self.tab_agents, T('Агенты'))
             self.build_navigation_preview()
             ui_routes.navigate(self, 'overview')
+            self.update_adaptive_layout()
 
         # Persistent build identity, visible even when the selected tab changes.
         footer = QHBoxLayout()
@@ -4219,13 +4238,13 @@ class Window(QMainWindow):
         self.navigation_panel.setObjectName('NavigationPreview')
         self.navigation_panel.setMinimumWidth(184)
         self.navigation_panel.setMaximumWidth(240)
-        self.navigation_panel.setStyleSheet('''
+        self.navigation_panel.setStyleSheet(theme_css('''
             QWidget#NavigationPreview { background:#1a2333; border:1px solid #33445d; border-radius:10px; }
             QListWidget#RouteList { background:#1a2333; border:none; outline:0; }
             QListWidget#RouteList::item { min-height:36px; padding:4px 8px; border-radius:6px; }
             QListWidget#RouteList::item:selected { background:#2a405c; color:#ffffff; }
             QListWidget#RouteList::item:focus { border:2px solid #62a9ff; }
-        ''')
+        '''))
         panel = QVBoxLayout(self.navigation_panel)
         panel.setContentsMargins(10, 12, 10, 12)
         panel.setSpacing(8)
@@ -4408,6 +4427,7 @@ class Window(QMainWindow):
         self.update_overview_visibility()
         if show_sidebar:
             self.sync_navigation()
+        self.update_adaptive_layout()
 
     def refresh_navigation(self, *_):
         labels = {key: T(label) for key, _, label in ui_routes.ROUTES}
@@ -5068,6 +5088,38 @@ class Window(QMainWindow):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self.show_from_tray()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_adaptive_layout()
+
+    def update_adaptive_layout(self):
+        if not getattr(self, '_sidebar_preview', False) or not hasattr(self, 'navigation_panel'):
+            return
+        sidebar = 0 if self.navigation_panel.isHidden() else max(184, min(240, self.navigation_panel.width())) + 16
+        available = max(0, self.width() - 36 - sidebar)
+        if hasattr(self, 'model_splitter'):
+            compact = ui_theme.compact(available, self._model_split_compact)
+            if compact != self._model_split_compact:
+                split = self.model_splitter
+                if compact:
+                    self._model_horizontal_sizes = split.sizes()
+                    split.setOrientation(Qt.Orientation.Vertical)
+                    self.model_split_content.setMinimumHeight(max(610, split.minimumSizeHint().height() + 24))
+                    split.setSizes([420, 420])
+                else:
+                    split.setOrientation(Qt.Orientation.Horizontal)
+                    self.model_split_content.setMinimumHeight(610)
+                    split.setSizes(self._model_horizontal_sizes)
+                self._model_split_compact = compact
+        if hasattr(self, 'lab_kpi_grid'):
+            columns = ui_theme.columns(available, self._lab_kpi_columns)
+            if columns != self._lab_kpi_columns:
+                for widget in self.lab_kpi_widgets:
+                    self.lab_kpi_grid.removeWidget(widget)
+                for index, widget in enumerate(self.lab_kpi_widgets):
+                    self.lab_kpi_grid.addWidget(widget, index // columns, index % columns)
+                self._lab_kpi_columns = columns
+
     def showEvent(self, event):
         super().showEvent(event)
         self.sync_monitor_activity()
@@ -5336,6 +5388,11 @@ class Window(QMainWindow):
         content.setMinimumHeight(610)
         l = QVBoxLayout(content)
         split = QSplitter(Qt.Orientation.Horizontal)
+        if self._sidebar_preview:
+            self.model_splitter = split
+            self.model_split_content = content
+            self._model_split_compact = False
+            self._model_horizontal_sizes = [680, 510]
         l.addWidget(split, 1)
         w.setWidget(content)
         left_wrap = QWidget(); left_layout = QVBoxLayout(left_wrap)
@@ -5490,7 +5547,7 @@ class Window(QMainWindow):
         f.addLayout(client_row)
         self.client_hint = QLabel(T('Выбор клиента сохраняется независимо от состояния модели'))
         self.client_hint.setWordWrap(True)
-        self.client_hint.setStyleSheet('color:#a1b4cf;font-size:11px;')
+        self.client_hint.setStyleSheet(theme_css('color:#a1b4cf;font-size:11px;'))
         f.addWidget(self.client_hint)
         self.model_network_btn = slim_btn(T('🌐 Клиент: интернет разрешён'),
                                           self.toggle_selected_client_network)
@@ -5867,7 +5924,7 @@ class Window(QMainWindow):
             root.setFlags((root.flags() | Qt.ItemFlag.ItemIsDropEnabled)
                           & ~Qt.ItemFlag.ItemIsDragEnabled)
             root.setForeground(1, QBrush(QColor(
-                '#ffd478' if folder == FAVORITES_FOLDER else '#9ac9ff')))
+                theme_color('#ffd478' if folder == FAVORITES_FOLDER else '#9ac9ff'))))
             self.tree.addTopLevelItem(root)
             for profile in profiles:
                 context = int(profile.get('context', 32768) or 32768)
@@ -5882,7 +5939,7 @@ class Window(QMainWindow):
                 item.setFlags((item.flags() | Qt.ItemFlag.ItemIsDragEnabled)
                               & ~Qt.ItemFlag.ItemIsDropEnabled)
                 if favorite:
-                    item.setForeground(0, QBrush(QColor('#ffd478')))
+                    item.setForeground(0, QBrush(QColor(theme_color('#ffd478'))))
                     item.setTextAlignment(0, Qt.AlignmentFlag.AlignCenter)
                 item.setToolTip(1, T('Папка: ') + (
                     T('Без папки') if actual_folder == model_folders.UNFILED
@@ -5926,7 +5983,7 @@ class Window(QMainWindow):
             except (ValueError, TypeError):
                 status, color = palette['invalid_profile']
             cells = ui_monitor.model_row_cells(
-                profile, state, status, color, auto=T('авто'), gpu_label=T('GPU: '),
+                profile, state, status, theme_color(color), auto=T('авто'), gpu_label=T('GPU: '),
                 actual_port_label=T('Фактический порт процесса'), profile_port_label=T('Порт профиля'))
             current[alias] = cells
             old = {} if force else previous.get(alias, {})
@@ -6119,11 +6176,13 @@ class Window(QMainWindow):
             pending = self.model_launch_cancel.is_set()
             label = T('Отмена запуска запрошена…') if pending else T('Отменить запуск STRATA')
             self.model_action_btn.setText(label + ' · ' + self.model_launch_alias)
-            self.model_action_btn.setStyleSheet('background:#63333b;border:1px solid #ae5364;font-weight:700;')
+            self.model_action_btn.setStyleSheet(theme_css('background:#63333b;border:1px solid #ae5364;font-weight:700;'))
             self.model_action_btn.setEnabled(not pending)
             return
         selected = self.selected_alias()
         if not selected:
+            self.model_action_btn.setText(T('Выберите модель'))
+            self.model_action_btn.setStyleSheet('')
             self.model_action_btn.setEnabled(False)
             return
         self.model_action_btn.setEnabled(True)
@@ -6156,7 +6215,7 @@ class Window(QMainWindow):
             p = self.selected_model_profile()
             text, style = (T(f"⚪ Запустить на GPU {p.get('gpu') or 'авто'} · :{p.get('port',8080)}") if self._model_expert else T('Запустить модель')), 'background:#245e9a;border:1px solid #438de1;'
         self.model_action_btn.setText(text)
-        self.model_action_btn.setStyleSheet(style + 'font-weight:700;')
+        self.model_action_btn.setStyleSheet(theme_css(style + 'font-weight:700;'))
 
     def cancel_model_launch(self):
         if self.model_launch_cancel is None:
@@ -7151,12 +7210,12 @@ class Window(QMainWindow):
                 else:
                     label, caption, color, enabled = T('○ Остановлен'), T('▶ Запустить'), '#a1b4cf', True
             lab.setText(label)
-            lab.setStyleSheet('color:' + color + ';')
+            lab.setStyleSheet('color:' + theme_color(color) + ';')
             button.setText(caption)
             button.setEnabled(enabled)
             if hasattr(self, 'service_open_buttons'):
                 self.service_open_buttons[sid].setEnabled(sid not in self.service_busy)
-            button.setStyleSheet('background:#63333b;border:1px solid #ae5364;' if 'Остановить' in caption or 'Stop' in caption else '')
+            button.setStyleSheet(theme_css('background:#63333b;border:1px solid #ae5364;' if 'Остановить' in caption or 'Stop' in caption else ''))
 
     def toggle_builtin_service(self, sid):
         if sid in self.service_busy:
@@ -8577,7 +8636,7 @@ class Window(QMainWindow):
 
         warning = QLabel(T('Модель может искажать текст, цифры и мелкие подписи. SVG диаграмм и схем обязательно проверяй вручную.'))
         warning.setWordWrap(True)
-        warning.setStyleSheet('color:#ffc578;')
+        warning.setStyleSheet(theme_css('color:#ffc578;'))
         layout.addWidget(warning)
 
         self.svg_status_label = QLabel(T('Готово к запуску. Проверь пути к модели и mmproj.'))
@@ -8847,6 +8906,10 @@ class Window(QMainWindow):
         cards.setHorizontalSpacing(8)
         cards.setVerticalSpacing(8)
         self.lab_kpi_labels = {}
+        if self._sidebar_preview:
+            self.lab_kpi_grid = cards
+            self.lab_kpi_widgets = []
+            self._lab_kpi_columns = 4
         card_specs = [
             ('generation', T('Генерация'), 'tok/s'),
             ('prompt', T('Обработка промпта'), 'tok/s'),
@@ -8862,13 +8925,15 @@ class Window(QMainWindow):
             card_layout = QVBoxLayout(card)
             value = QLabel('—')
             value.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            value.setStyleSheet('font-size:22px;font-weight:700;color:#e9f0fb;')
+            value.setStyleSheet(theme_css('font-size:22px;font-weight:700;color:#e9f0fb;'))
             sub = QLabel(unit)
             sub.setObjectName('Subheader')
             card_layout.addWidget(value)
             card_layout.addWidget(sub)
             self.lab_kpi_labels[key] = value
             cards.addWidget(card, index // 4, index % 4)
+            if self._sidebar_preview:
+                self.lab_kpi_widgets.append(card)
         layout.addLayout(cards)
 
         middle = QHBoxLayout()
@@ -9044,7 +9109,7 @@ class Window(QMainWindow):
                         color = COLORS['good']
                     else:
                         color = COLORS['bad']
-                    item.setForeground(QBrush(QColor(color)))
+                    item.setForeground(QBrush(QColor(theme_color(color))))
                 self.lab_history.setItem(row, column, item)
         self.lab_history.blockSignals(False)
         self.clear_lab_comparison_view()
@@ -9374,6 +9439,17 @@ class Window(QMainWindow):
     def profile_lookup(self, alias):
         return next((p for p in self.cfg.get('models',[]) if p.get('id') == alias), None)
 
+    def change_theme_preference(self, *_):
+        mode = ui_theme.normalize(self.theme_combo.currentData())
+        self._view_preferences.setValue(ui_theme.SETTINGS_KEY, mode)
+        self._view_preferences.sync()
+        if self._view_preferences.status() != QSettings.Status.NoError:
+            self.theme_status.setText(T('Не удалось сохранить тему интерфейса.'))
+            return
+        self._theme_preference = mode
+        self.theme_status.setText(T('Тема будет применена при следующем запуске.')
+                                  if mode != self._applied_theme_preference else T('Тема уже применена.'))
+
     def build_settings(self):
         w = QScrollArea()
         w.setWidgetResizable(True)
@@ -9382,6 +9458,19 @@ class Window(QMainWindow):
         w.setWidget(content)
         self.settings_scroll = w
         self.settings_wheel_guard = SettingsWheelGuard(w)
+        if self._sidebar_preview:
+            appearance = QGroupBox(T('Внешний вид'))
+            appearance_layout = QFormLayout(appearance)
+            self.theme_combo = QComboBox()
+            for mode, label in (('system', 'Системная тема'), ('dark', 'Тёмная тема'), ('light', 'Светлая тема')):
+                self.theme_combo.addItem(T(label), mode)
+            self.theme_combo.setCurrentIndex(self.theme_combo.findData(self._theme_preference))
+            self.theme_status = QLabel(T('Тема уже применена.'))
+            self.theme_status.setWordWrap(True)
+            appearance_layout.addRow(T('Цветовая тема'), self.theme_combo)
+            appearance_layout.addRow(self.theme_status)
+            self.theme_combo.currentIndexChanged.connect(self.change_theme_preference)
+            l.addWidget(appearance)
 
         common = QGroupBox(T('Общие настройки программы и хранение данных'))
         grid = QGridLayout(common)
