@@ -1,7 +1,7 @@
 """Conservative, read-only comparison of Benchmark v2 quality evidence."""
 
 SCORED = ('code_16384', 'logs', 'qa_logic_instructions', 'text_4096', 'tool_calling')
-CONCLUSIVE_KOTLIN = {'PASS', 'COMPILE_FAILED', 'RUNTIME_FAILED'}
+CONCLUSIVE_KOTLIN = {'PASS', 'RUNTIME_FAILED'}
 PROFILE_IDENTITY = ('path', 'match', 'mmproj', 'gpu', 'backend', 'sampling',
                     'jinja', 'reasoning_off', 'thinking_off', 'extra_args')
 
@@ -23,6 +23,8 @@ def compare(first, second):
         reasons.append('incomplete_run')
     if any(s.get('started_by_benchmark') is not True for s in (a, b)):
         reasons.append('reused_runtime')
+    if any(s.get('shutdown_status') not in ('stopped', 'already_stopped', 'already_exited') for s in (a, b)):
+        reasons.append('incomplete_run')
     ca, cb = (_dict(s.get('comparison_conditions')) for s in (a, b))
     required = ('runner_sha256', 'arguments', 'host', 'base_fingerprint')
     if any(not c.get(k) for c in (ca, cb) for k in required):
@@ -48,8 +50,10 @@ def compare(first, second):
     rows.append(('kotlin_di', left, right))
     if left not in CONCLUSIVE_KOTLIN or right not in CONCLUSIVE_KOTLIN:
         reasons.append('incomplete_quality')
-    elif ((left == 'PASS' and (ka.get('compiled') is not True or ka.get('runtime_passed') is not True))
-          or (right == 'PASS' and (kb.get('compiled') is not True or kb.get('runtime_passed') is not True))):
+    elif any(k.get('compiled') is not True or
+             (k.get('runtime_passed') is not (k['status'] == 'PASS')) or
+             k.get('runtime_status') != ('PASS' if k['status'] == 'PASS' else 'FAIL')
+             for k in (ka, kb)):
         reasons.append('incomplete_quality')
     directions = []
     if left in CONCLUSIVE_KOTLIN and right in CONCLUSIVE_KOTLIN:
