@@ -68,7 +68,7 @@
         "Испытание": "Benchmark",
         "Экземпляр модели": "Model instance",
         "Android-проект": "Android project",
-        "Обзор": "Browse",
+        "Обзор": "Overview",
         "Лимит времени, с": "Time limit, seconds",
         "Лимит инструментов Pi": "Pi tool-call budget",
         "▶ Запустить испытание": "▶ Run benchmark",
@@ -1187,6 +1187,19 @@
         "Поиск разделов": "Find sections",
         "Новая навигация · предварительная версия": "New navigation · preview",
         "Классическая навигация": "Classic navigation",
-        "Новая навигация": "New navigation"
+        "Новая навигация": "New navigation",
+        "Состояние моделей, оборудования и сервисов в одном месте.": "Models, hardware and services in one place.",
+        "Готовые управляемые модели": "Ready managed models",
+        "Оперативная память": "System memory",
+        "Видеокарты и VRAM": "GPUs and VRAM",
+        "Основные сервисы": "Core services",
+        "Быстрые переходы": "Quick navigation",
+        "Выбрать модель": "Select a model",
+        "Провести испытание": "Run a benchmark",
+        "Посмотреть отчёты": "View reports",
+        "Данные обновляются автоматически. Прочерк означает, что данные недоступны или устарели.": "Data refreshes automatically. A dash indicates unavailable or stale data.",
+        "Работает": "Running",
+        "Внешний процесс": "External process",
+        "Остановлен": "Stopped"
     }
 }
