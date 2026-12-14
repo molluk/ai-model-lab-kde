@@ -74,6 +74,7 @@ import model_switch
 import adaptive_resources
 import auto_tune
 import benchmark_experiments as experiments
+import experiment_library
 import dreamteam_integration
 import skill_optimization
 import pi_bridge_manager
@@ -6784,6 +6785,14 @@ class Window(QMainWindow):
         self.experiment_clear_button.setEnabled(False)
         self.experiment_save_button.setEnabled(False)
         layout.addLayout(buttons)
+        variants = QHBoxLayout()
+        self.experiment_variant_save = btn(T('Сохранить вариант'), self.save_experiment_variant)
+        self.experiment_variant_save.setToolTip(T('Сохранить черновик отдельно от основного профиля'))
+        self.experiment_variant_save.setEnabled(False)
+        variants.addWidget(self.experiment_variant_save)
+        variants.addWidget(btn(T('Загрузить вариант'), self.load_experiment_variant))
+        variants.addWidget(btn(T('Удалить вариант'), self.delete_experiment_variant))
+        layout.addLayout(variants)
         v2_layout.addWidget(self.experiment_group)
         self.bench_v2_models.currentItemChanged.connect(self.show_benchmark_experiment)
         self.experiment_group.setEnabled(False)
@@ -6968,9 +6977,9 @@ class Window(QMainWindow):
                 return item
         return None
 
-    def import_experiment_draft(self, alias, draft):
-        """Explicit transfer to the test editor, without touching models.json."""
-        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+    def import_experiment_draft(self, alias, draft, *, mark_for_run=True):
+        """Explicit restore to the test editor, without touching models.json."""
+        if self.experiment_busy():
             QMessageBox.warning(self, 'Benchmark v2', T('Сначала заверши текущий тест.'))
             return False
         profile = self.profile_lookup(alias)
@@ -6980,7 +6989,7 @@ class Window(QMainWindow):
         if self.experiment_model_item(alias) is None:
             QMessageBox.warning(self, 'Benchmark v2', T('Модель отсутствует в списке тестов.'))
             return False
-        existing = self._experiment_drafts.get(alias)
+        existing = json.loads(json.dumps(self._experiment_drafts.get(alias)))
         if existing and existing != draft:
             if QMessageBox.question(self, 'Benchmark v2',
                     T('Заменить текущий экспериментальный черновик? Основной профиль не изменится.')) != QMessageBox.StandardButton.Yes:
@@ -6990,14 +6999,16 @@ class Window(QMainWindow):
         item = self.experiment_model_item(alias)
         if (not profile or draft['base'] != experiments.fingerprint(profile) or item is None
                 or self._experiment_drafts.get(alias) != existing
-                or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)):
+                or self.experiment_busy()
+                or (not mark_for_run and self.benchmark_experiment_alias() != alias)):
             QMessageBox.warning(self, 'Benchmark v2', T('Состояние изменилось. Повтори перенос.'))
             return False
         self._experiment_drafts[alias] = draft
-        self.bench_v2_models.setCurrentItem(item)
-        item.setCheckState(Qt.CheckState.Checked)
+        if mark_for_run:
+            self.bench_v2_models.setCurrentItem(item)
+            item.setCheckState(Qt.CheckState.Checked)
+            self.tabs.setCurrentWidget(self.tab_tests)
         self.show_benchmark_experiment()
-        self.tabs.setCurrentWidget(self.tab_tests)
         self.set_message(T('Параметры перенесены в тесты. Основной профиль не изменён.'))
         return True
 
@@ -7027,6 +7038,7 @@ class Window(QMainWindow):
             self.experiment_label.setToolTip('')
             self.experiment_clear_button.setEnabled(False)
             self.experiment_save_button.setEnabled(False)
+            self.experiment_variant_save.setEnabled(False)
             for field in self.experiment_fields.values():
                 field.clear()
             return
@@ -7053,6 +7065,7 @@ class Window(QMainWindow):
         self.experiment_label.setToolTip(reason)
         self.experiment_clear_button.setEnabled(draft is not None)
         self.experiment_save_button.setEnabled(status == 'modified')
+        self.experiment_variant_save.setEnabled(status == 'modified')
 
     def edit_benchmark_experiment(self, key, value):
         alias = self.benchmark_experiment_alias()
@@ -7068,6 +7081,79 @@ class Window(QMainWindow):
     def clear_benchmark_experiment(self):
         self._experiment_drafts.pop(self.benchmark_experiment_alias(), None)
         self.show_benchmark_experiment()
+
+    def experiment_busy(self):
+        return self.benchmark_v2_active or bool(
+            self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)
+
+    def save_experiment_variant(self):
+        if self.experiment_busy():
+            return
+        alias = self.benchmark_experiment_alias()
+        if not alias:
+            return
+        try:
+            entry = self.benchmark_experiment_entries([alias]).get(alias)
+            if not entry:
+                return
+            original = json.loads(json.dumps(self._experiment_drafts.get(alias)))
+            name, ok = QInputDialog.getText(self, T('Сохранить вариант'), T('Название эксперимента'))
+            if not ok:
+                return
+            profile = self.profile_lookup(alias)
+            if (not profile or experiments.fingerprint(profile) != entry['base']
+                    or original != self._experiment_drafts.get(alias)
+                    or self.benchmark_experiment_alias() != alias or self.experiment_busy()):
+                raise ValueError(T('Состояние изменилось. Повтори сохранение.'))
+            experiment_library.save(core.DATA / 'experiment-variants.json', alias, name.strip(), entry)
+            self.set_message(T('Вариант сохранён. Основной профиль не изменён.'))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
+    def choose_experiment_variant(self, title):
+        alias = self.benchmark_experiment_alias()
+        profile = self.profile_lookup(alias) if alias else None
+        if not profile or self.experiment_busy():
+            return None
+        records = experiment_library.list_records(core.DATA / 'experiment-variants.json', alias)
+        if not records:
+            QMessageBox.information(self, title, T('Нет сохранённых вариантов для этой модели.'))
+            return None
+        base = experiments.fingerprint(profile)
+        labels = [str(i + 1) + '. ' + r['name'] +
+                  (' · ' + T('Устаревший профиль') if r['base'] != base else '')
+                  for i, r in enumerate(records)]
+        label, ok = QInputDialog.getItem(self, title, T('Выбери вариант'), labels, 0, False)
+        if not ok or self.benchmark_experiment_alias() != alias or self.experiment_busy():
+            return None
+        return records[labels.index(label)]
+
+    def load_experiment_variant(self):
+        try:
+            record = self.choose_experiment_variant(T('Загрузить вариант'))
+            if record is None:
+                return
+            alias = record['alias']
+            draft = experiments.draft_from_candidate(self.profile_lookup(alias), alias,
+                                                       record['base'], record['changes'])
+            self.import_experiment_draft(alias, draft, mark_for_run=False)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
+    def delete_experiment_variant(self):
+        try:
+            record = self.choose_experiment_variant(T('Удалить вариант'))
+            if record is None:
+                return
+            if QMessageBox.question(self, T('Удалить вариант'),
+                    record['name'] + '\n' + T('Удалить только сохранённый вариант?')) != QMessageBox.StandardButton.Yes:
+                return
+            if self.experiment_busy() or self.benchmark_experiment_alias() != record['alias']:
+                return
+            experiment_library.delete(core.DATA / 'experiment-variants.json', record)
+            self.set_message(T('Вариант удалён. Основной профиль не изменён.'))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, 'Benchmark v2', str(exc))
 
     def benchmark_experiment_entries(self, aliases):
         entries = {}
