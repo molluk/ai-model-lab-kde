@@ -1179,6 +1179,14 @@
         "Версия backend не подтверждена": "Backend version not confirmed",
         "Различаются backend": "Different backends",
         "Не завершены или несопоставимы проверки качества": "Incomplete or incomparable quality checks",
-        "Ресурсы и скорость (наблюдения, не оценка качества)": "Resources and speed (observations, not quality scores)"
+        "Ресурсы и скорость (наблюдения, не оценка качества)": "Resources and speed (observations, not quality scores)",
+        "Сервисы и агенты": "Services and agents",
+        "Медиа и инструменты": "Media and tools",
+        "Разделы": "Sections",
+        "Найти раздел…": "Find a section…",
+        "Поиск разделов": "Find sections",
+        "Новая навигация · предварительная версия": "New navigation · preview",
+        "Классическая навигация": "Classic navigation",
+        "Новая навигация": "New navigation"
     }
 }
