@@ -45,6 +45,7 @@ import ui_overview
 import ui_model_view
 import ui_agent_view
 import ui_team_view
+import ui_test_view
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -5072,8 +5073,10 @@ class Window(QMainWindow):
     def show_tab_from_tray(self, route):
         self.show_from_tray()
         ui_routes.navigate(self, route)
-        if route == 'tests' and self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
-            self.show_test_page('progress' if self.benchmark_v2_active else 'classic')
+        if route == 'tests':
+            self.show_test_page(ui_test_view.active_page(
+                bool(self.proc and self.proc.state() != QProcess.ProcessState.NotRunning),
+                self.benchmark_v2_active))
 
     def quit_from_tray(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
@@ -7335,6 +7338,11 @@ class Window(QMainWindow):
         select_row.addWidget(btn(T('Выбрать все модели'), self.select_all_benchmark_v2, slim=True))
         select_row.addWidget(btn(T('Снять все отметки'), self.clear_benchmark_v2_selection, slim=True))
         select_row.addStretch()
+        if self._sidebar_preview:
+            self.bench_v2_selection_count = QLabel('')
+            self.bench_v2_selection_count.setObjectName('Subheader')
+            select_row.addWidget(self.bench_v2_selection_count)
+            self.bench_v2_models.itemChanged.connect(self.update_benchmark_selection_count)
         v2_layout.addLayout(select_row)
         self.experiment_group = QGroupBox(T('Экспериментальные параметры модели'))
         layout = QVBoxLayout(self.experiment_group)
@@ -7444,6 +7452,8 @@ class Window(QMainWindow):
         advanced_fields.setVisible(False)
         advanced.toggled.connect(advanced_fields.setVisible)
         advanced_layout.addWidget(advanced_fields)
+        if self._sidebar_preview:
+            advanced.setToolTip(T('Если группа выключена, запуск использует стандартные расширенные параметры.'))
         v2_layout.addWidget(advanced)
         self.bench_v2_advanced_group = advanced
 
@@ -7582,8 +7592,8 @@ class Window(QMainWindow):
     def show_test_page(self, page):
         if not hasattr(self, 'test_workspace'):
             return
-        widget = {'prepare': self.test_prepare_page, 'progress': self.test_progress_page,
-                  'classic': self.test_classic_page}.get(page)
+        attribute = ui_test_view.PAGE_ATTRIBUTES.get(page)
+        widget = getattr(self, attribute, None) if attribute else None
         if widget is not None:
             self.test_workspace.setCurrentWidget(widget)
 
@@ -7876,19 +7886,36 @@ class Window(QMainWindow):
         if rows and widget.currentItem() is None:
             widget.setCurrentRow(0)
         widget.blockSignals(prior_block)
+        self.update_benchmark_selection_count()
         self.show_benchmark_experiment()
 
+    def selected_benchmark_aliases(self):
+        return ui_test_view.selected_aliases(
+            (item.data(Qt.ItemDataRole.UserRole), item.checkState() == Qt.CheckState.Checked)
+            for item in (self.bench_v2_models.item(i) for i in range(self.bench_v2_models.count())))
+
+    def update_benchmark_selection_count(self, *_):
+        if hasattr(self, 'bench_v2_selection_count'):
+            self.bench_v2_selection_count.setText(T('Отмечено для запуска: {count}').format(
+                count=len(self.selected_benchmark_aliases())))
+
+    def set_benchmark_selection(self, state):
+        widget = self.bench_v2_models
+        previous = widget.blockSignals(True)
+        try:
+            for index in range(widget.count()):
+                item = widget.item(index)
+                if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    item.setCheckState(state)
+        finally:
+            widget.blockSignals(previous)
+        self.update_benchmark_selection_count()
+
     def select_all_benchmark_v2(self):
-        for index in range(self.bench_v2_models.count()):
-            item = self.bench_v2_models.item(index)
-            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                item.setCheckState(Qt.CheckState.Checked)
+        self.set_benchmark_selection(Qt.CheckState.Checked)
 
     def clear_benchmark_v2_selection(self):
-        for index in range(self.bench_v2_models.count()):
-            item = self.bench_v2_models.item(index)
-            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                item.setCheckState(Qt.CheckState.Unchecked)
+        self.set_benchmark_selection(Qt.CheckState.Unchecked)
 
     def launch_benchmark_v2(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
@@ -7899,12 +7926,7 @@ class Window(QMainWindow):
             self._benchmark_profiles_poller.invalidate()
             self.refresh_benchmark_v2_profiles()
             return
-        selected = []
-        for index in range(self.bench_v2_models.count()):
-            item = self.bench_v2_models.item(index)
-            alias = item.data(Qt.ItemDataRole.UserRole)
-            if alias and item.checkState() == Qt.CheckState.Checked:
-                selected.append(str(alias))
+        selected = self.selected_benchmark_aliases()
         if not selected:
             QMessageBox.warning(self, T('Benchmark v2'), T('Отметь хотя бы одну модель для испытания.'))
             return
