@@ -4088,7 +4088,7 @@ class Window(QMainWindow):
         self.setWindowTitle(T('AI Model Lab — KDE · локальная лаборатория'))
         self.resize(1320, 900)
         self.setMinimumSize(980, 680)
-        self.setStyleSheet(theme_css(STYLE))
+        self.setStyleSheet(theme_css(STYLE + ('''\nQAbstractItemView { selection-color:#ffffff; selection-background-color:#2b6197; }\nQLineEdit,QTextEdit,QPlainTextEdit { selection-color:#ffffff; }\nQToolTip { background:#1a2333; color:#e9f0fb; border:1px solid #33445d; }\nQPushButton:checked { background:#2a405c; border:1px solid #62a9ff; }\nQPushButton:focus,QToolButton:focus { border:2px solid #62a9ff; }\n''' if self._sidebar_preview else '')))
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -5102,7 +5102,9 @@ class Window(QMainWindow):
             if compact != self._model_split_compact:
                 split = self.model_splitter
                 if compact:
-                    self._model_horizontal_sizes = split.sizes()
+                    sizes = split.sizes()
+                    if all(size > 0 for size in sizes):
+                        self._model_horizontal_sizes = sizes
                     split.setOrientation(Qt.Orientation.Vertical)
                     self.model_split_content.setMinimumHeight(max(610, split.minimumSizeHint().height() + 24))
                     split.setSizes([420, 420])
