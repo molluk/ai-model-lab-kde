@@ -982,7 +982,13 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     result={"alias":alias,"name":name,"status":"running","suites":{},"report_dir":str(folder),
             "profile":profile_snapshot,"backend":backend_info,
             "started_at":dt.datetime.now().astimezone().isoformat(),
-            "experiment":experiment}
+            "experiment":experiment,
+            "comparison_conditions":{
+                "runner_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                "arguments":{key:getattr(args,key) for key in
+                             (*DEFAULTS,"allow_network_deps","run_generated_code")},
+                "host":socket.gethostname(),
+                "base_fingerprint":experiment["base"] if experiment else experiments.fingerprint(profile)}}
     server=None
     metrics_before=None
     def tick(): sample_hardware(samples,str(profile.get("gpu") or ""),telemetry_start)
