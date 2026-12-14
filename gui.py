@@ -6954,6 +6954,59 @@ class Window(QMainWindow):
         self.refresh_benchmark_v2_profiles()
         return w
 
+    def experiment_model_item(self, alias):
+        for index in range(self.bench_v2_models.count()):
+            item = self.bench_v2_models.item(index)
+            if item.data(Qt.ItemDataRole.UserRole) == alias:
+                return item
+        return None
+
+    def import_experiment_draft(self, alias, draft):
+        """Explicit transfer to the test editor, without touching models.json."""
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            QMessageBox.warning(self, 'Benchmark v2', T('Сначала заверши текущий тест.'))
+            return False
+        profile = self.profile_lookup(alias)
+        if not profile or draft['base'] != experiments.fingerprint(profile):
+            QMessageBox.warning(self, 'Benchmark v2', T('Исходный профиль изменился — очисти черновик.'))
+            return False
+        if self.experiment_model_item(alias) is None:
+            QMessageBox.warning(self, 'Benchmark v2', T('Модель отсутствует в списке тестов.'))
+            return False
+        existing = self._experiment_drafts.get(alias)
+        if existing and existing != draft:
+            if QMessageBox.question(self, 'Benchmark v2',
+                    T('Заменить текущий экспериментальный черновик? Основной профиль не изменится.')) != QMessageBox.StandardButton.Yes:
+                return False
+        # Recheck after the nested confirmation event loop.
+        profile = self.profile_lookup(alias)
+        item = self.experiment_model_item(alias)
+        if (not profile or draft['base'] != experiments.fingerprint(profile) or item is None
+                or self._experiment_drafts.get(alias) != existing
+                or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)):
+            QMessageBox.warning(self, 'Benchmark v2', T('Состояние изменилось. Повтори перенос.'))
+            return False
+        self._experiment_drafts[alias] = draft
+        self.bench_v2_models.setCurrentItem(item)
+        item.setCheckState(Qt.CheckState.Checked)
+        self.show_benchmark_experiment()
+        self.tabs.setCurrentWidget(self.tab_tests)
+        self.set_message(T('Параметры перенесены в тесты. Основной профиль не изменён.'))
+        return True
+
+    def restore_lab_experiment(self):
+        records = self.selected_lab_records()
+        if len(records) != 1:
+            QMessageBox.information(self, 'Benchmark v2', T('Выбери одну запись экспериментального теста.'))
+            return
+        record = records[0]
+        alias = record.get('alias')
+        try:
+            draft = experiments.draft_from_report(self.profile_lookup(alias), record)
+            self.import_experiment_draft(alias, draft)
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
     def benchmark_experiment_alias(self):
         item = self.bench_v2_models.currentItem()
         return item.data(Qt.ItemDataRole.UserRole) if item else None
@@ -7982,6 +8035,7 @@ class Window(QMainWindow):
         history_layout.addWidget(self.lab_history)
         history_actions = QHBoxLayout()
         history_actions.addWidget(btn(T('⇄ Сравнить две записи'), self.compare_lab_records))
+        history_actions.addWidget(btn(T('Повторить эксперимент'), self.restore_lab_experiment))
         history_actions.addWidget(btn(T('Открыть папку выбранного отчёта'), self.open_lab_report))
         history_actions.addStretch()
         history_layout.addLayout(history_actions)
@@ -8178,6 +8232,8 @@ class Window(QMainWindow):
             lines.append(T('Все модели') if alias == '__all__' else T('Профиль не найден в models.json'))
 
         if record:
+            if summary.get('experiment'):
+                lines.append(T('Экспериментальный снимок, не текущий профиль.'))
             lines.extend([
                 '',
                 T('Последнее испытание: ') + self._lab_time(record.get('timestamp')),
@@ -9517,6 +9573,16 @@ class Window(QMainWindow):
             layout.addWidget(output, 1)
             row = QHBoxLayout()
             row.addWidget(btn(T('Копировать отчёт'), lambda: QApplication.clipboard().setText(output.toPlainText())))
+            def transfer():
+                try:
+                    draft = experiments.draft_from_candidate(self.profile_lookup(alias), result['alias'],
+                                                              result['base'], result['changes'])
+                    if self.import_experiment_draft(alias, draft):
+                        dialog.accept()
+                except (ValueError, TypeError, KeyError) as exc:
+                    QMessageBox.warning(dialog, 'AutoTune', str(exc))
+            if result['status'] == 'candidate' and result['changes']:
+                row.addWidget(btn(T('Перенести в тесты'), transfer, primary=True))
             row.addWidget(btn(T('Закрыть'), dialog.accept))
             layout.addLayout(row)
             dialog.exec()

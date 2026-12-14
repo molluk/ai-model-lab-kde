@@ -1134,5 +1134,14 @@
     "Эксперименты пока поддерживают только llama.cpp.": "Experiments currently support llama.cpp only.",
     "Сначала сохрани или отмени изменения в основном редакторе.": "Save or discard changes in the main editor first.",
     "Изменить основной профиль? Будет создана резервная копия. Работающий сервер не перезапускается.": "Update the main profile? A backup will be created. The running server will not restart.",
-    "Экспериментальные параметры применяются только к новому серверу. Останови основной экземпляр, если его порт занят. Основные профили не изменятся.": "Experimental settings apply only to a new server. Stop the main instance if its port is occupied. Main profiles will not change."
+    "Экспериментальные параметры применяются только к новому серверу. Останови основной экземпляр, если его порт занят. Основные профили не изменятся.": "Experimental settings apply only to a new server. Stop the main instance if its port is occupied. Main profiles will not change.",
+    "Сначала заверши текущий тест.": "Finish the current test first.",
+    "Модель отсутствует в списке тестов.": "Model is missing from the test list.",
+    "Заменить текущий экспериментальный черновик? Основной профиль не изменится.": "Replace the current experimental draft? The main profile will remain unchanged.",
+    "Состояние изменилось. Повтори перенос.": "State changed. Retry the transfer.",
+    "Параметры перенесены в тесты. Основной профиль не изменён.": "Settings transferred to tests. Main profile unchanged.",
+    "Выбери одну запись экспериментального теста.": "Select one experimental test record.",
+    "Повторить эксперимент": "Repeat experiment",
+    "Экспериментальный снимок, не текущий профиль.": "Experimental snapshot, not the current profile.",
+    "Перенести в тесты": "Transfer to tests"
 }

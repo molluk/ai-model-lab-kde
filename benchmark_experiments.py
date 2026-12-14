@@ -104,3 +104,35 @@ def prepare(profiles, experiments):
             raise ValueError('Empty experiment: ' + profile['id'])
         result.append(apply(profile, entry['changes']))
     return result
+
+
+def draft_from_candidate(profile, alias, base, changes):
+    """Import validated overrides, not a saved profile or an executable command."""
+    if not isinstance(profile, dict) or profile.get('id') != alias:
+        raise ValueError('Source model is missing or does not match')
+    if base != fingerprint(profile):
+        raise ValueError('Saved profile changed: ' + alias)
+    if not changes:
+        raise ValueError('No experimental changes to import')
+    candidate = apply(profile, changes)
+    fields = {key: display(candidate.get(key)) for key in FIELDS}
+    return {'base': base, 'fields': fields}
+
+
+def draft_from_report(profile, record):
+    """Restore only explicit overrides from a matching Benchmark v2 report."""
+    if not isinstance(record, dict) or record.get('kind') != 'benchmark_v2':
+        raise ValueError('Select a Benchmark v2 experiment report')
+    summary = record.get('summary')
+    if not isinstance(summary, dict) or summary.get('alias') != record.get('alias'):
+        raise ValueError('Report identity does not match')
+    entry = summary.get('experiment')
+    if not isinstance(entry, dict) or set(entry) != {'base', 'changes'}:
+        raise ValueError('Report has no explicit experiment')
+    draft = draft_from_candidate(profile, record['alias'], entry['base'], entry['changes'])
+    snapshot = summary.get('profile')
+    if not isinstance(snapshot, dict) or any(
+            key not in snapshot or type(snapshot[key]) is not type(value) or snapshot[key] != value
+            for key, value in entry['changes'].items()):
+        raise ValueError('Report parameters do not match experimental overrides')
+    return draft

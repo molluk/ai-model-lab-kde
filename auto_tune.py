@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from benchmark_experiments import fingerprint
 
 SOURCE = 'https://github.com/ggml-org/llama.cpp/tree/master/tools/fit-params'
 
@@ -38,6 +39,7 @@ def recommend(alias, *, context=8192, reserve_mib=2048):
     profile = multi.profile_by_id(alias)
     if not profile:
         raise ValueError('Model profile not found')
+    base = fingerprint(profile)
     backend = bm.resolve(profile=profile)
     if backend['kind'] != 'llama':
         raise ValueError('AutoTune v1 supports llama.cpp only; STRATA needs its own launch plan')
@@ -80,7 +82,7 @@ def recommend(alias, *, context=8192, reserve_mib=2048):
     if result.returncode:
         raise RuntimeError('llama-fit-params failed: ' + result.stderr[-2000:])
     plan = parse_fit(result.stdout, context)
-    plan.update(alias=alias, backend=backend['id'], gpu_uuid=gpu, model=str(path),
+    plan.update(alias=alias, base=base, backend=backend['id'], gpu_uuid=gpu, model=str(path),
                 reserve_mib=reserve_mib, source=SOURCE, tool=str(tool),
                 current={k: profile.get(k) for k in ('context', 'ngl', 'parallel', 'batch', 'ubatch')},
                 note='Projected fit only. No configuration written. RAM, actual launch and quality require local verification.')
