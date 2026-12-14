@@ -4326,9 +4326,9 @@ class Window(QMainWindow):
         model_text = '—' if running is None else str(len(running))
         if running:
             names = {p.get('id'): p.get('name') or p.get('id') for p in self.cfg.get('models', [])}
-            model_text += '\\n' + '\\n'.join(str(names.get(alias, alias)) for alias in running[:8])
+            model_text += '\n' + '\n'.join(str(names.get(alias, alias)) for alias in running[:8])
             if len(running) > 8:
-                model_text += '\\n…'
+                model_text += '\n…'
         ram = data['ram']
         ram_text = f'{ram[0]:.1f} / {ram[1]:.1f} GiB' if ram else '—'
         gpu_lines = []
@@ -4337,13 +4337,13 @@ class Window(QMainWindow):
             vram = f'{memory[0]/1024:.1f} / {memory[1]/1024:.1f} GiB' if memory else '—'
             util = f"{gpu['util']:.0f}%" if gpu['util'] is not None else '—'
             temp = f"{gpu['temp']:.0f} °C" if gpu['temp'] is not None else '—'
-            gpu_lines.append(f"GPU {gpu['index'] if gpu['index'] is not None else '—'} · {util} · {temp}\\nVRAM: {vram}")
+            gpu_lines.append(f"GPU {gpu['index'] if gpu['index'] is not None else '—'} · {util} · {temp}\nVRAM: {vram}")
         labels = {'running': T('Работает'), 'external': T('Внешний процесс'), 'stopped': T('Остановлен')}
-        services = '\\n'.join(f"{name}: {labels.get(data['services'].get(sid), '—')}"
+        services = '\n'.join(f"{name}: {labels.get(data['services'].get(sid), '—')}"
                              for sid, name in (('webui', 'Open WebUI'), ('office', 'Agent Office'),
                                                ('dreamteam', 'DreamTeam'), ('comfy', 'ComfyUI')))
         for key, value in (('running', model_text), ('ram', ram_text),
-                           ('gpus', '\\n'.join(gpu_lines) or '—'), ('services', services)):
+                           ('gpus', '\n'.join(gpu_lines) or '—'), ('services', services)):
             label = self.overview_labels[key]
             if label.text() != value:
                 label.setText(value)
