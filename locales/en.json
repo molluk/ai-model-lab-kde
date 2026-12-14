@@ -1246,6 +1246,15 @@
         "Библиотека Skills не проверена.": "Skills library not checked.",
         "Недоступен": "Unavailable",
         "Skills не назначены.": "No assigned skills.",
-        "Конфигурация могла измениться. Обновите состав.": "Configuration may have changed. Refresh the roster."
+        "Конфигурация могла измениться. Обновите состав.": "Configuration may have changed. Refresh the roster.",
+        "Создание и редактирование агентов — в каталоге. Состав команды — в конструкторе.": "Create and edit agents in the catalog. Configure team membership in Team Builder.",
+        "Лаборатория испытаний": "Benchmark laboratory",
+        "Подготовка Benchmark v2": "Benchmark v2 setup",
+        "Ход испытания": "Run progress",
+        "Одиночные тесты": "Single-model tests",
+        "Benchmark v2 — выполнение": "Benchmark v2 — execution",
+        "К подготовке": "Back to setup",
+        "Отмечено для запуска: {count}": "Checked for execution: {count}",
+        "Если группа выключена, запуск использует стандартные расширенные параметры.": "When this group is unchecked, the run uses the default advanced parameters."
     }
 }
