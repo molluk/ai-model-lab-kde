@@ -4069,6 +4069,7 @@ class Window(QMainWindow):
         layout.setSpacing(12)
 
         header = QHBoxLayout()
+        self.header_layout = header
         titles = QVBoxLayout()
         h = QLabel('AI Model Lab')
         h.setObjectName('Header')
@@ -4235,7 +4236,7 @@ class Window(QMainWindow):
         self.tabs.currentChanged.connect(self.sync_navigation)
         self.tabs.tabBar().hide()
         self.navigation_toggle = btn(T('Классическая навигация'), self.toggle_navigation_preview)
-        self.centralWidget().layout().itemAt(0).layout().addWidget(self.navigation_toggle)
+        self.header_layout.addWidget(self.navigation_toggle)
         self.navigation_shortcut = QAction(T('Поиск разделов'), self)
         self.navigation_shortcut.setShortcut('Ctrl+K')
         self.navigation_shortcut.triggered.connect(self.focus_navigation_search)
@@ -4329,6 +4330,8 @@ class Window(QMainWindow):
         old_geometry = self.geometry()
         new_window = Window()
         new_window.setGeometry(old_geometry)
+        if self._sidebar_preview and self.navigation_panel.isHidden():
+            new_window.toggle_navigation_preview()
         if alias:
             new_window.select_tree_alias(new_window.tree, alias)
             new_window.select_tree_alias(new_window.settings_tree, alias)
