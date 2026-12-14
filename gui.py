@@ -41,6 +41,7 @@ except ImportError:
 import core
 import ui_monitor
 import ui_routes
+import ui_overview
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -4138,7 +4139,10 @@ class Window(QMainWindow):
         self.tab_image_tools = self.build_image_tools()
         self.tabs.addTab(self.tab_image_tools, T('🖼 Инструменты'))
         if self._sidebar_preview:
+            self.tab_overview = self.build_overview()
+            self.tabs.addTab(self.tab_overview, T('Обзор'))
             self.build_navigation_preview()
+            ui_routes.navigate(self, 'overview')
 
         # Persistent build identity, visible even when the selected tab changes.
         footer = QHBoxLayout()
@@ -4234,6 +4238,7 @@ class Window(QMainWindow):
         panel.addWidget(note)
         self.page_layout.insertWidget(0, self.navigation_panel)
         self.tabs.currentChanged.connect(self.sync_navigation)
+        self.tabs.currentChanged.connect(self.update_overview_visibility)
         self.tabs.tabBar().hide()
         self.navigation_toggle = btn(T('Классическая навигация'), self.toggle_navigation_preview)
         self.header_layout.addWidget(self.navigation_toggle)
@@ -4242,6 +4247,106 @@ class Window(QMainWindow):
         self.navigation_shortcut.triggered.connect(self.focus_navigation_search)
         self.addAction(self.navigation_shortcut)
         self.refresh_navigation()
+
+    def build_overview(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+        title = QLabel(T('Обзор'))
+        title.setObjectName('Header')
+        layout.addWidget(title)
+        subtitle = QLabel(T('Состояние моделей, оборудования и сервисов в одном месте.'))
+        subtitle.setObjectName('Subheader')
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+
+        cards = QGridLayout()
+        cards.setSpacing(12)
+        self.overview_labels = {}
+        for index, (key, name) in enumerate((
+                ('running', T('Готовые управляемые модели')),
+                ('ram', T('Оперативная память')),
+                ('gpus', T('Видеокарты и VRAM')),
+                ('services', T('Основные сервисы')))):
+            card = QGroupBox(name)
+            body = QVBoxLayout(card)
+            value = QLabel('—')
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
+            value.setAccessibleName(name)
+            body.addWidget(value)
+            body.addStretch()
+            self.overview_labels[key] = value
+            cards.addWidget(card, index // 2, index % 2)
+        cards.setColumnStretch(0, 1)
+        cards.setColumnStretch(1, 1)
+        layout.addLayout(cards)
+
+        actions = QGroupBox(T('Быстрые переходы'))
+        grid = QGridLayout(actions)
+        for index, (route, label) in enumerate((
+                ('models', T('Выбрать модель')),
+                ('services', T('Сервисы и агенты')),
+                ('tests', T('Провести испытание')),
+                ('lab', T('Паспорта моделей')),
+                ('results', T('Посмотреть отчёты')),
+                ('media', T('Медиа и инструменты')))):
+            action = btn(label, lambda _checked=False, key=route: ui_routes.navigate(self, key),
+                         primary=route == 'models')
+            action.setMinimumHeight(36)
+            grid.addWidget(action, index // 2, index % 2)
+        layout.addWidget(actions)
+        hint = QLabel(T('Данные обновляются автоматически. Прочерк означает, что данные недоступны или устарели.'))
+        hint.setObjectName('Subheader')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch()
+        scroll.setWidget(page)
+        return scroll
+
+    def update_overview_visibility(self, *_):
+        if not hasattr(self, 'tab_overview'):
+            return
+        active = self.tabs.currentWidget() is self.tab_overview
+        self.metrics_scroll.setVisible(not active)
+        if active:
+            self.render_overview()
+
+    def render_overview(self):
+        if not hasattr(self, 'tab_overview') or self.tabs.currentWidget() is not self.tab_overview:
+            return
+        data = ui_overview.project(
+            self._monitor_snapshot, runtime_stale=bool(self._monitor_error or self._monitor_slow),
+            resource_errors=self._resource_errors, service_errors=self._service_monitor_errors,
+            service_stale=self._service_monitor_slow)
+        running = data['running']
+        model_text = '—' if running is None else str(len(running))
+        if running:
+            names = {p.get('id'): p.get('name') or p.get('id') for p in self.cfg.get('models', [])}
+            model_text += '\\n' + '\\n'.join(str(names.get(alias, alias)) for alias in running[:8])
+            if len(running) > 8:
+                model_text += '\\n…'
+        ram = data['ram']
+        ram_text = f'{ram[0]:.1f} / {ram[1]:.1f} GiB' if ram else '—'
+        gpu_lines = []
+        for gpu in data['gpus']:
+            memory = gpu['memory']
+            vram = f'{memory[0]/1024:.1f} / {memory[1]/1024:.1f} GiB' if memory else '—'
+            util = f"{gpu['util']:.0f}%" if gpu['util'] is not None else '—'
+            temp = f"{gpu['temp']:.0f} °C" if gpu['temp'] is not None else '—'
+            gpu_lines.append(f"GPU {gpu['index'] if gpu['index'] is not None else '—'} · {util} · {temp}\\nVRAM: {vram}")
+        labels = {'running': T('Работает'), 'external': T('Внешний процесс'), 'stopped': T('Остановлен')}
+        services = '\\n'.join(f"{name}: {labels.get(data['services'].get(sid), '—')}"
+                             for sid, name in (('webui', 'Open WebUI'), ('office', 'Agent Office'),
+                                               ('dreamteam', 'DreamTeam'), ('comfy', 'ComfyUI')))
+        for key, value in (('running', model_text), ('ram', ram_text),
+                           ('gpus', '\\n'.join(gpu_lines) or '—'), ('services', services)):
+            label = self.overview_labels[key]
+            if label.text() != value:
+                label.setText(value)
 
     def focus_navigation_search(self):
         if self.navigation_panel.isHidden():
@@ -4254,6 +4359,7 @@ class Window(QMainWindow):
         self.navigation_panel.setVisible(show_sidebar)
         self.tabs.tabBar().setVisible(not show_sidebar)
         self.navigation_toggle.setText(T('Классическая навигация' if show_sidebar else 'Новая навигация'))
+        self.update_overview_visibility()
         if show_sidebar:
             self.sync_navigation()
 
@@ -10140,6 +10246,7 @@ class Window(QMainWindow):
                 self._monitor_slow = True
                 self.status_label.setText(T('Мониторинг: медленный ответ, показаны прежние данные'))
                 self.refresh_model_action_button()
+                self.render_overview()
             return
         self._monitor_started = None
         self._monitor_slow = False
@@ -10149,6 +10256,7 @@ class Window(QMainWindow):
             self.status_label.setText(T('Мониторинг: ошибка обновления'))
             self.status_label.setToolTip(self._monitor_error)
             self.refresh_model_action_button()
+            self.render_overview()
             return
         snapshot = result["data"]
         errors = snapshot.pop("errors", {})
@@ -10159,6 +10267,7 @@ class Window(QMainWindow):
         self.status_label.setToolTip(T('Время опроса: ') + f"{result['elapsed']:.2f} s" +
                                      ("\n" + "\n".join(errors.values()) if errors else ""))
         self._gui_diagnostics.measure('gui.monitor.render', self.render_monitor_snapshot)
+        self.render_overview()
 
     def invalidate_service_snapshot(self, section):
         self._service_monitor.invalidate()
@@ -10194,6 +10303,7 @@ class Window(QMainWindow):
         measure = self._gui_diagnostics.measure
         measure('gui.services.builtin', self.update_builtin_services, self._monitor_snapshot.get('builtins', {}))
         measure('gui.services.custom', self.refresh_custom_services)
+        self.render_overview()
 
     def apply_process_usage(self):
         result = self._process_monitor.take()
@@ -10247,6 +10357,7 @@ class Window(QMainWindow):
             changed = True
         if changed:
             self._gui_diagnostics.measure('gui.resources.render', self.render_resource_snapshot)
+            self.render_overview()
 
     def render_resource_snapshot(self):
         snapshot = self._monitor_snapshot
