@@ -240,14 +240,22 @@ def plan_maintenance(config, *, roots=None, hardware=None):
         alias = str(profile.get("id", ""))
         path, status = _resolve(profile, config, roots, files)
         statuses.append({"id": alias, "state": status, "path": str(path or "")})
-        if path and path in owner:
-            suggestions.append({"id": alias, "reason":
-                                f"Дублирует GGUF профиля {owner[path]}", "type": "duplicate"})
-            # Same GGUF can intentionally have different contexts and clients.
-            kept.append(profile)
-            continue
         if path:
-            owner[path] = alias
+            # A single weights file can serve several intentional runtime profiles.
+            # Only byte-equivalent profile fields except ID qualify for deduplication;
+            # distinct ports, contexts, settings, folders and favorite flags survive.
+            signature = {k: v for k, v in profile.items() if k != "id"}
+            previous = owner.setdefault(path, [])
+            identical = next((p for p in previous
+                              if {k: v for k, v in p.items() if k != "id"} == signature), None)
+            previous.append(profile)
+            if identical is not None:
+                if not profile.get("favorite"):
+                    suggestions.append({"id": alias, "reason":
+                                        f"Совпадает со всеми настройками профиля {identical['id']}",
+                                        "type": "duplicate"})
+                kept.append(profile)
+                continue
         if status == "missing":
             suggestions.append({"id": alias, "reason": "Файл GGUF не найден", "type": "missing"})
             # Leave it unchanged unless user explicitly approves removal.
@@ -308,7 +316,7 @@ def apply_selection(report, *, remove_missing=False, remove_duplicates=False):
     if remove_duplicates:
         types.add("duplicate")
     ids = {item["id"] for item in report["suggested"] if item["type"] in types}
-    config["models"] = [p for p in config["models"] if p.get("id") not in ids]
+    config["models"] = [p for p in config["models"] if p.get("id") not in ids or p.get("favorite")]
     return config
 
 
