@@ -4129,7 +4129,7 @@ class Window(QMainWindow):
         self.career_job = None
         self.career_report = None
 
-        self._sidebar_preview = os.environ.get('AI_LAB_UI_PREVIEW') == '1'
+        self._sidebar_preview = os.environ.get('AI_LAB_UI_PREVIEW', '1') == '1'
         self._view_preferences = QSettings('AI Model Lab Local', 'AI Model Lab UI')
         self._theme_preference = ui_theme.normalize(self._view_preferences.value(ui_theme.SETTINGS_KEY))
         self._applied_theme_preference = self._theme_preference
@@ -4663,7 +4663,7 @@ class Window(QMainWindow):
             return
         try:
             plan = artifact_cleanup.preview(
-                core.ROOT, protected=self.protected_log_paths())
+                core.STATE_ROOT, protected=self.protected_log_paths())
         except Exception as exc:
             QMessageBox.warning(self, T('Очистка'), str(exc))
             return
@@ -4758,7 +4758,7 @@ class Window(QMainWindow):
         try:
             hours = int(self.settings_data.get(cache_scheduler.INTERVAL_KEY, 0) or 0)
             self.cache_auto_status.setText(
-                cache_scheduler.next_run_label(core.ROOT, hours) +
+                cache_scheduler.next_run_label(core.STATE_ROOT, hours) +
                 T('\nТаймер работает только при открытом AI Model Lab (в том числе в трее).'))
         except Exception as exc:
             self.cache_auto_status.setText(T('Расписание очистки недоступно: ') + str(exc))
@@ -4788,13 +4788,13 @@ class Window(QMainWindow):
             if hours == 0:
                 self.refresh_cache_schedule_label()
                 return
-            state = cache_scheduler.status(core.ROOT, hours)
+            state = cache_scheduler.status(core.STATE_ROOT, hours)
             if state['status'] == 'uninitialized':
-                cache_scheduler.configure(core.ROOT, hours)
+                cache_scheduler.configure(core.STATE_ROOT, hours)
             elif state['status'] == 'due' and not self.cache_cleanup_busy():
                 job = Worker(
                     lambda: json.dumps(cache_scheduler.run_due(
-                        core.ROOT, hours), ensure_ascii=False), self)
+                        core.STATE_ROOT, hours), ensure_ascii=False), self)
                 self.cache_job = job
                 self.jobs.append(job)
 
@@ -10827,7 +10827,7 @@ class Window(QMainWindow):
         core.atomic_json(core.SETTINGS, data)
         self.settings_data = data
         try:
-            cache_scheduler.configure(core.ROOT, int(data.get(cache_scheduler.INTERVAL_KEY, 0)),
+            cache_scheduler.configure(core.STATE_ROOT, int(data.get(cache_scheduler.INTERVAL_KEY, 0)),
                                      reset=(old_interval != data.get(cache_scheduler.INTERVAL_KEY, 0)))
         except Exception as exc:
             QMessageBox.warning(self, T('Расписание автоочистки'),
