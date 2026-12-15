@@ -9,6 +9,33 @@ INTS = {'context': (4096, 524288), 'ngl': (0, 999), 'parallel': (1, 64),
         'batch': (1, 65536), 'ubatch': (1, 65536), 'n_cpu_moe': (0, 999)}
 CACHE = {'f16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl'}
 FIELDS = (*INTS, 'cache_type_k', 'cache_type_v', 'no_kv_offload')
+STRATA_FIELDS = ('context', 'parallel', 'strata_kv', 'strata_ple', 'strata_mtp',
+                 'strata_effort', 'strata_vision', 'strata_loop', 'strata_vram_reserve',
+                 'strata_deterministic')
+ALL_FIELDS = tuple(dict.fromkeys((*FIELDS, *STRATA_FIELDS)))
+
+
+def native(profile):
+    return isinstance(profile.get('strata_launch'), dict)
+
+
+def fields_for(profile):
+    return STRATA_FIELDS if native(profile) else FIELDS
+
+
+def field_value(profile, key):
+    if key.startswith('strata_'):
+        import backend_manager
+        return backend_manager.strata_launch_settings(profile).get(key[7:])
+    return profile.get(key)
+
+
+def field_values(profile):
+    return {key: display(field_value(profile, key)) for key in fields_for(profile)}
+
+
+def changes_between(profile, candidate):
+    return parse_fields(profile, field_values(candidate))
 FLAGS = {'context': {'-c', '--ctx-size'}, 'ngl': {'-ngl', '--n-gpu-layers', '--gpu-layers'},
          'parallel': {'-np', '--parallel'}, 'batch': {'-b', '--batch-size'},
          'ubatch': {'-ub', '--ubatch-size'}, 'n_cpu_moe': {'--n-cpu-moe', '-ncmoe', '--cpu-moe'},
@@ -33,29 +60,45 @@ def parse_fields(profile, fields):
     """Blank means inherit; a typed 0 or false is not blank."""
     changes = {}
     for key, text in fields.items():
-        if key not in FIELDS or not isinstance(text, str):
+        if key not in fields_for(profile) or not isinstance(text, str):
             raise ValueError('Unknown experiment field: ' + str(key))
         text = text.strip()
         if not text:
             continue
-        if key in INTS:
+        if key in INTS or key == 'strata_vram_reserve':
             if not re.fullmatch(r'[0-9]{1,6}', text):
                 raise ValueError('Invalid integer: ' + key)
             value = int(text)
-        elif key == 'no_kv_offload':
+        elif key in ('no_kv_offload', 'strata_deterministic'):
             if text.lower() not in ('true', 'false'):
                 raise ValueError('Use true or false: ' + key)
             value = text.lower() == 'true'
         else:
             value = text
-        if key not in profile or value != profile[key] or type(value) is not type(profile[key]):
+        original = field_value(profile, key)
+        if value != original or type(value) is not type(original):
             changes[key] = value
     return changes
 
 
 def apply(profile, changes):
-    if not isinstance(changes, dict) or set(changes) - set(FIELDS):
+    if not isinstance(changes, dict) or set(changes) - set(fields_for(profile)):
         raise ValueError('Unsupported experiment fields')
+    if native(profile):
+        import backend_manager
+        candidate = copy.deepcopy(profile)
+        launch = copy.deepcopy(backend_manager.strata_launch_settings(profile))
+        for key, value in changes.items():
+            if key in ('context', 'parallel'):
+                low, high = INTS[key]
+                if type(value) is not int or not low <= value <= high:
+                    raise ValueError('Invalid experiment value: ' + key)
+                candidate[key] = value
+            else:
+                launch[key[7:]] = value
+        candidate['strata_launch'] = launch
+        backend_manager.strata_launch_settings(candidate)
+        return candidate
     for key, value in changes.items():
         if key in INTS:
             low, high = INTS[key]
@@ -115,7 +158,7 @@ def draft_from_candidate(profile, alias, base, changes):
     if not changes:
         raise ValueError('No experimental changes to import')
     candidate = apply(profile, changes)
-    fields = {key: display(candidate.get(key)) for key in FIELDS}
+    fields = field_values(candidate)
     return {'base': base, 'fields': fields}
 
 
@@ -132,7 +175,7 @@ def draft_from_report(profile, record):
     draft = draft_from_candidate(profile, record['alias'], entry['base'], entry['changes'])
     snapshot = summary.get('profile')
     if not isinstance(snapshot, dict) or any(
-            key not in snapshot or type(snapshot[key]) is not type(value) or snapshot[key] != value
+            type(field_value(snapshot, key)) is not type(value) or field_value(snapshot, key) != value
             for key, value in entry['changes'].items()):
         raise ValueError('Report parameters do not match experimental overrides')
     return draft
