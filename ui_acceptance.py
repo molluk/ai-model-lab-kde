@@ -98,6 +98,26 @@ def qt_child(mode):
                 assert ui_routes.navigate(window, route) == expected, route
                 if expected:
                     assert ui_routes.current_route(window) == route
+            # Force Qt's native paint path, not just QWidget construction.
+            assert ui_routes.navigate(window, 'lab')
+            window.lab_chart.set_samples([{'seconds': 0, 'gpu_percent': 15},
+                                          {'seconds': 1, 'gpu_percent': 75}], 'gpu_percent')
+            assert callable(window.lab_chart.metric), 'Qt paint-device method shadowed'
+            assert not window.lab_chart.grab().isNull()
+            window.graph_gpu.add(15)
+            window.graph_gpu.add(75)
+            assert not window.graph_gpu.grab().isNull()
+            app.processEvents()
+            assert ui_routes.navigate(window, 'models')
+            items = {item.data(0, gui.Qt.ItemDataRole.UserRole): item for item in window.iter_model_items()}
+            assert set(items) == {'test-a', 'test-b'}, 'profiles missing from model tree'
+            assert items['test-a'].parent().data(0, gui.FOLDER_ROLE) == gui.FAVORITES_FOLDER
+            assert items['test-a'].text(0) == '★'
+            assert window.model_logs_splitter.count() == 2
+            assert window.reports_splitter.count() == 2
+            window.populate_model_tree()
+            assert {item.data(0, gui.Qt.ItemDataRole.UserRole) for item in window.iter_model_items()} == set(items)
+            assert window.tree.topLevelItem(0).data(0, gui.FOLDER_ROLE) == gui.FAVORITES_FOLDER
             assert window.bench_v2_models.count() == 2
             window.select_all_benchmark_v2()
             assert len(window.selected_benchmark_aliases()) == 2
@@ -165,8 +185,8 @@ def qt_check(root=ROOT):
                 if not path.is_symlink():
                     shutil.copy2(path, fixture / path.name)
             shutil.copytree(root / 'locales', fixture / 'locales')
-            profile = {'id': 'test-a', 'name': 'Test A', 'path': 'fixture.gguf', 'context': 32768, 'port': 18080}
-            data = {'model_root': str(fixture), 'models': [profile, dict(profile, id='test-b', name='Test B', port=18081)]}
+            profile = {'id': 'test-a', 'name': 'Test A', 'path': 'fixture.gguf', 'context': 32768, 'port': 18080, 'favorite': True}
+            data = {'model_root': str(fixture), 'models': [profile, dict(profile, id='test-b', name='Test B', port=18081, favorite=False)]}
             (fixture / 'models.json').write_text(json.dumps(data), encoding='utf-8')
             (fixture / 'settings.json').write_text(json.dumps({'language': 'ru', 'logs_retention_days': 0, 'reports_retention_days': 0}), encoding='utf-8')
             (fixture / 'services.json').write_text('{"services": []}', encoding='utf-8')
