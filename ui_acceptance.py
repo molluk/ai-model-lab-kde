@@ -156,6 +156,18 @@ def qt_child(mode):
                 app.processEvents()
                 window.resize(1700, 1000)
                 app.processEvents()
+            # A separate process may update a profile after the GUI opened.
+            # The GUI must refuse a stale write, without replacing the on-disk favorite.
+            stale = json.loads(original)
+            external = json.loads(original)
+            external['models'][1]['favorite'] = True
+            try:
+                core.atomic_json(core.MODELS, external)
+                with patch.object(gui.QMessageBox, 'warning', return_value=None):
+                    assert not window.persist_profiles(stale)
+                assert core.config() == external
+            finally:
+                core.MODELS.write_bytes(original)
             assert core.MODELS.read_bytes() == original, 'model configuration changed'
             current_settings = core.settings()
             # Column width persistence is an independent UI preference.
