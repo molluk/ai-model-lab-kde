@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import stat
 
+import state_paths
+
 CATEGORIES = ("cache", "logs", "backups")
 CONFIG_NAMES = {"models.json", "settings.json", "services.json", "build_info.json"}
 
@@ -31,7 +33,9 @@ def _safe_base(root: Path) -> Path:
     resolved = root.resolve()
     if resolved == Path("/") or resolved == Path.home().resolve():
         raise ValueError("Отказ: слишком широкий каталог для удаления")
-    if not (resolved / "core.py").is_file() or not (resolved / "gui.py").is_file():
+    shared = (resolved == state_paths.state_root() and (resolved / state_paths.MARKER).is_file())
+    legacy = (resolved / "core.py").is_file() and (resolved / "gui.py").is_file()
+    if not (shared or legacy):
         raise ValueError("Не удалось подтвердить каталог установленного AI Model Lab")
     return resolved
 
