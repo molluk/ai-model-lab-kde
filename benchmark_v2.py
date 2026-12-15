@@ -512,8 +512,9 @@ def ensure_native_server(profile, backend, timeout):
     alias = 'bench-strata-' + uuid.uuid4().hex
     candidate = dict(profile, id=alias)
     port = multi.port_of(candidate)
-    # API identity is independent of the temporary local instance ID.
-    candidate['strata_api_model'] = profile.get('strata_api_model') or profile['id']
+    # Keep an explicit API model ID if configured. Otherwise the existing
+    # STRATA API identity verifier accepts a single unambiguous listed model.
+    deadline = NativeDeadline(timeout)
     try:
         with resource_scheduler._admission_lock():
             if STOP.is_set():
@@ -525,14 +526,14 @@ def ensure_native_server(profile, backend, timeout):
                    for st in multi.all_states().values()):
                 raise RuntimeError('Stop managed model runtimes before STRATA benchmark')
             multi._launch_strata_native(alias, candidate, backend, port, multi.gpu_of(candidate),
-                                        cancel_event=NativeDeadline(timeout))
+                                        cancel_event=deadline)
         state = multi.inspect(alias)
         identity = multi.stop_identity(state)
         if state.get('state') != 'running' or not identity or not state.get('api_model'):
             raise RuntimeError('STRATA benchmark runtime not confirmed ready')
-        if STOP.is_set():
+        if deadline.is_set():
             stop_native_benchmark(alias, identity, port)
-            raise RuntimeError('Benchmark cancelled')
+            raise RuntimeError('Benchmark cancelled or startup deadline exceeded')
         return {'port': port, 'props': {}, 'owned': True, 'process': None, 'command': None,
                 'log': state.get('engine_log') or state.get('log'),
                 'api_alias': state['api_model'], 'native_alias': alias, 'native_identity': identity,
@@ -1094,6 +1095,9 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                       port=server["port"],startup_s=round(time.monotonic()-telemetry_start,2),
                       actual_command=server["command"],server_log=server["log"])
         port=server["port"]; api_alias=server.get('api_alias',alias); result['api_alias']=api_alias
+        if server.get('native_alias'):
+            result['native_runtime_alias'] = server['native_alias']
+            result['native_runtime_identity'] = server['native_identity']
         metrics_before=read_server_metrics(port); budget_start=time.monotonic()
         def remaining(): return max(0,args.profile_budget-(time.monotonic()-budget_start))
         def execute(stage,label,limit,fn):
