@@ -11,8 +11,10 @@ import model_dashboard
 import benchmark_experiments as experiments
 import uuid
 import multi
+import resource_scheduler
 
 STOP = threading.Event()
+UNCONFIRMED_RUNTIME = threading.Event()
 OUT_LOCK = threading.Lock()
 CHILD_PID = None
 STAGES = ("startup", "warmup", "speed", "qa_logic_instructions", "kotlin_di",
@@ -369,6 +371,12 @@ def backend_snapshot(profile):
             "mtp_configuration_sources": [],
         }
     version = "не удалось определить"
+    if backend.get('kind') == 'strata-cli' and experiments.native(profile):
+        launch = backend_manager.strata_launch_settings(profile)
+        return {'id': backend['id'], 'name': backend['name'], 'server_bin': backend['server_bin'],
+                'version': 'STRATA CLI (see runtime log)', 'strata_launch': launch,
+                'mtp_configured': launch['mtp'] == 'on',
+                'mtp_configuration_sources': ['STRATA mtp=' + launch['mtp']]}
     if backend.get("kind") == "strata":
         return {"id": backend["id"], "name": backend["name"], "server_bin": backend["server_bin"],
                 "version": "STRATA (engine version in server log)", "mtp_configured": False,
@@ -479,10 +487,97 @@ def stop_owned(process):
         if CHILD_PID == process.pid: CHILD_PID = None
         return "killed_after_timeout"
 
+class NativeDeadline:
+    def __init__(self, timeout):
+        self.deadline = time.monotonic() + timeout
+
+    def is_set(self):
+        return STOP.is_set() or time.monotonic() >= self.deadline
+
+
+def stop_native_benchmark(alias, identity, port):
+    """Stop only the exact Control lease returned by this benchmark launch."""
+    if not identity:
+        raise RuntimeError('Missing benchmark runtime identity')
+    message = multi.stop(alias, expected_identity=identity)
+    state = multi.inspect(alias)
+    if (state.get('state') != 'stopped' or state.get('alive') or
+            multi.launch_reserved(state) or core.port_open(port)):
+        raise RuntimeError('STRATA shutdown not confirmed: ' + str(message))
+    return 'stopped'
+
+
+def ensure_native_server(profile, backend, timeout):
+    """Use a unique managed runtime record without creating a saved profile."""
+    alias = 'bench-strata-' + uuid.uuid4().hex
+    candidate = dict(profile, id=alias)
+    port = multi.port_of(candidate)
+    # Keep an explicit API model ID if configured. Otherwise the existing
+    # STRATA API identity verifier accepts a single unambiguous listed model.
+    deadline = NativeDeadline(timeout)
+    try:
+        with resource_scheduler._admission_lock():
+            if STOP.is_set():
+                raise RuntimeError('Benchmark cancelled before launch')
+            if core.port_open(port):
+                raise RuntimeError(f'STRATA benchmark requires free port {port}; existing server untouched')
+            # Avoid two loaded models contending for memory on the workstation.
+            if any(st.get('alive') or multi.launch_reserved(st) or st.get('validation_pending')
+                   for st in multi.all_states().values()):
+                raise RuntimeError('Stop managed model runtimes before STRATA benchmark')
+            multi._launch_strata_native(alias, candidate, backend, port, multi.gpu_of(candidate),
+                                        cancel_event=deadline)
+        state = multi.inspect(alias)
+        identity = multi.stop_identity(state)
+        if state.get('state') != 'running' or not identity or not state.get('api_model'):
+            raise RuntimeError('STRATA benchmark runtime not confirmed ready')
+        if deadline.is_set():
+            stop_native_benchmark(alias, identity, port)
+            raise RuntimeError('Benchmark cancelled or startup deadline exceeded')
+        return {'port': port, 'props': {}, 'owned': True, 'process': None, 'command': None,
+                'log': state.get('engine_log') or state.get('log'),
+                'api_alias': state['api_model'], 'native_alias': alias, 'native_identity': identity,
+                'native_pid': state.get('pid')}
+    except Exception as exc:
+        # A failed/cancelled detached launch may outlive its CLI. Keep its journal
+        # and do not run another model until the exact runtime is reconciled.
+        if multi.metadata(alias):
+            try:
+                state = multi.inspect(alias)
+                identity = multi.stop_identity(state)
+                if identity and state.get('state') == 'running':
+                    stop_native_benchmark(alias, identity, port)
+                elif state.get('state') != 'stopped':
+                    UNCONFIRMED_RUNTIME.set()
+            except Exception:
+                UNCONFIRMED_RUNTIME.set()
+        if UNCONFIRMED_RUNTIME.is_set():
+            raise RuntimeError(f'{exc}; check Runtime Recovery for {alias} before another launch') from exc
+        raise
+
+
+def shutdown_benchmark_server(server):
+    if not server:
+        return 'NOT_RUN'
+    if not server['owned']:
+        return 'reused_server_left_running'
+    if server.get('native_alias'):
+        try:
+            return stop_native_benchmark(server['native_alias'], server['native_identity'], server['port'])
+        except Exception as exc:
+            UNCONFIRMED_RUNTIME.set()
+            return 'UNCONFIRMED_RUNTIME: ' + str(exc)
+    return stop_owned(server['process'])
+
+
 def ensure_server(profile, timeout, *, experimental=False):
     global CHILD_PID
     alias, port = str(profile["id"]), int(profile.get("port", 8080))
     backend = backend_manager.resolve(profile=profile)
+    if backend.get('kind') == 'strata-cli':
+        if not experiments.native(profile):
+            raise ValueError('STRATA benchmark requires a native launch profile')
+        return ensure_native_server(profile, backend, timeout)
     if core.port_open(port):
         if experimental:
             raise RuntimeError(f'Experimental profile requires a free port {port}; existing server left untouched')
@@ -977,7 +1072,7 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     backend_info=backend_snapshot(profile)
     profile_fields=("context","port","gpu","backend","path","match","mmproj","ngl","n_cpu_moe",
                     "parallel","batch","ubatch","flash_attn","no_kv_offload","cache_type_k",
-                    "cache_type_v","jinja","reasoning_off","thinking_off","image_min_tokens","sampling","extra_args")
+                    "cache_type_v","jinja","reasoning_off","thinking_off","image_min_tokens","sampling","extra_args","strata_launch","strata_api_model")
     profile_snapshot={key:profile.get(key) for key in profile_fields}
     result={"alias":alias,"name":name,"status":"running","suites":{},"report_dir":str(folder),
             "profile":profile_snapshot,"backend":backend_info,
@@ -996,10 +1091,13 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
                             lambda:ensure_server(profile,args.startup_timeout,experimental=True) if experiment
                             else ensure_server(profile,args.startup_timeout),tick)
-        result.update(started_by_benchmark=server["owned"],pid=server["process"].pid if server["process"] else None,
+        result.update(started_by_benchmark=server["owned"],pid=server["process"].pid if server["process"] else server.get("native_pid"),
                       port=server["port"],startup_s=round(time.monotonic()-telemetry_start,2),
                       actual_command=server["command"],server_log=server["log"])
         port=server["port"]; api_alias=server.get('api_alias',alias); result['api_alias']=api_alias
+        if server.get('native_alias'):
+            result['native_runtime_alias'] = server['native_alias']
+            result['native_runtime_identity'] = server['native_identity']
         metrics_before=read_server_metrics(port); budget_start=time.monotonic()
         def remaining(): return max(0,args.profile_budget-(time.monotonic()-budget_start))
         def execute(stage,label,limit,fn):
@@ -1068,9 +1166,11 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
             "request_timings":speed_mtp,
             "server_metrics_delta":model_dashboard.speculative_delta(metrics_before,metrics_after),
         }
-        result["shutdown_status"]=progress.run(alias,"shutdown","Остановка сервера (если запущен бенчмарком)",30,
-                     lambda:stop_owned(server["process"]) if server and server["owned"] else
-                     ("reused_server_left_running" if server else "NOT_RUN"))
+        result["shutdown_status"]=progress.run(alias,"shutdown","Остановка сервера (если запущен бенчмарком)",330 if server and server.get('native_alias') else 30,
+                     lambda:shutdown_benchmark_server(server))
+        if UNCONFIRMED_RUNTIME.is_set():
+            result["status"] = "error"
+            result["error"] = result.get("error") or result["shutdown_status"]
         if not samples: tick()
         write_telemetry(folder/"telemetry.csv",samples)
         result["hardware"]=hardware_summary(samples); result["telemetry_samples"]=len(samples)
@@ -1122,8 +1222,10 @@ def main(argv=None):
         overrides = json.loads(args.experimental_overrides)
         profiles = experiments.prepare(profiles, overrides)
         for profile in profiles:
-            if profile['id'] in overrides and backend_manager.resolve(profile=profile)['kind'] != 'llama':
-                raise ValueError('Experiments currently support llama.cpp only')
+            if profile['id'] in overrides:
+                kind = backend_manager.resolve(profile=profile)['kind']
+                if kind != 'llama' and not (kind == 'strata-cli' and experiments.native(profile)):
+                    raise ValueError('Experiments require llama.cpp or native STRATA launch')
     except (ValueError, TypeError, KeyError, OSError) as exc:
         print('Experimental settings: ' + str(exc), file=sys.stderr)
         return 2
@@ -1133,7 +1235,7 @@ def main(argv=None):
     log(f"Benchmark v2: {len(profiles)} моделей; бюджет профиля {args.profile_budget} с; Kotlin + DI {args.di_timeout} с.")
     results=[]
     for i,profile in enumerate(profiles,1):
-        if STOP.is_set(): break
+        if STOP.is_set() or UNCONFIRMED_RUNTIME.is_set(): break
         alias=str(profile.get("id") or "")
         progress.begin_model(alias,profile.get("name") or alias,index=i,total=len(profiles))
         log(f"[{i}/{len(profiles)}] {profile.get('name') or profile.get('id')}")

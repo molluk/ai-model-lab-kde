@@ -1,5 +1,7 @@
-"""Read-only baseline fitting for a local llama.cpp model (no server launch)."""
+"""Read-only llama.cpp fitting and STRATA native launch-plan screening."""
+import copy
 import json
+import uuid
 import os
 import re
 import subprocess
@@ -26,23 +28,76 @@ def parse_fit(stdout, context):
                                              'parallel': 1, 'batch': 256, 'ubatch': 128})
 
 
+def strata_candidates(profile, *, context, reserve_mib):
+    """Vary one setting at a time around the saved native profile."""
+    import backend_manager as bm
+    if type(context) is not int or not 4096 <= context <= min(524288, int(profile['context'])):
+        raise ValueError('STRATA context must not exceed the saved profile')
+    if type(reserve_mib) is not int or not 1024 <= reserve_mib <= 16384:
+        raise ValueError('VRAM reserve must be 1024–16384 MiB')
+    if not isinstance(profile.get('strata_launch'), dict):
+        raise ValueError('STRATA AutoTune requires a native launch profile')
+    baseline = copy.deepcopy(profile)
+    baseline['context'] = context
+    baseline['strata_launch'] = copy.deepcopy(bm.strata_launch_settings(profile))
+    baseline['strata_launch']['vram_reserve'] = reserve_mib
+    rows = [('baseline', baseline)]
+    for key, value, name in (('kv', 'int8', 'kv-int8'), ('mtp', 'on', 'mtp-on')):
+        if baseline['strata_launch'][key] != value:
+            candidate = copy.deepcopy(baseline)
+            candidate['strata_launch'][key] = value
+            rows.append((name, candidate))
+    if context > 32768:
+        candidate = copy.deepcopy(baseline)
+        candidate['context'] = max(32768, context // 2)
+        rows.append(('half-context', candidate))
+    return rows
+
+
+def recommend_strata(profile, backend, *, context, reserve_mib):
+    """Use the same verified --plan path as actual native launches; never launch."""
+    import backend_manager as bm
+    candidates = []
+    base = fingerprint(profile)
+    for name, candidate in strata_candidates(profile, context=context, reserve_mib=reserve_mib):
+        launch = candidate['strata_launch']
+        row = {'name': name, 'context': candidate['context'], 'kv': launch['kv'],
+               'ple': launch['ple'], 'mtp': launch['mtp'], 'effort': launch['effort'],
+               'vision': launch['vision'], 'vram_reserve': launch['vram_reserve'],
+               'profile': candidate}
+        try:
+            preset = 'lab-' + uuid.uuid4().hex
+            args = bm.strata_launch_args(candidate, preset)
+            row['plan'] = bm.strata_launch_preflight(backend, args, 'launch-' + preset)
+            row['status'] = 'plan_confirmed'
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            row['status'] = 'plan_rejected'
+            row['error'] = str(exc)
+        candidates.append(row)
+    return {'status': 'strata_plan', 'alias': profile['id'], 'base': base,
+            'backend': backend['id'], 'changes': None, 'current': {},
+            'candidates': candidates, 'note': 'Read-only launch plans only; no server start, no downloads, no profile writes. Actual VRAM, speed and quality are not measured.'}
+
+
 def recommend(alias, *, context=8192, reserve_mib=2048):
     import backend_manager as bm
     import core
     import multi
 
-    if type(context) is not int or not 4096 <= context <= 32768:
-        raise ValueError('Baseline context must be 4096–32768')
-    if type(reserve_mib) is not int or not 1024 <= reserve_mib <= 16384:
-        raise ValueError('VRAM reserve must be 1024–16384 MiB')
     multi.validate_alias(alias)
     profile = multi.profile_by_id(alias)
     if not profile:
         raise ValueError('Model profile not found')
     base = fingerprint(profile)
     backend = bm.resolve(profile=profile)
+    if backend['kind'] == 'strata-cli':
+        return recommend_strata(profile, backend, context=context, reserve_mib=reserve_mib)
     if backend['kind'] != 'llama':
-        raise ValueError('AutoTune v1 supports llama.cpp only; STRATA needs its own launch plan')
+        raise ValueError('Use a native STRATA launch profile or llama.cpp')
+    if type(context) is not int or not 4096 <= context <= 32768:
+        raise ValueError('Baseline context must be 4096–32768')
+    if type(reserve_mib) is not int or not 1024 <= reserve_mib <= 16384:
+        raise ValueError('VRAM reserve must be 1024–16384 MiB')
     if profile.get('extra_args') or profile.get('mmproj') or profile.get('n_cpu_moe'):
         raise ValueError('AutoTune v1 does not fit custom arguments, vision or explicit MoE offload')
     if context > int(profile['context']):

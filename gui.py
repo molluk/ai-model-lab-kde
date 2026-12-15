@@ -2,6 +2,8 @@
 """AI Model Lab KDE — Qt6 frontend for standalone local AI laboratory."""
 from __future__ import annotations
 import json
+import math
+import os
 import codecs
 import sys
 import shutil
@@ -12,8 +14,8 @@ from pathlib import Path
 from collections import deque
 
 try:
-    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QProcessEnvironment, QPoint, QObject, QEvent
-    from PySide6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
+    from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QProcessEnvironment, QPoint, QObject, QEvent, QSettings
+    from PySide6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush, QPainterPath, QLinearGradient
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
         QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
@@ -24,8 +26,8 @@ try:
     from PySide6.QtCore import QUrl
 except ImportError:
     try:
-        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QProcessEnvironment, QUrl, QPoint, QObject, QEvent
-        from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
+        from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QProcessEnvironment, QUrl, QPoint, QObject, QEvent, QSettings
+        from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush, QPainterPath, QLinearGradient
         from PyQt6.QtWidgets import (
             QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
             QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
@@ -39,6 +41,16 @@ except ImportError:
 
 import core
 import ui_monitor
+import ui_routes
+import ui_overview
+import ui_model_view
+import ui_agent_view
+import ui_team_view
+import ui_test_view
+import ui_compare_view
+import ui_service_view
+import ui_view_mode
+import ui_theme
 from gui_diagnostics import GuiDiagnostics
 from gui_load import GuiLoadPlan
 from model_details import ModelDetailsCache
@@ -118,6 +130,17 @@ QScrollBar::handle:horizontal {{ background:#536983;border-radius:4px; }}
 '''
 
 
+_ACTIVE_THEME = 'dark'
+
+
+def theme_color(value):
+    return ui_theme.color(value, _ACTIVE_THEME)
+
+
+def theme_css(value):
+    return ui_theme.stylesheet(value, _ACTIVE_THEME)
+
+
 def btn(text, callback, primary=False, danger=False, slim=False):
     b = QPushButton(text)
     names = []
@@ -163,44 +186,96 @@ class Worker(QThread):
             self.failed.emit(f'{type(exc).__name__}: {exc}')
 
 
+def panel_splitter(parent, key, widgets, sizes, orientation=Qt.Orientation.Vertical):
+    """Resizable independent panes; store only UI preferences, not model config."""
+    splitter = QSplitter(orientation, parent)
+    splitter.setObjectName(key)
+    splitter.setChildrenCollapsible(False)
+    splitter.setHandleWidth(8)
+    splitter.setStyleSheet(theme_css('QSplitter::handle { background:#384e68; } QSplitter::handle:hover { background:#69b6ff; }'))
+    for widget in widgets:
+        splitter.addWidget(widget)
+    splitter.setSizes(sizes)
+    prefs = QSettings('AI Model Lab Local', 'AI Model Lab UI')
+    stored = prefs.value('splitters/' + key)
+    if stored is not None:
+        splitter.restoreState(stored)
+    splitter.splitterMoved.connect(lambda *_: prefs.setValue('splitters/' + key, splitter.saveState()))
+    return splitter
+
+
 class Sparkline(QWidget):
+    """Bounded live history; painting never polls the hardware."""
+    COLORS = {'GPU': '#63d6ac', 'VRAM': '#e58f9b', 'RAM': '#b99aff', 'GPU °C': '#ffc578', 'GPU W': '#62a9ff'}
+
     def __init__(self, title, unit, max_value=None):
         super().__init__()
         self.title = title
         self.unit = unit
         self.maximum = max_value
         self.samples = deque(maxlen=60)
-        self.setMinimumSize(185, 100)
-        self.setMaximumHeight(132)
+        self.setMinimumSize(185, 110)
+        self.setMaximumHeight(150)
 
     def add(self, value):
         if value is not None:
-            self.samples.append(float(value))
-            self.update()
+            try:
+                value = float(value)
+            except (ValueError, TypeError):
+                return
+            if math.isfinite(value) and value >= 0:
+                self.samples.append(value)
+                self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor('#1a2333'))
-        p.setPen(QColor('#aec4df'))
+        p.fillRect(self.rect(), QColor(theme_color('#1a2333')))
+        accent = QColor(theme_color(self.COLORS.get(self.title, '#69b6ff')))
+        muted = QColor(theme_color('#aec4df'))
+        p.setPen(muted)
         p.setFont(QFont('Sans', 9))
-        text = '—' if not self.samples else f'{self.samples[-1]:.1f} {self.unit}'
-        p.drawText(12, 19, f'{self.title}  {text}')
-        left, top, right, bottom = 13, 35, self.width() - 13, self.height() - 14
-        p.setPen(QPen(QColor('#384e68'), 1))
-        p.drawLine(left, bottom, right, bottom)
+        p.drawText(12, 19, self.title)
         values = list(self.samples)
-        if len(values) < 2:
+        value = '—' if not values else f'{values[-1]:.1f} {self.unit}'
+        p.setFont(QFont('Sans', 10, QFont.Weight.DemiBold))
+        p.setPen(accent)
+        p.drawText(self.width() - 12 - p.fontMetrics().horizontalAdvance(value), 19, value)
+        left, top, right, bottom = 36, 35, self.width() - 12, self.height() - 17
+        vmax = max(self.maximum or (max(values) * 1.12 if values else 1), 0.1)
+        p.setFont(QFont('Sans', 8))
+        for fraction in (0, .5, 1):
+            y = int(bottom - fraction * (bottom - top))
+            p.setPen(QPen(QColor(theme_color('#384e68')), 1, Qt.PenStyle.DotLine))
+            p.drawLine(left, y, right, y)
+            p.setPen(muted)
+            p.drawText(4, y + 3, f'{fraction * vmax:g}')
+        if not values:
+            p.drawText(left + 6, top + 15, '—')
             return
-        vmax = max(self.maximum or max(values) * 1.12, 0.1)
-        points = []
-        for i, v in enumerate(values):
-            x = left + (right - left) * i / max(59, len(values) - 1)
-            y = bottom - min(v / vmax, 1) * (bottom - top)
-            points.append((int(x), int(y)))
-        p.setPen(QPen(QColor('#69b6ff'), 2))
-        for (x1, y1), (x2, y2) in zip(points, points[1:]):
-            p.drawLine(x1, y1, x2, y2)
+        points = [(right - (right - left) * (len(values)-1-i) / max(1, self.samples.maxlen-1),
+                   bottom - min(v / vmax, 1) * (bottom - top))
+                  for i, v in enumerate(values)]
+        line = QPainterPath()
+        line.moveTo(*points[0])
+        for point in points[1:]:
+            line.lineTo(*point)
+        area = QPainterPath(line)
+        area.lineTo(points[-1][0], bottom)
+        area.lineTo(points[0][0], bottom)
+        area.closeSubpath()
+        gradient = QLinearGradient(0, top, 0, bottom)
+        upper = QColor(accent)
+        upper.setAlpha(82)
+        lower = QColor(accent)
+        lower.setAlpha(4)
+        gradient.setColorAt(0, upper)
+        gradient.setColorAt(1, lower)
+        p.fillPath(area, QBrush(gradient))
+        p.setPen(QPen(accent, 2))
+        p.drawPath(line)
+        p.setBrush(accent)
+        p.drawEllipse(int(points[-1][0])-2, int(points[-1][1])-2, 5, 5)
 
 
 class TelemetryPlot(QWidget):
@@ -216,37 +291,37 @@ class TelemetryPlot(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.samples = []
-        self.metric = "gpu_percent"
+        self._selected_metric = "gpu_percent"
         self.setMinimumSize(420, 210)
 
     def set_samples(self, samples, metric=None):
         self.samples = list(samples or [])
         if metric in self.METRICS:
-            self.metric = metric
+            self._selected_metric = metric
         self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#1a2333"))
-        title, unit = self.METRICS.get(self.metric, (self.metric, ""))
-        painter.setPen(QColor("#e9f0fb"))
+        painter.fillRect(self.rect(), QColor(theme_color('#1a2333')))
+        title, unit = self.METRICS.get(self._selected_metric, (self._selected_metric, ""))
+        painter.setPen(QColor(theme_color('#e9f0fb')))
         painter.setFont(QFont("Sans", 10, QFont.Weight.DemiBold))
         painter.drawText(14, 23, f"{title} · {unit}")
 
         values = []
         for row in self.samples:
-            value = row.get(self.metric)
+            value = row.get(self._selected_metric)
             seconds = row.get("seconds")
             if isinstance(value, (int, float)) and isinstance(seconds, (int, float)):
                 values.append((float(seconds), float(value)))
         if not values:
-            painter.setPen(QColor("#a1b4cf"))
+            painter.setPen(QColor(theme_color('#a1b4cf')))
             painter.setFont(QFont("Sans", 10))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Нет данных телеметрии для выбранного отчёта")
             return
         if len(values) == 1:
-            painter.setPen(QColor("#a1b4cf"))
+            painter.setPen(QColor(theme_color('#a1b4cf')))
             painter.drawText(14, 45, f"Одна точка: {values[0][1]:.2f} {unit}")
             return
 
@@ -270,9 +345,9 @@ class TelemetryPlot(QWidget):
             fraction = index / 4
             y = int(bottom - fraction * (bottom - top))
             tick = low + fraction * (high - low)
-            painter.setPen(QPen(QColor("#34465f"), 1))
+            painter.setPen(QPen(QColor(theme_color('#34465f')), 1))
             painter.drawLine(left, y, right, y)
-            painter.setPen(QColor("#a1b4cf"))
+            painter.setPen(QColor(theme_color('#a1b4cf')))
             painter.drawText(5, y + 4, f"{tick:.1f}")
 
         points = []
@@ -280,16 +355,16 @@ class TelemetryPlot(QWidget):
             x = left + (seconds - first_time) / span * (right - left)
             y = bottom - (value - low) / (high - low) * (bottom - top)
             points.append((int(x), int(y)))
-        painter.setPen(QPen(QColor("#69b6ff"), 2))
+        painter.setPen(QPen(QColor(theme_color('#69b6ff')), 2))
         for first, second in zip(points, points[1:]):
             painter.drawLine(first[0], first[1], second[0], second[1])
-        painter.setBrush(QColor("#69b6ff"))
+        painter.setBrush(QColor(theme_color('#69b6ff')))
         for x, y in (points[0], points[-1]):
             painter.drawEllipse(x - 3, y - 3, 6, 6)
-        painter.setPen(QColor("#a1b4cf"))
+        painter.setPen(QColor(theme_color('#a1b4cf')))
         painter.drawText(left, self.height() - 10, f"{first_time:.0f} с")
         painter.drawText(max(left + 5, right - 55), self.height() - 10, f"{last_time:.0f} с")
-        painter.setPen(QColor("#e9f0fb"))
+        painter.setPen(QColor(theme_color('#e9f0fb')))
         painter.drawText(right - 145, 23, f"последнее: {values[-1][1]:.2f} {unit}")
 
 
@@ -395,11 +470,11 @@ class SkillManagerDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setPlaceholderText('SKILL.md')
-        layout.addWidget(self.preview, 3)
+        self.content_splitter = panel_splitter(self, 'SkillManagerDialog', (self.table, self.preview), (240, 360))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         actions = QVBoxLayout(self.actions)
         for specs in [
@@ -811,10 +886,10 @@ class AgentCatalogDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 3)
+        self.content_splitter = panel_splitter(self, 'AgentCatalogDialog', (self.table, self.preview), (240, 360))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         buttons = QVBoxLayout(self.actions)
         for specs in [
@@ -1683,16 +1758,15 @@ class AgentAnalyticsDialog(QDialog):
                                               T('Обрезанные'), T('Токены вход'), T('Токены выход'), T('Время, с')])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.table, 2)
         self.pairs = QTableWidget(0, 7)
         self.pairs.setHorizontalHeaderLabels([T('Роль'), T('Базовый вариант'), T('Сравниваемый вариант'),
                                               T('Парные задачи'), T('Улучшения'), T('Регрессии'), T('Без изменений')])
         self.pairs.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.pairs.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.pairs, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 1)
+        self.content_splitter = panel_splitter(self, 'AgentAnalyticsDialog', (self.table, self.pairs, self.preview), (240, 240, 120))
+        layout.addWidget(self.content_splitter, 1)
         row = QHBoxLayout()
         self.copy_button = slim_btn(T('Копировать аналитику'), self.copy)
         self.copy_button.setEnabled(False)
@@ -2307,10 +2381,10 @@ class CareerDashboardDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 2)
+        self.content_splitter = panel_splitter(self, 'CareerDashboardDialog', (self.table, self.preview), (240, 240))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         buttons = QVBoxLayout(self.actions)
         for specs in [
@@ -2994,10 +3068,10 @@ class ContextBudgetDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 3)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 2)
+        self.content_splitter = panel_splitter(self, 'ContextBudgetDialog', (self.table, self.preview), (360, 240))
+        layout.addWidget(self.content_splitter, 1)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -3562,10 +3636,10 @@ class TeamBuilderDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, 5):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 3)
+        self.content_splitter = panel_splitter(self, 'TeamBuilderDialog', (self.table, self.preview), (240, 360))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         buttons = QVBoxLayout(self.actions)
         for specs in [
@@ -4055,10 +4129,18 @@ class Window(QMainWindow):
         self.career_job = None
         self.career_report = None
 
+        self._sidebar_preview = os.environ.get('AI_LAB_UI_PREVIEW', '1') == '1'
+        self._view_preferences = QSettings('AI Model Lab Local', 'AI Model Lab UI')
+        self._theme_preference = ui_theme.normalize(self._view_preferences.value(ui_theme.SETTINGS_KEY))
+        self._applied_theme_preference = self._theme_preference
+        global _ACTIVE_THEME
+        rgb = QApplication.instance().palette().window().color().getRgb()[:3]
+        _ACTIVE_THEME = ui_theme.resolve(self._theme_preference, rgb) if self._sidebar_preview else 'dark'
+        self._applied_theme = _ACTIVE_THEME
         self.setWindowTitle(T('AI Model Lab — KDE · локальная лаборатория'))
         self.resize(1320, 900)
         self.setMinimumSize(980, 680)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(theme_css(STYLE + ('''\nQAbstractItemView { selection-color:#ffffff; selection-background-color:#2b6197; }\nQLineEdit,QTextEdit,QPlainTextEdit { selection-color:#ffffff; }\nQToolTip { background:#1a2333; color:#e9f0fb; border:1px solid #33445d; }\nQPushButton:checked { background:#2a405c; border:1px solid #62a9ff; }\nQPushButton:focus,QToolButton:focus { border:2px solid #62a9ff; }\n''' if self._sidebar_preview else '')))
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -4067,6 +4149,7 @@ class Window(QMainWindow):
         layout.setSpacing(12)
 
         header = QHBoxLayout()
+        self.header_layout = header
         titles = QVBoxLayout()
         h = QLabel('AI Model Lab')
         h.setObjectName('Header')
@@ -4093,10 +4176,10 @@ class Window(QMainWindow):
         self.metrics_scroll.setWidgetResizable(True)
         self.metrics_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.metrics_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.metrics_scroll.setMinimumHeight(151)
-        self.metrics_scroll.setMaximumHeight(167)
+        self.metrics_scroll.setMinimumHeight(162)
+        self.metrics_scroll.setMaximumHeight(180)
         metrics_widget = QWidget()
-        metrics_widget.setMinimumWidth(1130)
+        metrics_widget.setMinimumWidth(1520)
         metrics = QHBoxLayout(metrics_widget)
         metrics.setContentsMargins(1, 1, 1, 1)
         metrics.setSpacing(8)
@@ -4104,7 +4187,9 @@ class Window(QMainWindow):
         self.graph_vram = Sparkline('VRAM', 'GiB', 22)
         self.graph_ram = Sparkline('RAM', 'GiB', 64)
         self.graph_speed = Sparkline(T('Скорость · история'), 'tok/s')
-        for g in (self.graph_gpu, self.graph_vram, self.graph_ram, self.graph_speed):
+        self.graph_temp = Sparkline('GPU °C', '°C', 100)
+        self.graph_power = Sparkline('GPU W', 'W')
+        for g in (self.graph_gpu, self.graph_vram, self.graph_ram, self.graph_temp, self.graph_power, self.graph_speed):
             metrics.addWidget(g, 1)
         self.metrics_label = QLabel(T('Нет данных GPU'))
         self.metrics_label.setWordWrap(True)
@@ -4114,7 +4199,12 @@ class Window(QMainWindow):
         layout.addWidget(self.metrics_scroll)
 
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, 1)
+        self._view_disclosures = []
+        self._view_mode = ui_view_mode.normalize(self._view_preferences.value(ui_view_mode.SETTINGS_KEY))
+        self.page_layout = QHBoxLayout()
+        self.page_layout.setSpacing(16)
+        layout.addLayout(self.page_layout, 1)
+        self.page_layout.addWidget(self.tabs, 1)
         self.tab_models = self.build_models()
         self.tabs.addTab(self.tab_models, T('🧠 Модели'))
         self.tab_services = self.build_services()
@@ -4130,6 +4220,14 @@ class Window(QMainWindow):
         self.tabs.addTab(self.tab_lab, T('📈 Паспорта моделей'))
         self.tab_image_tools = self.build_image_tools()
         self.tabs.addTab(self.tab_image_tools, T('🖼 Инструменты'))
+        if self._sidebar_preview:
+            self.tab_overview = self.build_overview()
+            self.tabs.addTab(self.tab_overview, T('Обзор'))
+            self.tab_agents = self.build_agents()
+            self.tabs.addTab(self.tab_agents, T('Агенты'))
+            self.build_navigation_preview()
+            ui_routes.navigate(self, 'overview')
+            self.update_adaptive_layout()
 
         # Persistent build identity, visible even when the selected tab changes.
         footer = QHBoxLayout()
@@ -4188,6 +4286,246 @@ class Window(QMainWindow):
         self.sync_monitor_activity()
 
 
+    def build_navigation_preview(self):
+        """Reuse the real pages; navigation is reversible within the same window."""
+        self.navigation_panel = QWidget()
+        self.navigation_panel.setObjectName('NavigationPreview')
+        self.navigation_panel.setMinimumWidth(184)
+        self.navigation_panel.setMaximumWidth(240)
+        self.navigation_panel.setStyleSheet(theme_css('''
+            QWidget#NavigationPreview { background:#1a2333; border:1px solid #33445d; border-radius:10px; }
+            QListWidget#RouteList { background:#1a2333; border:none; outline:0; }
+            QListWidget#RouteList::item { min-height:36px; padding:4px 8px; border-radius:6px; }
+            QListWidget#RouteList::item:selected { background:#2a405c; color:#ffffff; }
+            QListWidget#RouteList::item:focus { border:2px solid #62a9ff; }
+        '''))
+        panel = QVBoxLayout(self.navigation_panel)
+        panel.setContentsMargins(10, 12, 10, 12)
+        panel.setSpacing(8)
+        title = QLabel(T('Разделы'))
+        title.setObjectName('Subheader')
+        panel.addWidget(title)
+        self.navigation_search = QLineEdit()
+        self.navigation_search.setPlaceholderText(T('Найти раздел…'))
+        self.navigation_search.setAccessibleName(T('Поиск разделов'))
+        panel.addWidget(self.navigation_search)
+        self.navigation_list = QListWidget()
+        self.navigation_list.setObjectName('RouteList')
+        self.navigation_list.setAccessibleName(T('Разделы'))
+        self.navigation_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel.addWidget(self.navigation_list, 1)
+        self.navigation_list.currentItemChanged.connect(self.navigation_selected)
+        self.navigation_search.textChanged.connect(self.refresh_navigation)
+        self.navigation_search.returnPressed.connect(self.activate_first_navigation_result)
+        note = QLabel(T('Новая навигация · предварительная версия'))
+        note.setWordWrap(True)
+        note.setObjectName('Subheader')
+        panel.addWidget(note)
+        self.page_layout.insertWidget(0, self.navigation_panel)
+        self.tabs.currentChanged.connect(self.sync_navigation)
+        self.tabs.currentChanged.connect(self.update_overview_visibility)
+        self.tabs.tabBar().hide()
+        self.navigation_toggle = btn(T('Классическая навигация'), self.toggle_navigation_preview)
+        self.header_layout.addWidget(self.navigation_toggle)
+        self.view_mode_combo = QComboBox()
+        self.view_mode_combo.setAccessibleName(T('Режим интерфейса'))
+        self.view_mode_combo.setToolTip(T('Простой или экспертный вид. Меняются только видимые подробности.'))
+        self.view_mode_combo.addItem(T('Простой режим'), ui_view_mode.SIMPLE)
+        self.view_mode_combo.addItem(T('Экспертный режим'), ui_view_mode.EXPERT)
+        self.view_mode_combo.setCurrentIndex(self.view_mode_combo.findData(self._view_mode))
+        self.view_mode_combo.currentIndexChanged.connect(self.change_view_mode)
+        self.header_layout.addWidget(self.view_mode_combo)
+        ui_view_mode.apply_disclosures(self._view_mode, self._view_disclosures)
+        self.navigation_shortcut = QAction(T('Поиск разделов'), self)
+        self.navigation_shortcut.setShortcut('Ctrl+K')
+        self.navigation_shortcut.triggered.connect(self.focus_navigation_search)
+        self.addAction(self.navigation_shortcut)
+        self.refresh_navigation()
+
+    def change_view_mode(self, *_):
+        mode = ui_view_mode.normalize(self.view_mode_combo.currentData())
+        if mode == self._view_mode:
+            return
+        self._view_mode = mode
+        ui_view_mode.apply_disclosures(mode, self._view_disclosures)
+        self._view_preferences.setValue(ui_view_mode.SETTINGS_KEY, mode)
+        self._view_preferences.sync()
+        if self._view_preferences.status() != QSettings.Status.NoError:
+            self.set_message(T('Не удалось сохранить режим интерфейса.'))
+
+    def add_view_disclosure(self, layout, widget, caption):
+        """Toggle visibility only; never connect a runtime setting to the view mode."""
+        button = QPushButton(T(caption))
+        button.setCheckable(True)
+        button.setToolTip(T('Можно раскрыть независимо от общего режима интерфейса.'))
+        button.toggled.connect(widget.setVisible)
+        layout.addWidget(button)
+        layout.addWidget(widget)
+        self._view_disclosures.append(button)
+        button.setChecked(ui_view_mode.expert(self._view_mode))
+        widget.setVisible(button.isChecked())
+        return button
+
+    def build_overview(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+        title = QLabel(T('Обзор'))
+        title.setObjectName('Header')
+        layout.addWidget(title)
+        subtitle = QLabel(T('Состояние моделей, оборудования и сервисов в одном месте.'))
+        subtitle.setObjectName('Subheader')
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+        config_source = core.MODELS if core.MODELS.is_file() else core.ROOT / 'models.example.json'
+        source_label = QLabel(T('Источник профилей: ') + str(config_source))
+        source_label.setWordWrap(True)
+        source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        source_label.setObjectName('Subheader')
+        layout.addWidget(source_label)
+
+        cards = QGridLayout()
+        cards.setSpacing(12)
+        self.overview_labels = {}
+        for index, (key, name) in enumerate((
+                ('running', T('Готовые управляемые модели')),
+                ('ram', T('Оперативная память')),
+                ('gpus', T('Видеокарты и VRAM')),
+                ('services', T('Основные сервисы')))):
+            card = QGroupBox(name)
+            body = QVBoxLayout(card)
+            value = QLabel('—')
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(True)
+            value.setAccessibleName(name)
+            body.addWidget(value)
+            body.addStretch()
+            self.overview_labels[key] = value
+            cards.addWidget(card, index // 2, index % 2)
+        cards.setColumnStretch(0, 1)
+        cards.setColumnStretch(1, 1)
+        layout.addLayout(cards)
+
+        actions = QGroupBox(T('Быстрые переходы'))
+        grid = QGridLayout(actions)
+        for index, (route, label) in enumerate((
+                ('models', T('Выбрать модель')),
+                ('agents', T('Агенты')),
+                ('services', T('Сервисы')),
+                ('tests', T('Провести испытание')),
+                ('lab', T('Паспорта моделей')),
+                ('results', T('Посмотреть отчёты')),
+                ('media', T('Медиа и инструменты')))):
+            action = btn(label, lambda _checked=False, key=route: ui_routes.navigate(self, key),
+                         primary=route == 'models')
+            action.setMinimumHeight(36)
+            grid.addWidget(action, index // 2, index % 2)
+        layout.addWidget(actions)
+        hint = QLabel(T('Данные обновляются автоматически. Прочерк означает, что данные недоступны или устарели.'))
+        hint.setObjectName('Subheader')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        layout.addStretch()
+        scroll.setWidget(page)
+        return scroll
+
+    def update_overview_visibility(self, *_):
+        if not hasattr(self, 'tab_overview'):
+            return
+        active = self.tabs.currentWidget() is self.tab_overview
+        self.metrics_scroll.setVisible(True)
+        if active:
+            self.render_overview()
+
+    def render_overview(self):
+        if not hasattr(self, 'tab_overview') or self.tabs.currentWidget() is not self.tab_overview:
+            return
+        data = ui_overview.project(
+            self._monitor_snapshot, runtime_stale=bool(self._monitor_error or self._monitor_slow),
+            resource_errors=self._resource_errors, service_errors=self._service_monitor_errors,
+            service_stale=self._service_monitor_slow)
+        running = data['running']
+        model_text = '—' if running is None else str(len(running))
+        if running:
+            names = {p.get('id'): p.get('name') or p.get('id') for p in self.cfg.get('models', [])}
+            model_text += '\n' + '\n'.join(str(names.get(alias, alias)) for alias in running[:8])
+            if len(running) > 8:
+                model_text += '\n…'
+        ram = data['ram']
+        ram_text = f'{ram[0]:.1f} / {ram[1]:.1f} GiB' if ram else '—'
+        gpu_lines = []
+        for gpu in data['gpus']:
+            memory = gpu['memory']
+            vram = f'{memory[0]/1024:.1f} / {memory[1]/1024:.1f} GiB' if memory else '—'
+            util = f"{gpu['util']:.0f}%" if gpu['util'] is not None else '—'
+            temp = f"{gpu['temp']:.0f} °C" if gpu['temp'] is not None else '—'
+            gpu_lines.append(f"GPU {gpu['index'] if gpu['index'] is not None else '—'} · {util} · {temp}\nVRAM: {vram}")
+        labels = {'running': T('Работает'), 'external': T('Внешний процесс'), 'stopped': T('Остановлен')}
+        services = '\n'.join(f"{name}: {labels.get(data['services'].get(sid), '—')}"
+                             for sid, name in (('webui', 'Open WebUI'), ('office', 'Agent Office'),
+                                               ('dreamteam', 'DreamTeam'), ('comfy', 'ComfyUI')))
+        for key, value in (('running', model_text), ('ram', ram_text),
+                           ('gpus', '\n'.join(gpu_lines) or '—'), ('services', services)):
+            label = self.overview_labels[key]
+            if label.text() != value:
+                label.setText(value)
+
+    def focus_navigation_search(self):
+        if self.navigation_panel.isHidden():
+            self.toggle_navigation_preview()
+        self.navigation_search.setFocus()
+        self.navigation_search.selectAll()
+
+    def toggle_navigation_preview(self):
+        show_sidebar = self.navigation_panel.isHidden()
+        self.navigation_panel.setVisible(show_sidebar)
+        self.tabs.tabBar().setVisible(not show_sidebar)
+        self.navigation_toggle.setText(T('Классическая навигация' if show_sidebar else 'Новая навигация'))
+        self.update_overview_visibility()
+        if show_sidebar:
+            self.sync_navigation()
+        self.update_adaptive_layout()
+
+    def refresh_navigation(self, *_):
+        labels = {key: T(label) for key, _, label in ui_routes.ROUTES}
+        routes = ui_routes.matching_routes(self.navigation_search.text(), T)
+        previous = self.navigation_list.blockSignals(True)
+        try:
+            self.navigation_list.clear()
+            for key in routes:
+                item = QListWidgetItem(labels[key])
+                item.setData(Qt.ItemDataRole.UserRole, key)
+                self.navigation_list.addItem(item)
+        finally:
+            self.navigation_list.blockSignals(previous)
+        self.sync_navigation()
+
+    def sync_navigation(self, *_):
+        route = ui_routes.current_route(self)
+        previous = self.navigation_list.blockSignals(True)
+        try:
+            self.navigation_list.setCurrentRow(-1)
+            for index in range(self.navigation_list.count()):
+                if self.navigation_list.item(index).data(Qt.ItemDataRole.UserRole) == route:
+                    self.navigation_list.setCurrentRow(index)
+                    break
+        finally:
+            self.navigation_list.blockSignals(previous)
+
+    def navigation_selected(self, current, _previous):
+        if current is not None:
+            ui_routes.navigate(self, current.data(Qt.ItemDataRole.UserRole))
+
+    def activate_first_navigation_result(self):
+        if self.navigation_list.count():
+            item = self.navigation_list.item(0)
+            ui_routes.navigate(self, item.data(Qt.ItemDataRole.UserRole))
+            self.navigation_list.setCurrentItem(item)
+            self.navigation_list.setFocus()
+
     def switch_language(self, _index):
         """Persist locale and rebuild widgets. Detached model servers are unaffected."""
         language = self.language_combo.currentData()
@@ -4219,15 +4557,17 @@ class Window(QMainWindow):
         core.atomic_json(core.SETTINGS, state)
         self.settings_data = state
         set_language(language)
-        old_tab = self.tabs.currentIndex()
+        old_route = ui_routes.current_route(self)
         alias = self.selected_alias()
         old_geometry = self.geometry()
         new_window = Window()
         new_window.setGeometry(old_geometry)
+        if self._sidebar_preview and self.navigation_panel.isHidden():
+            new_window.toggle_navigation_preview()
         if alias:
             new_window.select_tree_alias(new_window.tree, alias)
             new_window.select_tree_alias(new_window.settings_tree, alias)
-        new_window.tabs.setCurrentIndex(old_tab)
+        ui_routes.navigate(new_window, old_route)
         app = QApplication.instance()
         app._ai_lab_window = new_window
         new_window.show()
@@ -4325,7 +4665,7 @@ class Window(QMainWindow):
             return
         try:
             plan = artifact_cleanup.preview(
-                core.ROOT, protected=self.protected_log_paths())
+                core.STATE_ROOT, protected=self.protected_log_paths())
         except Exception as exc:
             QMessageBox.warning(self, T('Очистка'), str(exc))
             return
@@ -4420,7 +4760,7 @@ class Window(QMainWindow):
         try:
             hours = int(self.settings_data.get(cache_scheduler.INTERVAL_KEY, 0) or 0)
             self.cache_auto_status.setText(
-                cache_scheduler.next_run_label(core.ROOT, hours) +
+                cache_scheduler.next_run_label(core.STATE_ROOT, hours) +
                 T('\nТаймер работает только при открытом AI Model Lab (в том числе в трее).'))
         except Exception as exc:
             self.cache_auto_status.setText(T('Расписание очистки недоступно: ') + str(exc))
@@ -4450,13 +4790,13 @@ class Window(QMainWindow):
             if hours == 0:
                 self.refresh_cache_schedule_label()
                 return
-            state = cache_scheduler.status(core.ROOT, hours)
+            state = cache_scheduler.status(core.STATE_ROOT, hours)
             if state['status'] == 'uninitialized':
-                cache_scheduler.configure(core.ROOT, hours)
+                cache_scheduler.configure(core.STATE_ROOT, hours)
             elif state['status'] == 'due' and not self.cache_cleanup_busy():
                 job = Worker(
                     lambda: json.dumps(cache_scheduler.run_due(
-                        core.ROOT, hours), ensure_ascii=False), self)
+                        core.STATE_ROOT, hours), ensure_ascii=False), self)
                 self.cache_job = job
                 self.jobs.append(job)
 
@@ -4793,8 +5133,8 @@ class Window(QMainWindow):
         menu = QMenu(self)
         action_show = menu.addAction(T('Открыть AI Model Lab'))
         action_show.triggered.connect(self.show_from_tray)
-        menu.addAction(T('Тесты'), lambda: self.show_tab_from_tray(2))
-        menu.addAction(T('Управление'), lambda: self.show_tab_from_tray(1))
+        menu.addAction(T('Тесты'), lambda: self.show_tab_from_tray('tests'))
+        menu.addAction(T('Управление'), lambda: self.show_tab_from_tray('services'))
         menu.addSeparator()
         quit_action = menu.addAction(T('Закрыть приложение (серверы оставить)'))
         quit_action.triggered.connect(self.quit_from_tray)
@@ -4807,6 +5147,40 @@ class Window(QMainWindow):
     def tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
             self.show_from_tray()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_adaptive_layout()
+
+    def update_adaptive_layout(self):
+        if not getattr(self, '_sidebar_preview', False) or not hasattr(self, 'navigation_panel'):
+            return
+        sidebar = 0 if self.navigation_panel.isHidden() else max(184, min(240, self.navigation_panel.width())) + 16
+        available = max(0, self.width() - 36 - sidebar)
+        if hasattr(self, 'model_splitter'):
+            compact = ui_theme.compact(available, self._model_split_compact)
+            if compact != self._model_split_compact:
+                split = self.model_splitter
+                if compact:
+                    sizes = split.sizes()
+                    if all(size > 0 for size in sizes):
+                        self._model_horizontal_sizes = sizes
+                    split.setOrientation(Qt.Orientation.Vertical)
+                    self.model_split_content.setMinimumHeight(max(610, split.minimumSizeHint().height() + 24))
+                    split.setSizes([420, 420])
+                else:
+                    split.setOrientation(Qt.Orientation.Horizontal)
+                    self.model_split_content.setMinimumHeight(610)
+                    split.setSizes(self._model_horizontal_sizes)
+                self._model_split_compact = compact
+        if hasattr(self, 'lab_kpi_grid'):
+            columns = ui_theme.columns(available, self._lab_kpi_columns)
+            if columns != self._lab_kpi_columns:
+                for widget in self.lab_kpi_widgets:
+                    self.lab_kpi_grid.removeWidget(widget)
+                for index, widget in enumerate(self.lab_kpi_widgets):
+                    self.lab_kpi_grid.addWidget(widget, index // columns, index % columns)
+                self._lab_kpi_columns = columns
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -4849,14 +5223,18 @@ class Window(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def show_tab_from_tray(self, index):
+    def show_tab_from_tray(self, route):
         self.show_from_tray()
-        self.tabs.setCurrentIndex(index)
+        ui_routes.navigate(self, route)
+        if route == 'tests':
+            self.show_test_page(ui_test_view.active_page(
+                bool(self.proc and self.proc.state() != QProcess.ProcessState.NotRunning),
+                self.benchmark_v2_active))
 
     def quit_from_tray(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             QMessageBox.information(self, T('Активный тест'), T('Сначала останови тест, чтобы не потерять отчёт.'))
-            self.show_tab_from_tray(2)
+            self.show_tab_from_tray('tests')
             return
         self.exit_requested = True
         self.close()
@@ -4875,7 +5253,7 @@ class Window(QMainWindow):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             QMessageBox.information(self, T('Активный тест'),
                                     T('Сначала останови активное испытание.'))
-            self.show_tab_from_tray(2)
+            self.show_tab_from_tray('tests')
             return
         if self.image_tool_running():
             QMessageBox.information(self, T('Генерация SVG'), T('Сначала дождись завершения генерации SVG или останови её.'))
@@ -5072,10 +5450,18 @@ class Window(QMainWindow):
         content.setMinimumHeight(610)
         l = QVBoxLayout(content)
         split = QSplitter(Qt.Orientation.Horizontal)
+        if self._sidebar_preview:
+            self.model_splitter = split
+            self.model_split_content = content
+            self._model_split_compact = False
+            self._model_horizontal_sizes = [680, 510]
         l.addWidget(split, 1)
         w.setWidget(content)
         left_wrap = QWidget(); left_layout = QVBoxLayout(left_wrap)
         left_layout.setContentsMargins(0, 0, 0, 0); left_layout.setSpacing(6)
+        self._model_expert = not self._sidebar_preview
+        self._model_view_changing = False
+        self._model_hidden_widths = {}
         self.tree = ModelFolderTree(); self.tree.setColumnCount(8)
         self.tree.setHeaderLabels(['★', T('Модель'), T('Статус'), T('Контекст'),
                                    'GPU', T('Порт'), 'PID', T('Назначение')])
@@ -5118,7 +5504,10 @@ class Window(QMainWindow):
         self._model_row_cache = {}
         self.column_sort = (0, Qt.SortOrder.AscendingOrder)
         self.folder_expansion = {}
-        left_layout.addWidget(self.tree, 4)
+        model_list_pane = QWidget()
+        list_layout = QVBoxLayout(model_list_pane)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.addWidget(self.tree, 4)
         actions = QGridLayout()
         actions.setHorizontalSpacing(5)
         actions.setVerticalSpacing(5)
@@ -5133,13 +5522,38 @@ class Window(QMainWindow):
             (T('Проверить каталоги…'), lambda: self.scan_custom_roots(True)),
             (T('Добавить профиль Ultra'), self.install_ultra_from_gui),
         ]
-        for n, (title, handler) in enumerate(controls):
-            action = slim_btn(title, handler, primary=(n == 0), danger=(n == 2))
-            action.setMinimumWidth(0)
-            actions.addWidget(action, n // 3, n % 3)
-        left_layout.addLayout(actions)
+        if self._sidebar_preview:
+            toolbar = QHBoxLayout()
+            toolbar.addWidget(btn(T('Добавить модель'), self.add_model))
+            toolbar.addWidget(btn(T('Найти модели'), self.import_local_models))
+            more = QToolButton()
+            more.setText(T('Действия с моделями'))
+            more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(more)
+            for caption, handler in controls:
+                menu.addAction(caption, lambda _checked=False, fn=handler: fn())
+            menu.addSeparator()
+            menu.addAction(T('📁 Создать папку'), self.create_model_folder)
+            more.setMenu(menu)
+            toolbar.addWidget(more)
+            list_layout.addLayout(toolbar)
+            self.model_expert_toggle = QPushButton(T('Расширенный вид'))
+            self.model_expert_toggle.setCheckable(True)
+            self.model_expert_toggle.setToolTip(T('Показать технические колонки, журнал и полную информацию'))
+            self.model_expert_toggle.toggled.connect(self.set_model_expert_view)
+            list_layout.addWidget(self.model_expert_toggle)
+            self._view_disclosures.append(self.model_expert_toggle)
+            self.model_filters_hint = QLabel('')
+            self.model_filters_hint.setWordWrap(True)
+            list_layout.addWidget(self.model_filters_hint)
+        else:
+            for n, (title, handler) in enumerate(controls):
+                action = slim_btn(title, handler, primary=(n == 0), danger=(n == 2))
+                action.setMinimumWidth(0)
+                actions.addWidget(action, n // 3, n % 3)
+            list_layout.addLayout(actions)
         self.status_label = QLabel(T('Статус: ожидание')); self.status_label.setObjectName('Subheader')
-        self.status_label.setWordWrap(True); left_layout.addWidget(self.status_label)
+        self.status_label.setWordWrap(True); list_layout.addWidget(self.status_label)
         logs_group = QGroupBox(T('Живой журнал выбранной модели')); logs_layout = QVBoxLayout(logs_group)
         self.live_logs = QPlainTextEdit(); self.live_logs.setReadOnly(True)
         self.live_logs.setMaximumBlockCount(1000); self.live_logs.setMinimumHeight(140)
@@ -5148,10 +5562,30 @@ class Window(QMainWindow):
         log_buttons.addWidget(btn(T('Открыть полный лог'), self.open_full_log))
         log_buttons.addWidget(btn(T('Показать последнюю запись'), self.reset_log_view))
         logs_layout.addLayout(log_buttons)
-        left_layout.addWidget(logs_group, 2)
+        self.model_logs_splitter = panel_splitter(left_wrap, 'ModelListLogs', (model_list_pane, logs_group), (420, 220))
+        left_layout.addWidget(self.model_logs_splitter, 1)
+        self.model_logs_group = logs_group
         split.addWidget(left_wrap)
         right = QWidget(); r = QVBoxLayout(right)
         box = QGroupBox(T('Выбранная модель')); f = QVBoxLayout(box)
+        if self._sidebar_preview:
+            self.model_summary_name = QLabel('—')
+            self.model_summary_name.setObjectName('Header')
+            self.model_summary_name.setTextFormat(Qt.TextFormat.PlainText)
+            self.model_summary_name.setWordWrap(True)
+            f.addWidget(self.model_summary_name)
+            self.model_summary_status = QLabel('—')
+            self.model_summary_status.setWordWrap(True)
+            f.addWidget(self.model_summary_status)
+            self.model_summary_purpose = QLabel('')
+            self.model_summary_purpose.setTextFormat(Qt.TextFormat.PlainText)
+            self.model_summary_purpose.setWordWrap(True)
+            f.addWidget(self.model_summary_purpose)
+            self.model_summary_details = QLabel('—')
+            self.model_summary_details.setTextFormat(Qt.TextFormat.PlainText)
+            self.model_summary_details.setWordWrap(True)
+            self.model_summary_details.setObjectName('Subheader')
+            f.addWidget(self.model_summary_details)
         self.model_info = QPlainTextEdit(); self.model_info.setReadOnly(True)
         self.model_info.setMinimumHeight(210)
         f.addWidget(self.model_info, 1)
@@ -5179,7 +5613,7 @@ class Window(QMainWindow):
         f.addLayout(client_row)
         self.client_hint = QLabel(T('Выбор клиента сохраняется независимо от состояния модели'))
         self.client_hint.setWordWrap(True)
-        self.client_hint.setStyleSheet('color:#a1b4cf;font-size:11px;')
+        self.client_hint.setStyleSheet(theme_css('color:#a1b4cf;font-size:11px;'))
         f.addWidget(self.client_hint)
         self.model_network_btn = slim_btn(T('🌐 Клиент: интернет разрешён'),
                                           self.toggle_selected_client_network)
@@ -5210,6 +5644,8 @@ class Window(QMainWindow):
         split.setSizes([680, 510])
         self.column_timer = QTimer(self); self.column_timer.setSingleShot(True)
         self.column_timer.timeout.connect(self.persist_columns)
+        if self._sidebar_preview:
+            self.set_model_expert_view(False)
         self.populate_model_tree()
         first = self.first_visible_model_item()
         if first is not None:
@@ -5217,12 +5653,13 @@ class Window(QMainWindow):
         return w
 
     def defer_column_save(self, *args):
-        if hasattr(self, 'column_timer') and not self._tree_loading:
+        if hasattr(self, 'column_timer') and not self._tree_loading and not self._model_view_changing:
             self.column_timer.start(700)
 
     def persist_columns(self):
         settings = core.settings()
-        settings['ui_columns'] = [self.tree.columnWidth(i) for i in range(self.tree.columnCount())]
+        settings['ui_columns'] = [self._model_hidden_widths.get(i, self.tree.columnWidth(i))
+                                  for i in range(self.tree.columnCount())]
         core.atomic_json(core.SETTINGS, settings)
         self.settings_data = settings
 
@@ -5424,6 +5861,64 @@ class Window(QMainWindow):
             if first:
                 self.tree.setCurrentItem(first)
 
+    def set_model_expert_view(self, expert):
+        self._model_expert = expert
+        if not hasattr(self, 'model_expert_toggle'):
+            return
+        self.model_info.setVisible(expert)
+        self.strata_metrics_label.setVisible(expert)
+        self.model_logs_group.setVisible(expert)
+        self.update_model_view_columns()
+        self.refresh_model_action_button()
+        if expert:
+            self.update_live_log()
+
+    def update_model_view_columns(self):
+        if not hasattr(self, 'model_expert_toggle'):
+            return
+        hidden = ui_model_view.hidden_columns(self._model_expert, self.column_filters, self.column_sort[0])
+        self._model_view_changing = True
+        try:
+            for column in ui_model_view.TECHNICAL_COLUMNS:
+                if column in hidden and not self.tree.isColumnHidden(column):
+                    self._model_hidden_widths[column] = self.tree.columnWidth(column)
+                    self.tree.setColumnHidden(column, True)
+                elif column not in hidden and self.tree.isColumnHidden(column):
+                    self.tree.setColumnHidden(column, False)
+                    width = self._model_hidden_widths.pop(column, None)
+                    if width:
+                        self.tree.setColumnWidth(column, width)
+        finally:
+            self._model_view_changing = False
+        count = len(self.column_filters)
+        self.model_filters_hint.setText(
+            T('Активных фильтров: {count}').format(count=count) if count else '')
+        self.model_filters_hint.setVisible(bool(count))
+
+    def render_model_summary(self, profile):
+        if not hasattr(self, 'model_summary_name'):
+            return
+        state = self._monitor_snapshot.get('states', {}).get(profile.get('id')) if profile else None
+        status = ui_model_view.model_status(profile, state, bool(self._monitor_error or self._monitor_slow))
+        labels = {
+            'no_selection': T('Выбери модель внутри папки.'),
+            'unknown': T('Ожидается проверка'),
+            'running': T('Модель готова'),
+            'starting': T('Модель загружается'),
+            'error': T('Ошибка модели'),
+            'external': T('Порт занят внешним процессом'),
+            'port_conflict': T('Конфликт портов'),
+            'invalid_profile': T('Некорректный профиль'),
+            'stopped': T('Остановлена'),
+            'unstarted': T('Не запущена'),
+        }
+        values = (str(profile.get('name') or profile.get('id') or '—') if profile else '—',
+                  labels[status], T(str(profile.get('purpose') or '')) if profile else '')
+        for label, value in zip((self.model_summary_name, self.model_summary_status,
+                                 self.model_summary_purpose), values):
+            if label.text() != value:
+                label.setText(value)
+
     def open_model_column_filter(self, column):
         """Header click opens searchable, multi-select filter + explicit sort."""
         if not 0 <= column < self.tree.columnCount():
@@ -5450,6 +5945,7 @@ class Window(QMainWindow):
         for idx, title in enumerate(headers):
             self.tree.headerItem().setText(
                 idx, title + (' ●' if idx in self.column_filters else ' ▾'))
+        self.update_model_view_columns()
         self.apply_model_filters()
 
     def populate_model_tree(self):
@@ -5494,7 +5990,7 @@ class Window(QMainWindow):
             root.setFlags((root.flags() | Qt.ItemFlag.ItemIsDropEnabled)
                           & ~Qt.ItemFlag.ItemIsDragEnabled)
             root.setForeground(1, QBrush(QColor(
-                '#ffd478' if folder == FAVORITES_FOLDER else '#9ac9ff')))
+                theme_color('#ffd478' if folder == FAVORITES_FOLDER else '#9ac9ff'))))
             self.tree.addTopLevelItem(root)
             for profile in profiles:
                 context = int(profile.get('context', 32768) or 32768)
@@ -5509,7 +6005,7 @@ class Window(QMainWindow):
                 item.setFlags((item.flags() | Qt.ItemFlag.ItemIsDragEnabled)
                               & ~Qt.ItemFlag.ItemIsDropEnabled)
                 if favorite:
-                    item.setForeground(0, QBrush(QColor('#ffd478')))
+                    item.setForeground(0, QBrush(QColor(theme_color('#ffd478'))))
                     item.setTextAlignment(0, Qt.AlignmentFlag.AlignCenter)
                 item.setToolTip(1, T('Папка: ') + (
                     T('Без папки') if actual_folder == model_folders.UNFILED
@@ -5567,7 +6063,7 @@ class Window(QMainWindow):
                 if before is None or before[0] != text:
                     item.setText(column, text)
                 if before is None or before[1] != foreground:
-                    item.setForeground(column, QBrush(QColor(foreground)))
+                    item.setForeground(column, QBrush(QColor(theme_color(foreground))))
                 if tooltip is not None and (before is None or before[2] != tooltip):
                     item.setToolTip(column, tooltip)
                 if number is not None and (before is None or before[3] != number):
@@ -5594,9 +6090,12 @@ class Window(QMainWindow):
 
     def render_selected_model(self):
         p = self.selected_model_profile()
+        self.render_model_summary(p)
         cache = self._model_details_cache
         if not p:
             cache.select(None, None)
+            if hasattr(self, 'model_summary_details'):
+                self.model_summary_details.setText('—')
             if hasattr(self, 'model_info'):
                 content = T('Выбери модель внутри папки.')
                 if self.model_info.toPlainText() != content:
@@ -5641,6 +6140,14 @@ class Window(QMainWindow):
             backend_line += T('Ошибка backend: ') + error + '\n'
             if cache.error:
                 presence = T('Мониторинг: ошибка обновления')
+        if hasattr(self, 'model_summary_details'):
+            context = p.get('context')
+            context_text = str(context) if type(context) is int and context > 0 else '—'
+            summary = T('Контекст (настроенный)') + ': ' + context_text + ' · ' + presence
+            if error:
+                summary += '\n' + T('Ошибка backend: ') + str(error)
+            if self.model_summary_details.text() != summary:
+                self.model_summary_details.setText(summary)
         purpose_display = T(p.get('purpose', '—'))
         content = T(f"{p['name']}\n\nНазначение: {purpose_display}\n"
             f"Alias: {p['id']}\nКлиент по умолчанию: {client_launcher.preferred_client(p)}\n{backend_line}Контекст: {int(p['context']):,} токенов\n"
@@ -5735,11 +6242,13 @@ class Window(QMainWindow):
             pending = self.model_launch_cancel.is_set()
             label = T('Отмена запуска запрошена…') if pending else T('Отменить запуск STRATA')
             self.model_action_btn.setText(label + ' · ' + self.model_launch_alias)
-            self.model_action_btn.setStyleSheet('background:#63333b;border:1px solid #ae5364;font-weight:700;')
+            self.model_action_btn.setStyleSheet(theme_css('background:#63333b;border:1px solid #ae5364;font-weight:700;'))
             self.model_action_btn.setEnabled(not pending)
             return
         selected = self.selected_alias()
         if not selected:
+            self.model_action_btn.setText(T('Выберите модель'))
+            self.model_action_btn.setStyleSheet('')
             self.model_action_btn.setEnabled(False)
             return
         self.model_action_btn.setEnabled(True)
@@ -5752,7 +6261,7 @@ class Window(QMainWindow):
             text, style = T('Ожидается проверка'), 'background:#202736;'
             self.model_action_btn.setEnabled(False)
         elif status == 'running':
-            text, style = T('🟢 Запущена — остановить эту модель'), 'background:#255b47;border:1px solid #56b790;'
+            text, style = (T('🟢 Запущена — остановить эту модель') if self._model_expert else T('Остановить модель')), 'background:#255b47;border:1px solid #56b790;'
         elif status == 'starting' and state.get('launch_pending'):
             text, style = T('🟡 STRATA загружается — ожидается подтверждение runtime'), 'background:#5a4a20;border:1px solid #d6b15b;'
             self.model_action_btn.setEnabled(False)
@@ -5770,9 +6279,9 @@ class Window(QMainWindow):
             text, style = T('🔴 Ошибка — попробовать запустить снова'), 'background:#63333b;border:1px solid #ae5364;'
         else:
             p = self.selected_model_profile()
-            text, style = T(f"⚪ Запустить на GPU {p.get('gpu') or 'авто'} · :{p.get('port',8080)}"), 'background:#245e9a;border:1px solid #438de1;'
+            text, style = (T(f"⚪ Запустить на GPU {p.get('gpu') or 'авто'} · :{p.get('port',8080)}") if self._model_expert else T('Запустить модель')), 'background:#245e9a;border:1px solid #438de1;'
         self.model_action_btn.setText(text)
-        self.model_action_btn.setStyleSheet(style + 'font-weight:700;')
+        self.model_action_btn.setStyleSheet(theme_css(style + 'font-weight:700;'))
 
     def cancel_model_launch(self):
         if self.model_launch_cancel is None:
@@ -5868,11 +6377,23 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(640)
+        content.setMinimumHeight(640 if not self._sidebar_preview else 0)
         l = QVBoxLayout(content)
         w.setWidget(content)
+        if self._sidebar_preview:
+            heading = QLabel(T('Управление сервисами'))
+            heading.setObjectName('Header')
+            l.addWidget(heading)
+            runtime_box = QGroupBox(T('Активные экземпляры моделей'))
+            runtime_layout = QVBoxLayout(runtime_box)
+            self.service_runtime_summary = QLabel(T('Ожидается проверка'))
+            self.service_runtime_summary.setWordWrap(True)
+            runtime_layout.addWidget(self.service_runtime_summary)
+            l.addWidget(runtime_box)
+        else:
+            runtime_layout = l
         label = QLabel(T('Все llama.cpp запускаются независимо по портам/GPU. Остановка одного не затрагивает другие серверы.'))
-        label.setWordWrap(True); l.addWidget(label)
+        label.setWordWrap(True); runtime_layout.addWidget(label)
         self.instances_table = QTableWidget(0, 6)
         self.instances_table.setHorizontalHeaderLabels([T('Модель'), 'GPU', T('Порт'), T('Статус'), 'PID', T('Время работы')])
         self.instances_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -5882,15 +6403,21 @@ class Window(QMainWindow):
         self.instances_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.instances_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.instances_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        self.no_instances = QLabel(T('Нет активных экземпляров llama.cpp'))
+        self.no_instances = QLabel(T('Нет активных экземпляров моделей' if self._sidebar_preview else 'Нет активных экземпляров llama.cpp'))
         self.no_instances.setObjectName('Subheader')
-        l.addWidget(self.no_instances)
-        l.addWidget(self.instances_table)
+        if self._sidebar_preview:
+            self.no_instances.hide()
+        runtime_layout.addWidget(self.no_instances)
+        runtime_layout.addWidget(self.instances_table)
         row = QHBoxLayout()
         row.addWidget(btn(T('📄 Лог выбранного'), self.open_selected_instance_log))
-        row.addWidget(btn(T('⏹ Остановить выбранный экземпляр'), self.stop_selected_instance, danger=True))
+        self.instance_stop_button = btn(T('⏹ Остановить выбранный экземпляр'), self.stop_selected_instance, danger=True)
+        row.addWidget(self.instance_stop_button)
         row.addWidget(btn(T('⏹ Остановить все llama.cpp'), self.stop_all_llama, danger=True))
-        l.addLayout(row)
+        runtime_layout.addLayout(row)
+        if self._sidebar_preview:
+            self.instance_stop_button.setEnabled(False)
+            self.instances_table.itemSelectionChanged.connect(self.update_service_runtime_summary)
         self.service_labels = {}
         self.service_buttons = {}
         self.service_open_buttons = {}
@@ -5902,6 +6429,15 @@ class Window(QMainWindow):
             ('dreamteam', 'DreamTeam · :8765', core.dreamteam_start, lambda: core.stop('dreamteam'), self.open_dreamteam),
             ('comfy', 'ComfyUI · :8188', core.comfy_start, lambda: core.stop('comfy'), lambda: self.open_service('comfy')),
         ]
+        if self._sidebar_preview:
+            services_box = QGroupBox(T('Встроенные приложения'))
+            services_layout = QVBoxLayout(services_box)
+            self.service_counts_label = QLabel(T('Ожидается проверка'))
+            self.service_counts_label.setWordWrap(True)
+            services_layout.addWidget(self.service_counts_label)
+            l.addWidget(services_box)
+        else:
+            services_layout = l
         for sid, name, _start, _stop, open_action in self.builtin_services:
             group = QGroupBox(name)
             item = QHBoxLayout(group)
@@ -5916,12 +6452,22 @@ class Window(QMainWindow):
             self.service_open_buttons[sid] = open_button
             item.addWidget(open_button)
             item.addWidget(self.create_browser_mode_combo(sid))
-            l.addWidget(group)
+            services_layout.addWidget(group)
 
-        l.addWidget(btn(T('Диагностика Runtime Recovery'), self.open_runtime_recovery))
-        l.addWidget(btn(T('Проверка изоляции процессов'), self.open_runtime_isolation))
-        l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
-        l.addWidget(self.build_agent_tools())
+        if self._sidebar_preview:
+            diagnostics = QGroupBox(T('Диагностика и обслуживание'))
+            diagnostics_layout = QVBoxLayout(diagnostics)
+        else:
+            diagnostics_layout = l
+        diagnostics_layout.addWidget(btn(T('Диагностика Runtime Recovery'), self.open_runtime_recovery))
+        diagnostics_layout.addWidget(btn(T('Проверка изоляции процессов'), self.open_runtime_isolation))
+        if self._sidebar_preview:
+            diagnostics_layout.addWidget(btn(T('Управление агентами и Skills'),
+                            lambda: ui_routes.navigate(self, 'agents')))
+            diagnostics_layout.addWidget(btn(T('Медиа и инструменты'), lambda: ui_routes.navigate(self, 'media')))
+        else:
+            l.addWidget(btn(T('Управление Pi Office Bridge'), self.manage_pi_bridge))
+            l.addWidget(self.build_agent_tools())
 
         custom_box = QGroupBox(T('Пользовательские AI-сервисы'))
         custom_layout = QVBoxLayout(custom_box)
@@ -5947,6 +6493,8 @@ class Window(QMainWindow):
         controls.addStretch()
         custom_layout.addLayout(controls)
         l.addWidget(custom_box)
+        if self._sidebar_preview:
+            self.add_view_disclosure(l, diagnostics, 'Диагностика и обслуживание')
         l.addWidget(btn(T('⏹ Остановить ВСЕ управляемые AI-сервисы'), self.stop_all, danger=True))
         self.refresh_custom_services()
         return w
@@ -6153,9 +6701,221 @@ class Window(QMainWindow):
         refresh()
         dialog.exec()
 
+    def build_agents(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+        heading = QLabel(T('Агенты'))
+        heading.setObjectName('Header')
+        layout.addWidget(heading)
+        note = QLabel(T('Настройте команду, навыки, ресурсы и внешние интеграции.'))
+        note.setWordWrap(True)
+        note.setObjectName('Subheader')
+        layout.addWidget(note)
+        layout.addWidget(self.build_team_overview())
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        for index, (title, entries) in enumerate(ui_agent_view.GROUPS):
+            group = QGroupBox(T(title))
+            body = QVBoxLayout(group)
+            if any(handler == 'open_agent_catalog' for _, handler in entries):
+                description = QLabel(T('Создание и редактирование агентов — в каталоге. Состав команды — в конструкторе.'))
+                description.setWordWrap(True)
+                description.setObjectName('Subheader')
+                body.addWidget(description)
+            for caption, handler in entries:
+                action = btn(T(caption), getattr(self, handler),
+                             primary=handler == 'open_team_builder')
+                action.setMinimumHeight(36)
+                body.addWidget(action)
+            body.addStretch()
+            grid.addWidget(group, index // 2, index % 2)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(grid)
+        self.add_view_disclosure(layout, self.build_agent_tools(), 'Инструменты агентов')
+        layout.addStretch()
+        scroll.setWidget(page)
+        return scroll
+
+    def build_team_overview(self):
+        group = QGroupBox(T('Состав сохранённой команды'))
+        layout = QVBoxLayout(group)
+        self.team_overview_data = None
+        self.team_overview_job = None
+        self.team_overview_discard = False
+        row = QHBoxLayout()
+        self.team_overview_combo = QComboBox()
+        self.team_overview_combo.setAccessibleName(T('Сохранённая команда'))
+        self.team_overview_combo.setEnabled(False)
+        self.team_overview_combo.currentIndexChanged.connect(self.render_team_overview)
+        row.addWidget(self.team_overview_combo, 1)
+        self.team_overview_refresh = btn(T('Загрузить состав'), self.refresh_team_overview)
+        row.addWidget(self.team_overview_refresh)
+        layout.addLayout(row)
+        self.team_overview_status = QLabel(T('Загрузите сохранённые команды из локального DreamTeam.'))
+        self.team_overview_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.team_overview_status.setWordWrap(True)
+        layout.addWidget(self.team_overview_status)
+        self.team_overview_table = QTableWidget(0, 5)
+        self.team_overview_table.setHorizontalHeaderLabels([
+            '#', T('Агент'), T('Назначенная модель'), 'Skills', T('Состояние конфигурации')])
+        self.team_overview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.team_overview_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.team_overview_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.team_overview_table.setSortingEnabled(False)
+        header = self.team_overview_table.horizontalHeader()
+        for column in (0, 3, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        self.team_overview_table.setMinimumHeight(220)
+        self.team_overview_table.setMaximumHeight(380)
+        layout.addWidget(self.team_overview_table)
+        self.team_overview_skills = QPlainTextEdit()
+        self.team_overview_skills.setReadOnly(True)
+        self.team_overview_skills.setPlaceholderText(T('Выберите агента, чтобы увидеть его Skills.'))
+        self.team_overview_skills.setMaximumHeight(100)
+        layout.addWidget(self.team_overview_skills)
+        self.team_overview_table.itemSelectionChanged.connect(self.render_team_overview_skills)
+        return group
+
+    def refresh_team_overview(self):
+        if self.team_overview_job is not None:
+            return
+        previous = self.team_overview_combo.currentText()
+        self.team_overview_discard = False
+        self.team_overview_data = None
+        self.team_overview_combo.clear()
+        self.team_overview_combo.setEnabled(False)
+        self.team_overview_table.setRowCount(0)
+        self.team_overview_skills.clear()
+        self.team_overview_status.setText(T('Чтение сохранённой конфигурации…'))
+        self.team_overview_refresh.setEnabled(False)
+        language = get_language()
+        job = Worker(lambda: json.dumps(ui_team_view.collect(language), ensure_ascii=False), self)
+        self.team_overview_job = job
+        self.jobs.append(job)
+
+        def loaded(text):
+            if self.team_overview_discard:
+                return
+            try:
+                self.team_overview_data = json.loads(text)
+                teams = self.team_overview_data['teams']
+                self.team_overview_combo.blockSignals(True)
+                try:
+                    for index, team in enumerate(teams):
+                        self.team_overview_combo.addItem(team['name'], index)
+                    found = self.team_overview_combo.findText(previous)
+                    self.team_overview_combo.setCurrentIndex(max(0, found) if teams else -1)
+                finally:
+                    self.team_overview_combo.blockSignals(False)
+                self.team_overview_combo.setEnabled(bool(teams))
+                self.team_overview_status.setText(
+                    T('Снимок конфигурации: ') + time.strftime('%H:%M:%S') if teams
+                    else T('Сохранённых команд нет. Создайте команду в конструкторе.'))
+                self.render_team_overview()
+            except (ValueError, KeyError, TypeError) as exc:
+                failed(str(exc))
+
+        def failed(message):
+            if self.team_overview_discard:
+                return
+            self.team_overview_data = None
+            self.team_overview_combo.clear()
+            self.team_overview_combo.setEnabled(False)
+            self.team_overview_table.setRowCount(0)
+            self.team_overview_skills.clear()
+            self.team_overview_status.setText(T('Не удалось прочитать команды. Проверьте локальный DreamTeam.'))
+            self.team_overview_status.setToolTip(message[:500])
+
+        def finished():
+            if job in self.jobs:
+                self.jobs.remove(job)
+            self.team_overview_job = None
+            self.team_overview_refresh.setEnabled(True)
+            self.team_overview_refresh.setText(T('Обновить состав'))
+            job.deleteLater()
+
+        self.team_overview_status.setToolTip('')
+        job.done.connect(loaded)
+        job.failed.connect(failed)
+        job.finished.connect(finished)
+        job.start()
+
+    def selected_team_overview(self):
+        index = self.team_overview_combo.currentData()
+        teams = (self.team_overview_data or {}).get('teams', [])
+        return teams[index] if type(index) is int and 0 <= index < len(teams) else None
+
+    def render_team_overview(self, *_):
+        if not hasattr(self, 'team_overview_table'):
+            return
+        team = self.selected_team_overview()
+        members = team['members'] if team else []
+        labels = {'configured': T('В каталоге'), 'missing': T('Роль отсутствует'),
+                  'hidden': T('Роль скрыта')}
+        self.team_overview_table.setRowCount(len(members))
+        for index, member in enumerate(members):
+            model = (member['model'] or T('По умолчанию')) if member['resolved'] else '—'
+            missing = member['missing_skills']
+            skills = ('—' if not member['resolved'] else
+                      str(len(member['skills'])) + (' · ' + T('Не проверено') if missing is None
+                      else (' · ' + T('Недоступно: ') + str(len(missing)) if missing else '')))
+            for column, value in enumerate((str(index + 1), member['name'], model,
+                                           skills, labels[member['status']])):
+                item = QTableWidgetItem(str(value))
+                item.setToolTip(str(value))
+                self.team_overview_table.setItem(index, column, item)
+        if members:
+            self.team_overview_table.selectRow(0)
+        self.render_team_overview_skills()
+
+    def render_team_overview_skills(self):
+        team = self.selected_team_overview()
+        index = self.team_overview_table.currentRow()
+        if not team or not 0 <= index < len(team['members']):
+            self.team_overview_skills.clear()
+            return
+        member = team['members'][index]
+        missing = member['missing_skills']
+        if not member['resolved']:
+            self.team_overview_skills.setPlainText(T('Роль недоступна в каталоге.'))
+            return
+        lines = [member['name']]
+        if missing is None:
+            lines.append(T('Библиотека Skills не проверена.'))
+        lines.extend(name + (' · ' + T('Недоступен') if missing is not None and name in missing else '')
+                     for name in member['skills'])
+        if not member['skills']:
+            lines.append(T('Skills не назначены.'))
+        self.team_overview_skills.setPlainText('\n'.join(lines))
+
+    def invalidate_team_overview(self):
+        if not hasattr(self, 'team_overview_combo'):
+            return
+        if self.team_overview_job is not None:
+            self.team_overview_discard = True
+        if self.team_overview_data is not None or self.team_overview_discard:
+            self.team_overview_data = None
+            self.team_overview_combo.clear()
+            self.team_overview_combo.setEnabled(False)
+            self.team_overview_table.setRowCount(0)
+            self.team_overview_skills.clear()
+            self.team_overview_status.setText(T('Конфигурация могла измениться. Обновите состав.'))
+
     def build_agent_tools(self):
         group = QGroupBox(T('Инструменты агентов'))
         layout = QVBoxLayout(group)
+        if self._sidebar_preview:
+            self.agent_tools_summary = QLabel(T('Ожидается проверка'))
+            self.agent_tools_summary.setWordWrap(True)
+            self.agent_tools_summary.setObjectName('Subheader')
+            layout.addWidget(self.agent_tools_summary)
         self.agent_tool_status = {}
         self.agent_tool_install_buttons = {}
         self.agent_tool_version_buttons = {}
@@ -6180,16 +6940,17 @@ class Window(QMainWindow):
         row.addWidget(btn(T('OCR: проверить LLM'), lambda: self.run_ocr(False)))
         row.addWidget(btn(T('OCR: ревью Git diff'), lambda: self.run_ocr(True)))
         layout.addLayout(row)
-        layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
-        layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
-        layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
-        layout.addWidget(btn('VRAM/RAM Scheduler', self.open_resource_scheduler))
-        layout.addWidget(btn(T('Переключение моделей'), self.open_model_switch))
-        layout.addWidget(btn(T('Career Dashboard'), self.open_career_dashboard))
-        layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
-        layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
-        layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
-        layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
+        if not self._sidebar_preview:
+            layout.addWidget(btn(T('Конструктор команд'), self.open_team_builder, primary=True))
+            layout.addWidget(btn(T('Каталог агентов'), self.open_agent_catalog, primary=True))
+            layout.addWidget(btn(T('Agent Dashboard'), self.open_agent_dashboard))
+            layout.addWidget(btn('VRAM/RAM Scheduler', self.open_resource_scheduler))
+            layout.addWidget(btn(T('Переключение моделей'), self.open_model_switch))
+            layout.addWidget(btn(T('Career Dashboard'), self.open_career_dashboard))
+            layout.addWidget(btn(T('Однопоточный режим DreamTeam'), self.sequential_agents))
+            layout.addWidget(btn(T('Лимит Skills команды'), self.skill_capacity))
+            layout.addWidget(btn(T('Автосбор карьерного опыта'), self.configure_career_sources))
+            layout.addWidget(btn(T('Управление библиотекой Skills'), self.open_skill_manager, primary=True))
         layout.addWidget(btn(T('Обновить состояние инструментов'),
                              lambda: self.refresh_agent_tools(invalidate=True)))
         self.refresh_agent_tools()
@@ -6197,9 +6958,11 @@ class Window(QMainWindow):
 
     def open_team_builder(self):
         TeamBuilderDialog(self).exec()
+        self.invalidate_team_overview()
 
     def open_agent_catalog(self):
         AgentCatalogDialog(self).exec()
+        self.invalidate_team_overview()
 
     def open_agent_dashboard(self):
         AgentDashboardDialog(self).exec()
@@ -6342,6 +7105,7 @@ class Window(QMainWindow):
 
     def open_skill_manager(self):
         SkillManagerDialog(self).exec()
+        self.invalidate_team_overview()
 
     def refresh_agent_tools(self, *, invalidate=False):
         if invalidate:
@@ -6367,6 +7131,12 @@ class Window(QMainWindow):
         if signature == self._agent_tool_signature:
             return
         self._agent_tool_signature = signature
+        if hasattr(self, 'agent_tools_summary'):
+            installed, missing, unknown = ui_agent_view.tool_counts(
+                agent_tools.TOOLS, states, unavailable=bool(busy or self._agent_tool_error))
+            self.agent_tools_summary.setText(
+                T('Установлено: {installed} · Не установлено: {missing} · Не проверено: {unknown}').format(
+                    installed=installed, missing=missing, unknown=unknown))
         for sid, label in getattr(self, 'agent_tool_status', {}).items():
             installed = states.get(sid)
             if installed is None:
@@ -6476,13 +7246,28 @@ class Window(QMainWindow):
         return self._service_monitor_slow or section in self._service_monitor_errors
 
     def update_builtin_services(self, snapshot):
+        if hasattr(self, 'service_counts_label'):
+            counts = ui_service_view.service_counts(self.service_labels, snapshot, self.service_busy,
+                                                   self.service_snapshot_stale('builtins'))
+            summary = T('Работают: {running} · Остановлены: {stopped} · Внешние: {external} · Операция: {busy} · Неизвестно: {unknown}').format(**counts)
+            if self.service_counts_label.text() != summary:
+                self.service_counts_label.setText(summary)
+        if hasattr(self, 'media_comfy_status'):
+            state = ui_service_view.service_display_state('comfy', snapshot, self.service_busy,
+                                                          self.service_snapshot_stale('builtins'))
+            text = {'running': T('Работает'), 'stopped': T('Остановлен'),
+                    'external': T('Внешний процесс'), 'busy': T('⏳ Выполняется…'),
+                    'unknown': T('Ожидается проверка')}[state]
+            if self.media_comfy_status.text() != text:
+                self.media_comfy_status.setText(text)
+            self.media_comfy_open.setEnabled(state != 'busy')
         for sid, lab in self.service_labels.items():
             button = self.service_buttons[sid]
             if sid in self.service_busy:
                 label, caption, color, enabled = T('⏳ Выполняется…'), T('⏳ Выполняется…'), '#ffc578', False
             else:
                 state = snapshot.get(sid)
-                if state is None or self.service_snapshot_stale('builtins'):
+                if state not in ('running', 'stopped', 'external') or self.service_snapshot_stale('builtins'):
                     label, caption, color, enabled = T('Ожидается проверка'), T('Ожидается проверка'), '#91a4bc', False
                 elif state == 'running':
                     label, caption, color, enabled = T('● Работает'), T('■ Остановить'), '#63d6ac', True
@@ -6491,12 +7276,12 @@ class Window(QMainWindow):
                 else:
                     label, caption, color, enabled = T('○ Остановлен'), T('▶ Запустить'), '#a1b4cf', True
             lab.setText(label)
-            lab.setStyleSheet('color:' + color + ';')
+            lab.setStyleSheet('color:' + theme_color(color) + ';')
             button.setText(caption)
             button.setEnabled(enabled)
             if hasattr(self, 'service_open_buttons'):
                 self.service_open_buttons[sid].setEnabled(sid not in self.service_busy)
-            button.setStyleSheet('background:#63333b;border:1px solid #ae5364;' if 'Остановить' in caption or 'Stop' in caption else '')
+            button.setStyleSheet(theme_css('background:#63333b;border:1px solid #ae5364;' if 'Остановить' in caption or 'Stop' in caption else ''))
 
     def toggle_builtin_service(self, sid):
         if sid in self.service_busy:
@@ -6694,6 +7479,22 @@ class Window(QMainWindow):
                 table.setCurrentCell(-1, -1)
             elif table.currentRow() != selected_row:
                 table.selectRow(selected_row)
+        self.update_service_runtime_summary()
+
+    def update_service_runtime_summary(self, *_):
+        if not hasattr(self, 'service_runtime_summary'):
+            return
+        counts = ui_service_view.runtime_summary(self._monitor_snapshot.get('states'),
+                                                bool(self._monitor_error or self._monitor_slow))
+        if counts is None:
+            text = T('Состояние экземпляров не подтверждено. Показанные строки могут быть устаревшими.')
+        else:
+            text = T('Активные процессы: {active} · Готовы: {ready} · Загружаются: {starting}').format(**counts)
+        if self.service_runtime_summary.text() != text:
+            self.service_runtime_summary.setText(text)
+        self.no_instances.setVisible(counts is not None and counts['active'] == 0)
+        selected = self.instances_table.currentRow() >= 0 and bool(self.instances_table.selectedItems())
+        self.instance_stop_button.setEnabled(counts is not None and selected)
 
     def open_selected_instance_log(self):
         row = self.instances_table.currentRow()
@@ -6703,6 +7504,9 @@ class Window(QMainWindow):
         self.show_log_dialog(item.text())
 
     def stop_selected_instance(self):
+        if self._sidebar_preview and (self._monitor_error or self._monitor_slow or 'states' not in self._monitor_snapshot):
+            self.refresh_status()
+            return
         row = self.instances_table.currentRow()
         item = self.instances_table.item(row, 0) if row >= 0 else None
         if not item: return
@@ -6726,9 +7530,31 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(1120)
+        content.setMinimumHeight(1120 if not self._sidebar_preview else 0)
         l = QVBoxLayout(content)
         w.setWidget(content)
+        if self._sidebar_preview:
+            workspace = QWidget()
+            outer = QVBoxLayout(workspace)
+            heading = QLabel(T('Лаборатория испытаний'))
+            heading.setObjectName('Header')
+            outer.addWidget(heading)
+            self.test_workspace = QTabWidget()
+            outer.addWidget(self.test_workspace, 1)
+            self.test_prepare_page = w
+            self.test_workspace.addTab(w, T('Подготовка Benchmark v2'))
+            self.test_progress_page = QScrollArea()
+            self.test_progress_page.setWidgetResizable(True)
+            progress_content = QWidget()
+            progress_layout = QVBoxLayout(progress_content)
+            self.test_progress_page.setWidget(progress_content)
+            self.test_workspace.addTab(self.test_progress_page, T('Ход испытания'))
+            self.test_classic_page = QScrollArea()
+            self.test_classic_page.setWidgetResizable(True)
+            classic_content = QWidget()
+            classic_layout = QVBoxLayout(classic_content)
+            self.test_classic_page.setWidget(classic_content)
+            self.test_workspace.addTab(self.test_classic_page, T('Одиночные тесты'))
 
         # Benchmark v2: sequential, multi-profile test run with structured progress.
         v2 = QGroupBox(T('Benchmark v2 — последовательное сравнение одной, нескольких или всех моделей'))
@@ -6746,6 +7572,11 @@ class Window(QMainWindow):
         select_row.addWidget(btn(T('Выбрать все модели'), self.select_all_benchmark_v2, slim=True))
         select_row.addWidget(btn(T('Снять все отметки'), self.clear_benchmark_v2_selection, slim=True))
         select_row.addStretch()
+        if self._sidebar_preview:
+            self.bench_v2_selection_count = QLabel('')
+            self.bench_v2_selection_count.setObjectName('Subheader')
+            select_row.addWidget(self.bench_v2_selection_count)
+            self.bench_v2_models.itemChanged.connect(self.update_benchmark_selection_count)
         v2_layout.addLayout(select_row)
         self.experiment_group = QGroupBox(T('Экспериментальные параметры модели'))
         layout = QVBoxLayout(self.experiment_group)
@@ -6757,6 +7588,7 @@ class Window(QMainWindow):
         layout.addWidget(self.experiment_label)
         grid = QGridLayout()
         self.experiment_fields = {}
+        self.experiment_field_labels = {}
         for index, (key, title, hint) in enumerate((
                 ('context', T('Контекст (токены)'), '4096–524288'),
                 ('ngl', 'GPU layers', '0–999'),
@@ -6766,13 +7598,23 @@ class Window(QMainWindow):
                 ('n_cpu_moe', 'CPU MoE layers', '0–999'),
                 ('cache_type_k', 'KV K', 'f16 / q8_0 / q4_0'),
                 ('cache_type_v', 'KV V', 'f16 / q8_0 / q4_0'),
-                ('no_kv_offload', 'No KV offload', 'true / false'))):
+                ('no_kv_offload', 'No KV offload', 'true / false'),
+                ('strata_kv', 'STRATA KV', 'fp16 / int8 / q4_0 / k8v4'),
+                ('strata_ple', 'STRATA PLE', 'q4 / q8'),
+                ('strata_mtp', 'STRATA MTP', 'off / on / auto'),
+                ('strata_effort', 'STRATA Effort', 'off / low / high / xhigh'),
+                ('strata_vision', 'STRATA Vision', 'off / on / gpu / cpu'),
+                ('strata_loop', 'STRATA Loop', 'off / on'),
+                ('strata_vram_reserve', T('Резерв VRAM, MiB'), '0–65536'),
+                ('strata_deterministic', 'Deterministic', 'true / false'))):
             field = QLineEdit()
             field.setPlaceholderText(hint)
             field.setAccessibleName(title)
             field.textEdited.connect(lambda value, k=key: self.edit_benchmark_experiment(k, value))
             self.experiment_fields[key] = field
-            grid.addWidget(QLabel(title), index // 3 * 2, index % 3)
+            label = QLabel(title)
+            self.experiment_field_labels[key] = label
+            grid.addWidget(label, index // 3 * 2, index % 3)
             grid.addWidget(field, index // 3 * 2 + 1, index % 3)
         layout.addLayout(grid)
         buttons = QHBoxLayout()
@@ -6824,7 +7666,12 @@ class Window(QMainWindow):
         self.bench_v2_tool_timeout.setRange(10, 600)
         self.bench_v2_tool_timeout.setValue(int(self.settings_data.get('benchmark_v2_tool_timeout', 90)))
         timeout_grid.addWidget(self.bench_v2_tool_timeout, 2, 1)
-        v2_layout.addLayout(timeout_grid)
+        if self._sidebar_preview:
+            timeout_details = QWidget()
+            timeout_details.setLayout(timeout_grid)
+            self.add_view_disclosure(v2_layout, timeout_details, 'Таймауты и бюджет (используются при запуске)')
+        else:
+            v2_layout.addLayout(timeout_grid)
 
         advanced = QGroupBox(T('Расширенные параметры Benchmark v2'))
         advanced.setCheckable(True)
@@ -6855,6 +7702,8 @@ class Window(QMainWindow):
         advanced_fields.setVisible(False)
         advanced.toggled.connect(advanced_fields.setVisible)
         advanced_layout.addWidget(advanced_fields)
+        if self._sidebar_preview:
+            advanced.setToolTip(T('Если группа выключена, запуск использует стандартные расширенные параметры.'))
         v2_layout.addWidget(advanced)
         self.bench_v2_advanced_group = advanced
 
@@ -6870,47 +7719,66 @@ class Window(QMainWindow):
         self.bench_v2_cancel_btn = btn(T('⏹ Остановить Benchmark v2'), self.cancel_benchmark_v2, False, True)
         self.bench_v2_cancel_btn.setEnabled(False)
         v2_buttons.addWidget(self.bench_v2_run_btn)
-        v2_buttons.addWidget(self.bench_v2_cancel_btn)
+        if self._sidebar_preview:
+            v2_buttons.addWidget(btn(T('Ход испытания'), lambda: self.show_test_page('progress')))
+        else:
+            v2_buttons.addWidget(self.bench_v2_cancel_btn)
         v2_buttons.addWidget(btn(T('📁 Папка отчётов'), lambda: self.open_url(core.REPORTS.as_uri())))
         v2_layout.addLayout(v2_buttons)
+        if self._sidebar_preview:
+            progress_box = QGroupBox(T('Benchmark v2 — выполнение'))
+            run_layout = QVBoxLayout(progress_box)
+            run_actions = QHBoxLayout()
+            run_actions.addWidget(self.bench_v2_cancel_btn)
+            run_actions.addWidget(btn(T('К подготовке'), lambda: self.show_test_page('prepare')))
+            run_actions.addWidget(btn(T('Паспорта моделей'), lambda: ui_routes.navigate(self, 'lab')))
+            run_actions.addWidget(btn(T('Отчёты'), lambda: ui_routes.navigate(self, 'results')))
+            run_layout.addLayout(run_actions)
+            progress_layout.addWidget(progress_box, 1)
+        else:
+            run_layout = v2_layout
 
         self.bench_v2_progress = QProgressBar()
         self.bench_v2_progress.setRange(0, 100)
         self.bench_v2_progress.setValue(0)
         self.bench_v2_progress.setFormat(T('Общий прогресс: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_progress)
+        run_layout.addWidget(self.bench_v2_progress)
         self.bench_v2_models_progress = QProgressBar()
         self.bench_v2_models_progress.setRange(0, 100)
         self.bench_v2_models_progress.setValue(0)
         self.bench_v2_models_progress.setFormat(T('Общий прогресс моделей: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_models_progress)
+        run_layout.addWidget(self.bench_v2_models_progress)
         self.bench_v2_model_progress = QProgressBar()
         self.bench_v2_model_progress.setRange(0, 100)
         self.bench_v2_model_progress.setValue(0)
         self.bench_v2_model_progress.setFormat(T('Текущая модель: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_model_progress)
+        run_layout.addWidget(self.bench_v2_model_progress)
         self.bench_v2_stage_progress = QProgressBar()
         self.bench_v2_stage_progress.setRange(0, 100)
         self.bench_v2_stage_progress.setValue(0)
         self.bench_v2_stage_progress.setFormat(T('Текущий этап: ') + '%p%')
-        v2_layout.addWidget(self.bench_v2_stage_progress)
+        run_layout.addWidget(self.bench_v2_stage_progress)
         self.bench_v2_live_details = QLabel(T('Модель, этап, затраченное время и ETA появятся здесь.'))
         self.bench_v2_live_details.setWordWrap(True)
         self.bench_v2_live_details.setObjectName('Subheader')
-        v2_layout.addWidget(self.bench_v2_live_details)
+        run_layout.addWidget(self.bench_v2_live_details)
         self.bench_v2_status = QLabel(T('Ожидание'))
         self.bench_v2_status.setWordWrap(True)
         self.bench_v2_status.setObjectName('Subheader')
-        v2_layout.addWidget(self.bench_v2_status)
+        run_layout.addWidget(self.bench_v2_status)
         self.bench_v2_output = QPlainTextEdit()
         self.bench_v2_output.setReadOnly(True)
         self.bench_v2_output.setMaximumBlockCount(3000)
-        self.bench_v2_output.setMaximumHeight(190)
+        if not self._sidebar_preview:
+            self.bench_v2_output.setMaximumHeight(190)
+        else:
+            self.bench_v2_output.setMinimumHeight(190)
         self.bench_v2_output.setPlaceholderText(T('Здесь появятся результаты этапов. Текущий процесс и процент обновляются отдельно, без новых строк в журнале.'))
-        v2_layout.addWidget(self.bench_v2_output)
+        run_layout.addWidget(self.bench_v2_output)
         l.addWidget(v2)
 
         # Preserve the original single-instance tests for focused/manual checks.
+        single_layout = classic_layout if self._sidebar_preview else l
         options = QGroupBox(T('Классические одиночные тесты (для уже запущенной модели)'))
         form = QGridLayout(options)
         form.addWidget(QLabel(T('Испытание')), 0, 0)
@@ -6958,18 +7826,26 @@ class Window(QMainWindow):
         self.cancel_btn.setEnabled(False)
         row.addWidget(self.cancel_btn)
         row.addWidget(btn(T('📁 Папка отчётов'), lambda: self.open_url(core.REPORTS.as_uri())))
-        l.addWidget(options)
-        l.addLayout(row)
+        single_layout.addWidget(options)
+        single_layout.addLayout(row)
         warn = QLabel(T('⚠ Android: Pi получает только инструменты чтения, но это НЕ файловая песочница. Не запускай на секретных репозиториях без отдельной изоляции.'))
         warn.setWordWrap(True)
-        l.addWidget(warn)
+        single_layout.addWidget(warn)
         self.test_output = QTextEdit()
         self.test_output.setReadOnly(True)
         self.test_output.setPlaceholderText(T('Здесь будет вывод теста, результаты записываются в папку data/reports/'))
-        l.addWidget(self.test_output, 1)
+        single_layout.addWidget(self.test_output, 1)
         self.render_benchmark_profiles(ui_monitor.benchmark_profile_rows(self.cfg.get('models', [])))
         self.refresh_benchmark_v2_profiles()
-        return w
+        return workspace if self._sidebar_preview else w
+
+    def show_test_page(self, page):
+        if not hasattr(self, 'test_workspace'):
+            return
+        attribute = ui_test_view.PAGE_ATTRIBUTES.get(page)
+        widget = getattr(self, attribute, None) if attribute else None
+        if widget is not None:
+            self.test_workspace.setCurrentWidget(widget)
 
     def experiment_model_item(self, alias):
         for index in range(self.bench_v2_models.count()):
@@ -7009,6 +7885,7 @@ class Window(QMainWindow):
             self.bench_v2_models.setCurrentItem(item)
             item.setCheckState(Qt.CheckState.Checked)
             self.tabs.setCurrentWidget(self.tab_tests)
+            self.show_test_page('prepare')
         self.show_benchmark_experiment()
         self.set_message(T('Параметры перенесены в тесты. Основной профиль не изменён.'))
         return True
@@ -7044,8 +7921,11 @@ class Window(QMainWindow):
                 field.clear()
             return
         draft = self._experiment_drafts.get(alias)
-        values = draft['fields'] if draft else {key: experiments.display(profile.get(key))
-                                                 for key in experiments.FIELDS}
+        values = draft['fields'] if draft else experiments.field_values(profile)
+        visible = set(experiments.fields_for(profile))
+        for key, field in self.experiment_fields.items():
+            field.setVisible(key in visible)
+            self.experiment_field_labels[key].setVisible(key in visible)
         self.experiment_group.setEnabled(not self.benchmark_v2_active)
         self.update_experiment_feedback(alias, profile, draft)
         for key, field in self.experiment_fields.items():
@@ -7075,7 +7955,7 @@ class Window(QMainWindow):
             return
         draft = self._experiment_drafts.setdefault(alias, {
             'base': experiments.fingerprint(profile),
-            'fields': {k: experiments.display(profile.get(k)) for k in experiments.FIELDS}})
+            'fields': experiments.field_values(profile)})
         draft['fields'][key] = value
         self.update_experiment_feedback(alias, profile, draft)
 
@@ -7167,8 +8047,9 @@ class Window(QMainWindow):
                 raise ValueError(T('Исходный профиль изменился — очисти черновик.') + ': ' + alias)
             changes = experiments.parse_fields(profile, draft['fields'])
             if changes:
-                if backend_manager.resolve(profile=profile)['kind'] != 'llama':
-                    raise ValueError(T('Эксперименты пока поддерживают только llama.cpp.'))
+                kind = backend_manager.resolve(profile=profile)['kind']
+                if kind != 'llama' and not (kind == 'strata-cli' and experiments.native(profile)):
+                    raise ValueError(T('Эксперименты поддерживают llama.cpp и нативный STRATA launch.'))
                 experiments.apply(profile, changes)
                 entries[alias] = {'base': draft['base'], 'changes': changes}
         return entries
@@ -7190,7 +8071,7 @@ class Window(QMainWindow):
             profile = self.profile_lookup(alias)
             updated = experiments.apply(profile, entry['changes'])
             original_draft = json.loads(json.dumps(self._experiment_drafts.get(alias)))
-            diff = '\n'.join(f"{key}: {experiments.display(profile.get(key)) or '—'} → {value}"
+            diff = '\n'.join(f"{key}: {experiments.display(experiments.field_value(profile, key)) or '—'} → {value}"
                              for key, value in entry['changes'].items())
             if QMessageBox.question(self, T('Сохранить модель'),
                     str(alias) + '\n\n' + diff + '\n\n' +
@@ -7259,19 +8140,36 @@ class Window(QMainWindow):
         if rows and widget.currentItem() is None:
             widget.setCurrentRow(0)
         widget.blockSignals(prior_block)
+        self.update_benchmark_selection_count()
         self.show_benchmark_experiment()
 
+    def selected_benchmark_aliases(self):
+        return ui_test_view.selected_aliases(
+            (item.data(Qt.ItemDataRole.UserRole), item.checkState() == Qt.CheckState.Checked)
+            for item in (self.bench_v2_models.item(i) for i in range(self.bench_v2_models.count())))
+
+    def update_benchmark_selection_count(self, *_):
+        if hasattr(self, 'bench_v2_selection_count'):
+            self.bench_v2_selection_count.setText(T('Отмечено для запуска: {count}').format(
+                count=len(self.selected_benchmark_aliases())))
+
+    def set_benchmark_selection(self, state):
+        widget = self.bench_v2_models
+        previous = widget.blockSignals(True)
+        try:
+            for index in range(widget.count()):
+                item = widget.item(index)
+                if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    item.setCheckState(state)
+        finally:
+            widget.blockSignals(previous)
+        self.update_benchmark_selection_count()
+
     def select_all_benchmark_v2(self):
-        for index in range(self.bench_v2_models.count()):
-            item = self.bench_v2_models.item(index)
-            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                item.setCheckState(Qt.CheckState.Checked)
+        self.set_benchmark_selection(Qt.CheckState.Checked)
 
     def clear_benchmark_v2_selection(self):
-        for index in range(self.bench_v2_models.count()):
-            item = self.bench_v2_models.item(index)
-            if item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                item.setCheckState(Qt.CheckState.Unchecked)
+        self.set_benchmark_selection(Qt.CheckState.Unchecked)
 
     def launch_benchmark_v2(self):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
@@ -7282,17 +8180,14 @@ class Window(QMainWindow):
             self._benchmark_profiles_poller.invalidate()
             self.refresh_benchmark_v2_profiles()
             return
-        selected = []
-        for index in range(self.bench_v2_models.count()):
-            item = self.bench_v2_models.item(index)
-            alias = item.data(Qt.ItemDataRole.UserRole)
-            if alias and item.checkState() == Qt.CheckState.Checked:
-                selected.append(str(alias))
+        selected = self.selected_benchmark_aliases()
         if not selected:
             QMessageBox.warning(self, T('Benchmark v2'), T('Отметь хотя бы одну модель для испытания.'))
             return
         try:
             entries = self.benchmark_experiment_entries(selected)
+            native_run = any(backend_manager.resolve(profile=self.profile_lookup(alias))['kind'] == 'strata-cli'
+                             for alias in selected)
             encoded_experiments = json.dumps(entries, ensure_ascii=True, separators=(',', ':'))
             if len(encoded_experiments) > 65536:
                 raise ValueError('Experiment data too large')
@@ -7309,6 +8204,8 @@ class Window(QMainWindow):
             T(f'Будет проверено моделей: {len(selected)}. Испытания выполняются последовательно.'),
             T('Уже работающие серверы останутся запущенными; будут остановлены только серверы, запущенные самим Benchmark v2.'),
         ]
+        if native_run:
+            details.append(T('STRATA: перед тестом останови управляемые модели. При неподтверждённом завершении проверь Runtime Recovery.'))
         if entries:
             details.append(T('Экспериментальные параметры применяются только к новому серверу. Останови основной экземпляр, если его порт занят. Основные профили не изменятся.') + '\n' + ', '.join(entries))
         if allow_network:
@@ -7363,6 +8260,7 @@ class Window(QMainWindow):
         self.benchmark_v2_buffer = ''
         self.benchmark_v2_decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.benchmark_v2_cancel_requested = False
+        self.benchmark_v2_native_run = native_run
         self.bench_v2_progress.setValue(0)
         self.bench_v2_models_progress.setValue(0)
         self.bench_v2_model_progress.setValue(0)
@@ -7371,6 +8269,7 @@ class Window(QMainWindow):
         self.bench_v2_status.setText(T('Подготовка Benchmark v2…'))
         self.bench_v2_output.clear()
         self.bench_v2_output.appendPlainText(T(f'Выбрано моделей: {len(selected)}'))
+        self.show_test_page('progress')
         self.proc = QProcess(self)
         self.proc.setWorkingDirectory(str(core.ROOT))
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -7388,7 +8287,7 @@ class Window(QMainWindow):
         self.bench_v2_cancel_btn.setEnabled(True)
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(False)
-        self.tabs.setCurrentIndex(2)
+        ui_routes.navigate(self, 'tests')
 
     def benchmark_v2_pipe(self):
         if not self.proc:
@@ -7488,10 +8387,13 @@ class Window(QMainWindow):
                 self.benchmark_v2_cancel_requested = True
                 self.bench_v2_status.setText(T('Отмена… завершаем текущий этап и очищаем процесс'))
                 self.proc.terminate()
-                QTimer.singleShot(10000, self.force_cancel_benchmark_v2)
+                # A detached STRATA runtime needs the runner alive for lease cleanup.
+                if not getattr(self, 'benchmark_v2_native_run', False):
+                    QTimer.singleShot(10000, self.force_cancel_benchmark_v2)
 
     def force_cancel_benchmark_v2(self):
-        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+        if (not getattr(self, 'benchmark_v2_native_run', False) and self.proc
+                and self.proc.state() != QProcess.ProcessState.NotRunning):
             self.proc.kill()
 
     def browse_project(self):
@@ -7566,7 +8468,8 @@ class Window(QMainWindow):
             return
         self.run_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        self.tabs.setCurrentIndex(2)
+        self.show_test_page('classic')
+        ui_routes.navigate(self, 'tests')
 
     def test_pipe(self):
         if self.proc:
@@ -7608,17 +8511,21 @@ class Window(QMainWindow):
         self.reports.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.reports.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.reports.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        l.addWidget(self.reports, 1)
+        reports_pane = QWidget()
+        reports_layout = QVBoxLayout(reports_pane)
+        reports_layout.setContentsMargins(0, 0, 0, 0)
+        reports_layout.addWidget(self.reports, 1)
         row2 = QHBoxLayout()
         row2.addWidget(btn(T('Показать отчёт'), self.show_readable_report))
         row2.addWidget(btn(T('Показать summary.json'), self.show_report))
         row2.addWidget(btn(T('Открыть папку отчёта'), self.open_report_dir))
         row2.addStretch()
-        l.addLayout(row2)
+        reports_layout.addLayout(row2)
         self.report_text = QTextEdit()
         self.report_text.setReadOnly(True)
         self.report_text.setMinimumHeight(130)
-        l.addWidget(self.report_text, 1)
+        self.reports_splitter = panel_splitter(content, 'Reports', (reports_pane, self.report_text), (300, 300))
+        l.addWidget(self.reports_splitter, 1)
         return w
 
     def selected_reports(self):
@@ -7722,9 +8629,26 @@ class Window(QMainWindow):
         w = QScrollArea()
         w.setWidgetResizable(True)
         content = QWidget()
-        content.setMinimumHeight(900)
+        content.setMinimumHeight(900 if not self._sidebar_preview else 0)
         layout = QVBoxLayout(content)
         w.setWidget(content)
+        if self._sidebar_preview:
+            heading = QLabel(T('Медиа и генерация'))
+            heading.setObjectName('Header')
+            layout.addWidget(heading)
+            comfy = QGroupBox('ComfyUI')
+            comfy_layout = QVBoxLayout(comfy)
+            self.media_comfy_status = QLabel(T('Ожидается проверка'))
+            comfy_layout.addWidget(self.media_comfy_status)
+            explanation = QLabel(T('Генерация изображений и 3D через внешний интерфейс ComfyUI. Открытие при необходимости запустит сервис.'))
+            explanation.setWordWrap(True)
+            comfy_layout.addWidget(explanation)
+            comfy_row = QHBoxLayout()
+            self.media_comfy_open = btn(T('Запустить или открыть ComfyUI'), lambda: self.open_service('comfy'))
+            comfy_row.addWidget(self.media_comfy_open)
+            comfy_row.addWidget(btn(T('Управление сервисами'), lambda: ui_routes.navigate(self, 'services')))
+            comfy_layout.addLayout(comfy_row)
+            layout.addWidget(comfy)
 
         intro = QLabel(T('Экспериментальные локальные инструменты обработки изображений. Модели и веса не входят в AI Model Lab.'))
         intro.setWordWrap(True)
@@ -7798,11 +8722,14 @@ class Window(QMainWindow):
         self.svg_cpu_mmproj_checkbox.setChecked(bool(config.get('keep_mmproj_on_cpu', True)))
         grid.addWidget(self.svg_flash_checkbox, 2, 0, 1, 2)
         grid.addWidget(self.svg_cpu_mmproj_checkbox, 2, 2, 1, 2)
-        layout.addWidget(params)
+        if self._sidebar_preview:
+            self.add_view_disclosure(layout, params, 'Технические параметры генерации')
+        else:
+            layout.addWidget(params)
 
         warning = QLabel(T('Модель может искажать текст, цифры и мелкие подписи. SVG диаграмм и схем обязательно проверяй вручную.'))
         warning.setWordWrap(True)
-        warning.setStyleSheet('color:#ffc578;')
+        warning.setStyleSheet(theme_css('color:#ffc578;'))
         layout.addWidget(warning)
 
         self.svg_status_label = QLabel(T('Готово к запуску. Проверь пути к модели и mmproj.'))
@@ -8072,6 +8999,10 @@ class Window(QMainWindow):
         cards.setHorizontalSpacing(8)
         cards.setVerticalSpacing(8)
         self.lab_kpi_labels = {}
+        if self._sidebar_preview:
+            self.lab_kpi_grid = cards
+            self.lab_kpi_widgets = []
+            self._lab_kpi_columns = 4
         card_specs = [
             ('generation', T('Генерация'), 'tok/s'),
             ('prompt', T('Обработка промпта'), 'tok/s'),
@@ -8087,13 +9018,15 @@ class Window(QMainWindow):
             card_layout = QVBoxLayout(card)
             value = QLabel('—')
             value.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            value.setStyleSheet('font-size:22px;font-weight:700;color:#e9f0fb;')
+            value.setStyleSheet(theme_css('font-size:22px;font-weight:700;color:#e9f0fb;'))
             sub = QLabel(unit)
             sub.setObjectName('Subheader')
             card_layout.addWidget(value)
             card_layout.addWidget(sub)
             self.lab_kpi_labels[key] = value
             cards.addWidget(card, index // 4, index % 4)
+            if self._sidebar_preview:
+                self.lab_kpi_widgets.append(card)
         layout.addLayout(cards)
 
         middle = QHBoxLayout()
@@ -8104,7 +9037,15 @@ class Window(QMainWindow):
         self.lab_profile_info.setMinimumHeight(185)
         self.lab_profile_info.setMaximumHeight(230)
         profile_layout.addWidget(self.lab_profile_info)
-        middle.addWidget(profile_box, 1)
+        if self._sidebar_preview:
+            profile_container = QWidget()
+            profile_container_layout = QVBoxLayout(profile_container)
+            profile_container_layout.setContentsMargins(0, 0, 0, 0)
+            self.add_view_disclosure(profile_container_layout, profile_box, 'Конфигурация и backend')
+            profile_container_layout.addStretch()
+            middle.addWidget(profile_container, 1)
+        else:
+            middle.addWidget(profile_box, 1)
 
         chart_box = QGroupBox(T('Телеметрия выбранного испытания'))
         chart_layout = QVBoxLayout(chart_box)
@@ -8150,6 +9091,11 @@ class Window(QMainWindow):
         history_actions.addWidget(btn(T('Открыть папку выбранного отчёта'), self.open_lab_report))
         history_actions.addStretch()
         history_layout.addLayout(history_actions)
+        if self._sidebar_preview:
+            hint = QLabel(T('Выберите две записи через Ctrl для сравнения. Сначала качество, затем наблюдаемые ресурсы и скорость.'))
+            hint.setWordWrap(True)
+            history_layout.addWidget(hint)
+            history_layout.addWidget(self.build_lab_comparison_view())
         self.lab_detail = QPlainTextEdit()
         self.lab_detail.setReadOnly(True)
         self.lab_detail.setMinimumHeight(100)
@@ -8256,9 +9202,10 @@ class Window(QMainWindow):
                         color = COLORS['good']
                     else:
                         color = COLORS['bad']
-                    item.setForeground(QBrush(QColor(color)))
+                    item.setForeground(QBrush(QColor(theme_color(color))))
                 self.lab_history.setItem(row, column, item)
         self.lab_history.blockSignals(False)
+        self.clear_lab_comparison_view()
 
         if visible:
             self.render_lab_passport(str(selected_alias), visible[0])
@@ -8397,13 +9344,85 @@ class Window(QMainWindow):
         samples = model_dashboard.load_telemetry(record.get('telemetry_path')) if record else []
         self.lab_chart.set_samples(samples, self.lab_metric_combo.currentData())
 
+    def build_lab_comparison_view(self):
+        self.lab_comparison_box = QGroupBox(T('Сравнение двух испытаний'))
+        layout = QVBoxLayout(self.lab_comparison_box)
+        self.lab_compare_names = QLabel('')
+        self.lab_compare_names.setTextFormat(Qt.TextFormat.PlainText)
+        self.lab_compare_names.setWordWrap(True)
+        layout.addWidget(self.lab_compare_names)
+        self.lab_compare_verdict = QLabel('')
+        self.lab_compare_verdict.setTextFormat(Qt.TextFormat.PlainText)
+        self.lab_compare_verdict.setWordWrap(True)
+        self.lab_compare_verdict.setObjectName('Subheader')
+        layout.addWidget(self.lab_compare_verdict)
+        self.lab_compare_quality = QTableWidget(0, 3)
+        self.lab_compare_quality.setHorizontalHeaderLabels([T('Проверка качества'), 'A', 'B'])
+        self.lab_compare_metrics = QTableWidget(0, 4)
+        self.lab_compare_metrics.setHorizontalHeaderLabels([T('Наблюдаемый показатель'), 'A', 'B', 'B − A'])
+        for table in (self.lab_compare_quality, self.lab_compare_metrics):
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            table.setSortingEnabled(False)
+            table.verticalHeader().hide()
+            header = table.horizontalHeader()
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for column in range(1, table.columnCount()):
+                header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+            table.setMinimumHeight(215 if table is self.lab_compare_quality else 270)
+            layout.addWidget(table)
+        hint = QLabel(T('Разность B − A — наблюдение, не рейтинг. MTP: разность в процентных пунктах. Подробности конфигурации ниже.'))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.lab_comparison_box.hide()
+        return self.lab_comparison_box
+
+    def clear_lab_comparison_view(self):
+        if hasattr(self, 'lab_comparison_box'):
+            self.lab_comparison_box.hide()
+            self.lab_compare_quality.setRowCount(0)
+            self.lab_compare_metrics.setRowCount(0)
+            self.lab_compare_names.clear()
+            self.lab_compare_verdict.clear()
+
+    def render_lab_comparison_view(self, first, second, quality, a, b, verdict, reasons):
+        if not hasattr(self, 'lab_comparison_box'):
+            return
+        names = []
+        for label, record in (('A', first), ('B', second)):
+            names.append(f"{label}: {record.get('name') or record.get('alias')} · "
+                         f"{self._lab_time(record.get('timestamp'))} · {record.get('kind')}")
+        self.lab_compare_names.setText('\n'.join(names))
+        self.lab_compare_verdict.setText('\n'.join([verdict, *reasons]))
+        rows = []
+        for key, left, right in quality['rows']:
+            values = []
+            for record, status in ((first, left), (second, right)):
+                state, score = ui_compare_view.quality_cell(record, key, status)
+                name = T(model_dashboard.STATUS_TITLES.get(state, state))
+                values.append(name + (' · ' + score if score is not None else ''))
+            rows.append((T(model_dashboard.STAGE_TITLES.get(key, key)), *values))
+        for table, data in ((self.lab_compare_quality, rows),
+                            (self.lab_compare_metrics, ui_compare_view.metric_rows(a, b))):
+            table.setRowCount(len(data))
+            for row, values in enumerate(data):
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(T(value) if column == 0 else value)
+                    item.setToolTip(item.text())
+                    table.setItem(row, column, item)
+        self.lab_comparison_box.show()
+
     def update_lab_selection(self):
         selected = self.selected_lab_records()
+        if len(selected) != 2:
+            self.clear_lab_comparison_view()
         if len(selected) == 1:
             record = selected[0]
             self.render_lab_passport(str(record.get('alias') or '__all__'), record)
         elif len(selected) == 2:
             self.compare_lab_records()
+        elif self._sidebar_preview:
+            self.lab_detail.setPlainText(T('Выберите две записи для сравнения.') if selected else '')
 
     def compare_lab_records(self):
         selected = self.selected_lab_records()
@@ -8441,8 +9460,11 @@ class Window(QMainWindow):
             'different_backend': T('Различаются backend'),
             'incomplete_quality': T('Не завершены или несопоставимы проверки качества'),
         }
-        lines.append(verdicts[quality['verdict']])
-        lines.extend('• ' + reasons[reason] for reason in quality['reasons'])
+        verdict = verdicts[quality['verdict']]
+        reason_lines = ['• ' + reasons[reason] for reason in quality['reasons']]
+        self.render_lab_comparison_view(first, second, quality, a, b, verdict, reason_lines)
+        lines.append(verdict)
+        lines.extend(reason_lines)
         lines.extend(f"{key}: {left or '—'} → {right or '—'}"
                      for key, left, right in quality['rows'])
         lines.extend(['', T('Ресурсы и скорость (наблюдения, не оценка качества)')])
@@ -8510,6 +9532,17 @@ class Window(QMainWindow):
     def profile_lookup(self, alias):
         return next((p for p in self.cfg.get('models',[]) if p.get('id') == alias), None)
 
+    def change_theme_preference(self, *_):
+        mode = ui_theme.normalize(self.theme_combo.currentData())
+        self._view_preferences.setValue(ui_theme.SETTINGS_KEY, mode)
+        self._view_preferences.sync()
+        if self._view_preferences.status() != QSettings.Status.NoError:
+            self.theme_status.setText(T('Не удалось сохранить тему интерфейса.'))
+            return
+        self._theme_preference = mode
+        self.theme_status.setText(T('Тема будет применена при следующем запуске.')
+                                  if mode != self._applied_theme_preference else T('Тема уже применена.'))
+
     def build_settings(self):
         w = QScrollArea()
         w.setWidgetResizable(True)
@@ -8518,6 +9551,19 @@ class Window(QMainWindow):
         w.setWidget(content)
         self.settings_scroll = w
         self.settings_wheel_guard = SettingsWheelGuard(w)
+        if self._sidebar_preview:
+            appearance = QGroupBox(T('Внешний вид'))
+            appearance_layout = QFormLayout(appearance)
+            self.theme_combo = QComboBox()
+            for mode, label in (('system', 'Системная тема'), ('dark', 'Тёмная тема'), ('light', 'Светлая тема')):
+                self.theme_combo.addItem(T(label), mode)
+            self.theme_combo.setCurrentIndex(self.theme_combo.findData(self._theme_preference))
+            self.theme_status = QLabel(T('Тема уже применена.'))
+            self.theme_status.setWordWrap(True)
+            appearance_layout.addRow(T('Цветовая тема'), self.theme_combo)
+            appearance_layout.addRow(self.theme_status)
+            self.theme_combo.currentIndexChanged.connect(self.change_theme_preference)
+            l.addWidget(appearance)
 
         common = QGroupBox(T('Общие настройки программы и хранение данных'))
         grid = QGridLayout(common)
@@ -9297,20 +10343,18 @@ class Window(QMainWindow):
             raise ValueError(T('Micro batch не может быть больше batch'))
         return profile
 
-    def persist_profiles(self):
-        """Back up previous models.json in the same app folder before every edit."""
-        import datetime as dt
-        import shutil
-        backups=core.DATA/'backups'
-        backups.mkdir(parents=True,exist_ok=True)
-        if core.MODELS.is_file():
-            stamp=dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-            dest=backups/f'models_{stamp}.json'
-            shutil.copy2(core.MODELS,dest)
-            dest.chmod(0o600)
-        core.atomic_json(core.MODELS,self.cfg)
-        previous=sorted(backups.glob('models_*.json'))
-        for old in previous[:-20]: old.unlink(missing_ok=True)
+    def persist_profiles(self, updated):
+        """Never overwrite a newer on-disk profile catalogue with a stale GUI copy."""
+        try:
+            with resource_scheduler._admission_lock():
+                if core.config() != self.cfg:
+                    raise RuntimeError(T('models.json изменён извне; открой приложение заново.'))
+                model_catalog.save_config(core.MODELS, updated)
+            self.cfg = updated
+            return True
+        except Exception as exc:
+            QMessageBox.warning(self, T('Ошибка профиля'), str(exc))
+            return False
 
     def save_current_model(self, silent=False):
         alias=self.editor_current_alias
@@ -9322,11 +10366,11 @@ class Window(QMainWindow):
             if any(p['id']==updated['id'] and p['id']!=alias for p in self.cfg.get('models',[])):
                 raise ValueError(T('Этот ID уже используется'))
             new_models=[updated if p['id']==alias else p for p in self.cfg.get('models',[])]
-            if len(new_models)!=len(self.cfg.get('models',[])):
+            if not any(p.get('id') == alias for p in self.cfg.get('models', [])):
                 raise ValueError(T('Исходный профиль не найден'))
             obj={**self.cfg,'models':new_models}
-            self.cfg=obj
-            self.persist_profiles()
+            if not self.persist_profiles(obj):
+                return False
             self.editor_dirty=False;self.editor_current_alias=updated['id']
             self.populate_settings_tree();self.populate_model_tree()
             self.select_alias_in_trees(updated['id'])
@@ -9461,7 +10505,7 @@ class Window(QMainWindow):
         preview.setPlainText('\n'.join(report_lines))
         layout.addWidget(preview, 1)
         duplicate_box = QCheckBox(T(
-            'Удалить повторные профили с одинаковым GGUF (файлы не затрагивать)'
+            'Удалить только полностью совпадающие профили (файлы не затрагивать)'
         ))
         duplicate_box.setEnabled(bool(duplicate))
         duplicate_box.setChecked(False)
@@ -9589,11 +10633,12 @@ class Window(QMainWindow):
                  'port':self.next_port(),'gpu':'','path':'','match':'*.gguf',
                  'preferred_client':'pi',
                  'sampling':{'temp':.7,'top_p':.8,'top_k':20,'min_p':0,'repeat_penalty':1}}
-        self.cfg['models'].append(profile)
-        self.persist_profiles()
+        updated = {**self.cfg, 'models': [*self.cfg['models'], profile]}
+        if not self.persist_profiles(updated):
+            return
         self.populate_settings_tree();self.populate_model_tree()
         self.select_alias_in_trees(alias)
-        self.tabs.setCurrentIndex(4)
+        ui_routes.navigate(self, 'settings')
 
     def clone_model(self):
         if self.editor_dirty and not self.confirm_discard_or_save(): return
@@ -9605,11 +10650,12 @@ class Window(QMainWindow):
         clone['id']=self.unique_alias(original['id']+'-copy')
         clone['name']=original.get('name',original['id'])+T(' (копия)')
         clone['port']=self.next_port()
-        self.cfg['models'].append(clone)
-        self.persist_profiles()
+        updated = {**self.cfg, 'models': [*self.cfg['models'], clone]}
+        if not self.persist_profiles(updated):
+            return
         self.populate_settings_tree();self.populate_model_tree()
         self.select_alias_in_trees(clone['id'])
-        self.tabs.setCurrentIndex(4)
+        ui_routes.navigate(self, 'settings')
         QMessageBox.information(self,T('Копия модели'),T(f"Создан {clone['id']} на порту {clone['port']}.\nПроверь GPU: сейчас он скопирован из исходного профиля."))
 
     def delete_model(self):
@@ -9617,8 +10663,9 @@ class Window(QMainWindow):
         if not items:return
         alias=items[0].data(0,Qt.ItemDataRole.UserRole)
         def actual_delete():
-            self.cfg['models']=[p for p in self.cfg.get('models',[]) if p.get('id')!=alias]
-            self.persist_profiles()
+            updated = {**self.cfg, 'models': [p for p in self.cfg.get('models', []) if p.get('id') != alias]}
+            if not self.persist_profiles(updated):
+                return
             self.editor_dirty=False;self.editor_current_alias=None
             self.populate_settings_tree();self.populate_model_tree()
             if self.settings_tree.topLevelItemCount():
@@ -9701,14 +10748,15 @@ class Window(QMainWindow):
         if not profile:
             return
         try:
-            maximum = min(32768, int(profile['context']))
+            native = backend_manager.resolve(profile=profile)['kind'] == 'strata-cli'
+            maximum = min(524288 if native else 32768, int(profile['context']))
             if maximum < 4096:
                 raise ValueError('Invalid saved context')
         except (KeyError, TypeError, ValueError):
             QMessageBox.warning(self, 'AutoTune', T('Проверь контекст сохранённого профиля.'))
             return
         context, ok = QInputDialog.getInt(self, 'AutoTune', T('Контекст для пробной конфигурации'),
-                                         min(8192, maximum), 4096, maximum, 1024)
+                                         maximum if native else min(8192, maximum), 4096, maximum, 1024)
         if not ok:
             return
         reserve, ok = QInputDialog.getInt(self, 'AutoTune', T('Резерв свободной VRAM, MiB'),
@@ -9726,7 +10774,10 @@ class Window(QMainWindow):
                 if not ok:
                     return
                 result = json.loads(message)
-                transfer_status = self.store_auto_tune_candidate(alias, result, original_draft)
+                if result.get('status') == 'strata_plan':
+                    transfer_status = T('STRATA: проверены планы запуска. Основной профиль и черновик не изменены.')
+                else:
+                    transfer_status = self.store_auto_tune_candidate(alias, result, original_draft)
                 self.set_message(transfer_status)
                 self.show_auto_tune_report(alias, result, transfer_status)
             finally:
@@ -9755,7 +10806,47 @@ class Window(QMainWindow):
         status = QLabel(transfer_status)
         status.setWordWrap(True)
         layout.addWidget(status)
-        if result['changes'] is None:
+        if result.get('status') == 'strata_plan':
+            rows = result['candidates']
+            table = QTableWidget(len(rows), 7)
+            table.setHorizontalHeaderLabels([T('Вариант'), T('Контекст'), 'KV', 'PLE', 'MTP', T('Резерв MiB'), T('План')])
+            for row, candidate in enumerate(rows):
+                values = (candidate['name'], candidate['context'], candidate['kv'], candidate['ple'],
+                          candidate['mtp'], candidate['vram_reserve'],
+                          T('Подтверждён') if candidate['status'] == 'plan_confirmed' else T('Отклонён'))
+                for col, value in enumerate(values):
+                    item = cell(value)
+                    if candidate.get('error'):
+                        item.setToolTip(candidate['error'])
+                    table.setItem(row, col, item)
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            layout.addWidget(table)
+            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+            def transfer():
+                index = table.currentRow()
+                if index < 0 or rows[index]['status'] != 'plan_confirmed':
+                    QMessageBox.warning(dialog, 'AutoTune', T('Выбери подтверждённый вариант.'))
+                    return
+                try:
+                    profile = self.profile_lookup(alias)
+                    if not profile or experiments.fingerprint(profile) != result['base']:
+                        raise ValueError(T('Исходный профиль изменился. Повтори AutoTune.'))
+                    changes = experiments.changes_between(profile, rows[index]['profile'])
+                    if not changes:
+                        QMessageBox.information(dialog, 'AutoTune', T('Вариант совпадает с сохранённым профилем.'))
+                        return
+                    draft = experiments.draft_from_candidate(profile, alias, result['base'], changes)
+                    if self.import_experiment_draft(alias, draft):
+                        dialog.accept()
+                except (ValueError, TypeError, KeyError) as exc:
+                    QMessageBox.warning(dialog, 'AutoTune', str(exc))
+            layout.addWidget(btn(T('Использовать выбранный вариант в тестах'), transfer))
+            warning = QLabel(T('План не подтверждает фактическую скорость, качество и использование VRAM.'))
+            warning.setWordWrap(True)
+            layout.addWidget(warning)
+        elif result['changes'] is None:
             warning = QLabel(T('Движок вернул дополнительные параметры размещения. Требуется ручная проверка; частичный перенос запрещён.'))
             warning.setWordWrap(True)
             layout.addWidget(warning)
@@ -9780,7 +10871,7 @@ class Window(QMainWindow):
     def open_selected_in_editor(self,*_):
         alias=self.selected_alias()
         if not alias:return
-        self.tabs.setCurrentIndex(4)
+        ui_routes.navigate(self, 'settings')
         self.select_tree_alias(self.settings_tree,alias)
         self.editor_tabs.setCurrentIndex(0)
         QTimer.singleShot(0, lambda: self.settings_scroll.verticalScrollBar().setValue(self.editor_split.y()))
@@ -9805,7 +10896,7 @@ class Window(QMainWindow):
         core.atomic_json(core.SETTINGS, data)
         self.settings_data = data
         try:
-            cache_scheduler.configure(core.ROOT, int(data.get(cache_scheduler.INTERVAL_KEY, 0)),
+            cache_scheduler.configure(core.STATE_ROOT, int(data.get(cache_scheduler.INTERVAL_KEY, 0)),
                                      reset=(old_interval != data.get(cache_scheduler.INTERVAL_KEY, 0)))
         except Exception as exc:
             QMessageBox.warning(self, T('Расписание автоочистки'),
@@ -9838,7 +10929,7 @@ class Window(QMainWindow):
             return
         item = self.tree.currentItem()
         key = (item.data(0, Qt.ItemDataRole.UserRole), item.data(0, FOLDER_ROLE)) if item else None
-        self._gui_load_original = (self.tabs.currentIndex(), key,
+        self._gui_load_original = (ui_routes.current_route(self), key,
                                    self.tree.verticalScrollBar().value(),
                                    self.tree.horizontalScrollBar().value())
         self._gui_load_plan = GuiLoadPlan(cycles=10)
@@ -9909,7 +11000,7 @@ class Window(QMainWindow):
                         if not item.isHidden() and (item.parent() is None or not item.parent().isHidden()):
                             self.tree.setCurrentItem(item)
                         break
-            self.tabs.setCurrentIndex(tab)
+            ui_routes.navigate(self, tab)
             self.tree.verticalScrollBar().setValue(vertical)
             self.tree.horizontalScrollBar().setValue(horizontal)
         self.gui_diag_button.setText(T('Диагностика GUI'))
@@ -9963,7 +11054,7 @@ class Window(QMainWindow):
         if hasattr(self,'test_output'):self.test_output.append('\n'+text)
 
     def live_log_visible(self):
-        return (hasattr(self, 'live_logs') and self.isVisible() and not self.isMinimized()
+        return (hasattr(self, 'live_logs') and self._model_expert and self.isVisible() and not self.isMinimized()
                 and self.tabs.currentWidget() is getattr(self, 'tab_models', None))
 
     def update_live_log(self):
@@ -10032,6 +11123,9 @@ class Window(QMainWindow):
                 self._monitor_slow = True
                 self.status_label.setText(T('Мониторинг: медленный ответ, показаны прежние данные'))
                 self.refresh_model_action_button()
+                self.render_model_summary(self.selected_model_profile())
+                self.update_service_runtime_summary()
+                self.render_overview()
             return
         self._monitor_started = None
         self._monitor_slow = False
@@ -10041,6 +11135,9 @@ class Window(QMainWindow):
             self.status_label.setText(T('Мониторинг: ошибка обновления'))
             self.status_label.setToolTip(self._monitor_error)
             self.refresh_model_action_button()
+            self.render_model_summary(self.selected_model_profile())
+            self.update_service_runtime_summary()
+            self.render_overview()
             return
         snapshot = result["data"]
         errors = snapshot.pop("errors", {})
@@ -10051,6 +11148,7 @@ class Window(QMainWindow):
         self.status_label.setToolTip(T('Время опроса: ') + f"{result['elapsed']:.2f} s" +
                                      ("\n" + "\n".join(errors.values()) if errors else ""))
         self._gui_diagnostics.measure('gui.monitor.render', self.render_monitor_snapshot)
+        self.render_overview()
 
     def invalidate_service_snapshot(self, section):
         self._service_monitor.invalidate()
@@ -10086,6 +11184,7 @@ class Window(QMainWindow):
         measure = self._gui_diagnostics.measure
         measure('gui.services.builtin', self.update_builtin_services, self._monitor_snapshot.get('builtins', {}))
         measure('gui.services.custom', self.refresh_custom_services)
+        self.render_overview()
 
     def apply_process_usage(self):
         result = self._process_monitor.take()
@@ -10130,7 +11229,9 @@ class Window(QMainWindow):
                 gpus = result['data']
                 gpu = next((row for row in gpus if row.get('index') == 0), gpus[0])
                 self.graph_gpu.add(gpu.get('gpu'))
-                self.graph_vram.maximum = max(22, float(gpu.get('vram_total', 22)) / 1024)
+                self.graph_temp.add(gpu.get('temp'))
+                self.graph_power.add(gpu.get('power'))
+                self.graph_vram.maximum = max(0.1, float(gpu.get('vram_total') or 22528) / 1024)
                 self.graph_vram.add(gpu.get('vram', 0) / 1024)
             else:
                 ram = result['data']
@@ -10139,6 +11240,7 @@ class Window(QMainWindow):
             changed = True
         if changed:
             self._gui_diagnostics.measure('gui.resources.render', self.render_resource_snapshot)
+            self.render_overview()
 
     def render_resource_snapshot(self):
         snapshot = self._monitor_snapshot
