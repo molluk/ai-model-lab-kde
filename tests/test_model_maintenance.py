@@ -88,7 +88,7 @@ class TestModelMaintenance(unittest.TestCase):
         self.assertEqual(plan["config"]["models"][0], profile)
         self.assertFalse(plan["changes"])
 
-    def test_duplicate_is_proposed_but_not_removed_without_explicit_selection(self):
+    def test_same_weights_with_distinct_runtime_profiles_are_not_duplicates(self):
         file = self.add_model(self.censored, "Qwen", "Qwen3.8-27B-Q4_K_M.gguf")
         a = {"id": "first", "name": "First context", "path": str(file),
              "context": 32768, "purpose": "User chosen", "port": 8080}
@@ -98,9 +98,21 @@ class TestModelMaintenance(unittest.TestCase):
             self.settings([a, b]), roots=[self.censored],
             hardware={"uuid": None, "vram_gib": 22.0})
         self.assertEqual([x["id"] for x in plan["config"]["models"]], ["first", "second"])
-        self.assertEqual(plan["suggested"][0]["type"], "duplicate")
+        self.assertFalse(plan["suggested"])
         self.assertEqual(len(maintenance.apply_selection(plan)["models"]), 2)
-        self.assertEqual(len(maintenance.apply_selection(plan, remove_duplicates=True)["models"]), 1)
+        self.assertEqual(len(maintenance.apply_selection(plan, remove_duplicates=True)["models"]), 2)
+        duplicate = dict(a, id="identical")
+        report = maintenance.plan_maintenance(
+            self.settings([a, duplicate]), roots=[self.censored],
+            hardware={"uuid": None, "vram_gib": 22.0})
+        self.assertEqual(report["suggested"][0]["type"], "duplicate")
+        self.assertEqual(len(maintenance.apply_selection(report, remove_duplicates=True)["models"]), 1)
+
+    def test_favorite_is_not_removed_by_bulk_maintenance(self):
+        report = {"config": {"models": [{"id": "keep", "favorite": True}, {"id": "drop"}]},
+                  "suggested": [{"id": "keep", "type": "missing"}, {"id": "drop", "type": "missing"}]}
+        result = maintenance.apply_selection(report, remove_missing=True)
+        self.assertEqual([p["id"] for p in result["models"]], ["keep"])
 
     def test_unmounted_directory_never_marks_a_model_missing(self):
         path = self.home / "missing-drive" / "model.gguf"
