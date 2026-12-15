@@ -208,7 +208,7 @@ def qt_check(root=ROOT):
             env = {key: value for key, value in os.environ.items() if not key.startswith(('AI_LAB_', 'DREAMTEAM_', 'LLAMA_ARG_', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONOPTIMIZE'))}
             env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / 'config'), XDG_DATA_HOME=str(home / 'data'),
                        XDG_CACHE_HOME=str(home / 'cache'), QT_QPA_PLATFORM='offscreen',
-                       AI_LAB_ACCEPTANCE_ROOT=str(fixture), AI_LAB_UI_PREVIEW='0' if mode == 'classic' else '1')
+                       AI_LAB_ACCEPTANCE_ROOT=str(fixture), AI_LAB_STATE_DIR=str(fixture), AI_LAB_UI_PREVIEW='0' if mode == 'classic' else '1')
             subprocess.run(qt_child_command(mode),
                            cwd=fixture, env=env, check=True, timeout=90)
 
