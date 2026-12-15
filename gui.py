@@ -206,7 +206,7 @@ def panel_splitter(parent, key, widgets, sizes, orientation=Qt.Orientation.Verti
 
 class Sparkline(QWidget):
     """Bounded live history; painting never polls the hardware."""
-    COLORS = {'GPU': '#63d6ac', 'VRAM': '#e58f9b', 'RAM': '#b99aff'}
+    COLORS = {'GPU': '#63d6ac', 'VRAM': '#e58f9b', 'RAM': '#b99aff', 'GPU °C': '#ffc578', 'GPU W': '#62a9ff'}
 
     def __init__(self, title, unit, max_value=None):
         super().__init__()
@@ -4179,7 +4179,7 @@ class Window(QMainWindow):
         self.metrics_scroll.setMinimumHeight(162)
         self.metrics_scroll.setMaximumHeight(180)
         metrics_widget = QWidget()
-        metrics_widget.setMinimumWidth(1130)
+        metrics_widget.setMinimumWidth(1520)
         metrics = QHBoxLayout(metrics_widget)
         metrics.setContentsMargins(1, 1, 1, 1)
         metrics.setSpacing(8)
@@ -4187,7 +4187,9 @@ class Window(QMainWindow):
         self.graph_vram = Sparkline('VRAM', 'GiB', 22)
         self.graph_ram = Sparkline('RAM', 'GiB', 64)
         self.graph_speed = Sparkline(T('Скорость · история'), 'tok/s')
-        for g in (self.graph_gpu, self.graph_vram, self.graph_ram, self.graph_speed):
+        self.graph_temp = Sparkline('GPU °C', '°C', 100)
+        self.graph_power = Sparkline('GPU W', 'W')
+        for g in (self.graph_gpu, self.graph_vram, self.graph_ram, self.graph_temp, self.graph_power, self.graph_speed):
             metrics.addWidget(g, 1)
         self.metrics_label = QLabel(T('Нет данных GPU'))
         self.metrics_label.setWordWrap(True)
@@ -10723,14 +10725,15 @@ class Window(QMainWindow):
         if not profile:
             return
         try:
-            maximum = min(32768, int(profile['context']))
+            native = backend_manager.resolve(profile=profile)['kind'] == 'strata-cli'
+            maximum = min(524288 if native else 32768, int(profile['context']))
             if maximum < 4096:
                 raise ValueError('Invalid saved context')
         except (KeyError, TypeError, ValueError):
             QMessageBox.warning(self, 'AutoTune', T('Проверь контекст сохранённого профиля.'))
             return
         context, ok = QInputDialog.getInt(self, 'AutoTune', T('Контекст для пробной конфигурации'),
-                                         min(8192, maximum), 4096, maximum, 1024)
+                                         maximum if native else min(8192, maximum), 4096, maximum, 1024)
         if not ok:
             return
         reserve, ok = QInputDialog.getInt(self, 'AutoTune', T('Резерв свободной VRAM, MiB'),
@@ -10748,7 +10751,10 @@ class Window(QMainWindow):
                 if not ok:
                     return
                 result = json.loads(message)
-                transfer_status = self.store_auto_tune_candidate(alias, result, original_draft)
+                if result.get('status') == 'strata_plan':
+                    transfer_status = T('STRATA: проверены планы запуска. Основной профиль и черновик не изменены.')
+                else:
+                    transfer_status = self.store_auto_tune_candidate(alias, result, original_draft)
                 self.set_message(transfer_status)
                 self.show_auto_tune_report(alias, result, transfer_status)
             finally:
@@ -10777,7 +10783,26 @@ class Window(QMainWindow):
         status = QLabel(transfer_status)
         status.setWordWrap(True)
         layout.addWidget(status)
-        if result['changes'] is None:
+        if result.get('status') == 'strata_plan':
+            rows = result['candidates']
+            table = QTableWidget(len(rows), 7)
+            table.setHorizontalHeaderLabels([T('Вариант'), T('Контекст'), 'KV', 'PLE', 'MTP', T('Резерв MiB'), T('План')])
+            for row, candidate in enumerate(rows):
+                values = (candidate['name'], candidate['context'], candidate['kv'], candidate['ple'],
+                          candidate['mtp'], candidate['vram_reserve'],
+                          T('Подтверждён') if candidate['status'] == 'plan_confirmed' else T('Отклонён'))
+                for col, value in enumerate(values):
+                    item = cell(value)
+                    if candidate.get('error'):
+                        item.setToolTip(candidate['error'])
+                    table.setItem(row, col, item)
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            layout.addWidget(table)
+            warning = QLabel(T('План не подтверждает фактическую скорость, качество и использование VRAM. Запуск кандидатов в тестах STRATA пока не реализован.'))
+            warning.setWordWrap(True)
+            layout.addWidget(warning)
+        elif result['changes'] is None:
             warning = QLabel(T('Движок вернул дополнительные параметры размещения. Требуется ручная проверка; частичный перенос запрещён.'))
             warning.setWordWrap(True)
             layout.addWidget(warning)
@@ -11160,6 +11185,8 @@ class Window(QMainWindow):
                 gpus = result['data']
                 gpu = next((row for row in gpus if row.get('index') == 0), gpus[0])
                 self.graph_gpu.add(gpu.get('gpu'))
+                self.graph_temp.add(gpu.get('temp'))
+                self.graph_power.add(gpu.get('power'))
                 self.graph_vram.maximum = max(0.1, float(gpu.get('vram_total') or 22528) / 1024)
                 self.graph_vram.add(gpu.get('vram', 0) / 1024)
             else:
