@@ -6,6 +6,8 @@ import argparse
 import json
 from pathlib import Path
 
+import state_paths
+
 
 def read_catalog(path):
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -26,6 +28,7 @@ def candidates(root):
     backup = root / "data" / "backups"
     yield from sorted(backup.glob("models_*.json"), reverse=True)
     yield from sorted(backup.glob("release-*/models.json"), reverse=True)
+    yield from sorted((root / 'data' / 'migration-snapshots').glob('*/*/models.json'), reverse=True)
 
 
 def difference(active, candidate):
@@ -39,7 +42,7 @@ def difference(active, candidate):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--root", type=Path, default=state_paths.state_root())
     parser.add_argument("--other", type=Path, action="append", default=[],
                         help="another checkout/installed directory containing models.json")
     args = parser.parse_args(argv)
