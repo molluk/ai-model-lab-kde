@@ -150,6 +150,10 @@ def qt_child(mode):
             app.processEvents()
 
 
+def qt_child_command(mode):
+    return [sys.executable, '-c', 'import sys; import ui_acceptance; ui_acceptance.qt_child(sys.argv[1])', mode]
+
+
 def qt_check(root=ROOT):
     if not any(importlib.util.find_spec(name) for name in ('PySide6', 'PyQt6')):
         raise RuntimeError('Qt6 bindings unavailable; install PySide6 or PyQt6')
@@ -173,7 +177,7 @@ def qt_check(root=ROOT):
             env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / 'config'), XDG_DATA_HOME=str(home / 'data'),
                        XDG_CACHE_HOME=str(home / 'cache'), QT_QPA_PLATFORM='offscreen',
                        AI_LAB_ACCEPTANCE_ROOT=str(fixture), AI_LAB_UI_PREVIEW='0' if mode == 'classic' else '1')
-            subprocess.run([sys.executable, '-c', 'import ui_acceptance; ui_acceptance.qt_child(sys.argv[1])', mode],
+            subprocess.run(qt_child_command(mode),
                            cwd=fixture, env=env, check=True, timeout=90)
 
 
