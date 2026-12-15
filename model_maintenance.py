@@ -16,6 +16,7 @@ import subprocess
 
 import model_catalog
 import multi
+import state_paths
 
 VRAM_GIB_FALLBACK = 22.0
 LEGACY_PURPOSES = {
@@ -322,7 +323,7 @@ def apply_selection(report, *, remove_missing=False, remove_duplicates=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Review/tune local GGUF profiles")
-    parser.add_argument("--config", type=Path, default=Path(__file__).parent / "models.json")
+    parser.add_argument("--config", type=Path, default=state_paths.state_root() / "models.json")
     parser.add_argument("--root", action="append")
     parser.add_argument("--apply", action="store_true", help="save reviewed changes with backup")
     parser.add_argument("--remove-missing", action="store_true",
