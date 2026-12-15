@@ -2,6 +2,7 @@
 """AI Model Lab KDE — Qt6 frontend for standalone local AI laboratory."""
 from __future__ import annotations
 import json
+import math
 import os
 import codecs
 import sys
@@ -14,7 +15,7 @@ from collections import deque
 
 try:
     from PySide6.QtCore import Qt, QThread, Signal, QTimer, QProcess, QProcessEnvironment, QPoint, QObject, QEvent, QSettings
-    from PySide6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
+    from PySide6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush, QPainterPath, QLinearGradient
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
         QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
@@ -26,7 +27,7 @@ try:
 except ImportError:
     try:
         from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer, QProcess, QProcessEnvironment, QUrl, QPoint, QObject, QEvent, QSettings
-        from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush
+        from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QDesktopServices, QTextCursor, QIcon, QAction, QBrush, QPainterPath, QLinearGradient
         from PyQt6.QtWidgets import (
             QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
             QHBoxLayout, QGridLayout, QTabWidget, QTreeWidget, QTreeWidgetItem, QGroupBox,
@@ -185,44 +186,96 @@ class Worker(QThread):
             self.failed.emit(f'{type(exc).__name__}: {exc}')
 
 
+def panel_splitter(parent, key, widgets, sizes, orientation=Qt.Orientation.Vertical):
+    """Resizable independent panes; store only UI preferences, not model config."""
+    splitter = QSplitter(orientation, parent)
+    splitter.setObjectName(key)
+    splitter.setChildrenCollapsible(False)
+    splitter.setHandleWidth(8)
+    splitter.setStyleSheet(theme_css('QSplitter::handle { background:#384e68; } QSplitter::handle:hover { background:#69b6ff; }'))
+    for widget in widgets:
+        splitter.addWidget(widget)
+    splitter.setSizes(sizes)
+    prefs = QSettings('AI Model Lab Local', 'AI Model Lab UI')
+    stored = prefs.value('splitters/' + key)
+    if stored is not None:
+        splitter.restoreState(stored)
+    splitter.splitterMoved.connect(lambda *_: prefs.setValue('splitters/' + key, splitter.saveState()))
+    return splitter
+
+
 class Sparkline(QWidget):
+    """Bounded live history; painting never polls the hardware."""
+    COLORS = {'GPU': '#63d6ac', 'VRAM': '#e58f9b', 'RAM': '#b99aff'}
+
     def __init__(self, title, unit, max_value=None):
         super().__init__()
         self.title = title
         self.unit = unit
         self.maximum = max_value
         self.samples = deque(maxlen=60)
-        self.setMinimumSize(185, 100)
-        self.setMaximumHeight(132)
+        self.setMinimumSize(185, 110)
+        self.setMaximumHeight(150)
 
     def add(self, value):
         if value is not None:
-            self.samples.append(float(value))
-            self.update()
+            try:
+                value = float(value)
+            except (ValueError, TypeError):
+                return
+            if math.isfinite(value) and value >= 0:
+                self.samples.append(value)
+                self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor(theme_color('#1a2333')))
-        p.setPen(QColor(theme_color('#aec4df')))
+        accent = QColor(theme_color(self.COLORS.get(self.title, '#69b6ff')))
+        muted = QColor(theme_color('#aec4df'))
+        p.setPen(muted)
         p.setFont(QFont('Sans', 9))
-        text = '—' if not self.samples else f'{self.samples[-1]:.1f} {self.unit}'
-        p.drawText(12, 19, f'{self.title}  {text}')
-        left, top, right, bottom = 13, 35, self.width() - 13, self.height() - 14
-        p.setPen(QPen(QColor(theme_color('#384e68')), 1))
-        p.drawLine(left, bottom, right, bottom)
+        p.drawText(12, 19, self.title)
         values = list(self.samples)
-        if len(values) < 2:
+        value = '—' if not values else f'{values[-1]:.1f} {self.unit}'
+        p.setFont(QFont('Sans', 10, QFont.Weight.DemiBold))
+        p.setPen(accent)
+        p.drawText(self.width() - 12 - p.fontMetrics().horizontalAdvance(value), 19, value)
+        left, top, right, bottom = 36, 35, self.width() - 12, self.height() - 17
+        vmax = max(self.maximum or (max(values) * 1.12 if values else 1), 0.1)
+        p.setFont(QFont('Sans', 8))
+        for fraction in (0, .5, 1):
+            y = int(bottom - fraction * (bottom - top))
+            p.setPen(QPen(QColor(theme_color('#384e68')), 1, Qt.PenStyle.DotLine))
+            p.drawLine(left, y, right, y)
+            p.setPen(muted)
+            p.drawText(4, y + 3, f'{fraction * vmax:g}')
+        if not values:
+            p.drawText(left + 6, top + 15, '—')
             return
-        vmax = max(self.maximum or max(values) * 1.12, 0.1)
-        points = []
-        for i, v in enumerate(values):
-            x = left + (right - left) * i / max(59, len(values) - 1)
-            y = bottom - min(v / vmax, 1) * (bottom - top)
-            points.append((int(x), int(y)))
-        p.setPen(QPen(QColor(theme_color('#69b6ff')), 2))
-        for (x1, y1), (x2, y2) in zip(points, points[1:]):
-            p.drawLine(x1, y1, x2, y2)
+        points = [(right - (right - left) * (len(values)-1-i) / max(1, self.samples.maxlen-1),
+                   bottom - min(v / vmax, 1) * (bottom - top))
+                  for i, v in enumerate(values)]
+        line = QPainterPath()
+        line.moveTo(*points[0])
+        for point in points[1:]:
+            line.lineTo(*point)
+        area = QPainterPath(line)
+        area.lineTo(points[-1][0], bottom)
+        area.lineTo(points[0][0], bottom)
+        area.closeSubpath()
+        gradient = QLinearGradient(0, top, 0, bottom)
+        upper = QColor(accent)
+        upper.setAlpha(82)
+        lower = QColor(accent)
+        lower.setAlpha(4)
+        gradient.setColorAt(0, upper)
+        gradient.setColorAt(1, lower)
+        p.fillPath(area, QBrush(gradient))
+        p.setPen(QPen(accent, 2))
+        p.drawPath(line)
+        p.setBrush(accent)
+        p.drawEllipse(int(points[-1][0])-2, int(points[-1][1])-2, 5, 5)
 
 
 class TelemetryPlot(QWidget):
@@ -238,27 +291,27 @@ class TelemetryPlot(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.samples = []
-        self.metric = "gpu_percent"
+        self._selected_metric = "gpu_percent"
         self.setMinimumSize(420, 210)
 
     def set_samples(self, samples, metric=None):
         self.samples = list(samples or [])
         if metric in self.METRICS:
-            self.metric = metric
+            self._selected_metric = metric
         self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), QColor(theme_color('#1a2333')))
-        title, unit = self.METRICS.get(self.metric, (self.metric, ""))
+        title, unit = self.METRICS.get(self._selected_metric, (self._selected_metric, ""))
         painter.setPen(QColor(theme_color('#e9f0fb')))
         painter.setFont(QFont("Sans", 10, QFont.Weight.DemiBold))
         painter.drawText(14, 23, f"{title} · {unit}")
 
         values = []
         for row in self.samples:
-            value = row.get(self.metric)
+            value = row.get(self._selected_metric)
             seconds = row.get("seconds")
             if isinstance(value, (int, float)) and isinstance(seconds, (int, float)):
                 values.append((float(seconds), float(value)))
@@ -417,11 +470,11 @@ class SkillManagerDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setPlaceholderText('SKILL.md')
-        layout.addWidget(self.preview, 3)
+        self.content_splitter = panel_splitter(self, 'SkillManagerDialog', (self.table, self.preview), (240, 360))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         actions = QVBoxLayout(self.actions)
         for specs in [
@@ -833,10 +886,10 @@ class AgentCatalogDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 3)
+        self.content_splitter = panel_splitter(self, 'AgentCatalogDialog', (self.table, self.preview), (240, 360))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         buttons = QVBoxLayout(self.actions)
         for specs in [
@@ -1705,16 +1758,15 @@ class AgentAnalyticsDialog(QDialog):
                                               T('Обрезанные'), T('Токены вход'), T('Токены выход'), T('Время, с')])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.table, 2)
         self.pairs = QTableWidget(0, 7)
         self.pairs.setHorizontalHeaderLabels([T('Роль'), T('Базовый вариант'), T('Сравниваемый вариант'),
                                               T('Парные задачи'), T('Улучшения'), T('Регрессии'), T('Без изменений')])
         self.pairs.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.pairs.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.pairs, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 1)
+        self.content_splitter = panel_splitter(self, 'AgentAnalyticsDialog', (self.table, self.pairs, self.preview), (240, 240, 120))
+        layout.addWidget(self.content_splitter, 1)
         row = QHBoxLayout()
         self.copy_button = slim_btn(T('Копировать аналитику'), self.copy)
         self.copy_button.setEnabled(False)
@@ -2329,10 +2381,10 @@ class CareerDashboardDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 2)
+        self.content_splitter = panel_splitter(self, 'CareerDashboardDialog', (self.table, self.preview), (240, 240))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         buttons = QVBoxLayout(self.actions)
         for specs in [
@@ -3016,10 +3068,10 @@ class ContextBudgetDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 3)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 2)
+        self.content_splitter = panel_splitter(self, 'ContextBudgetDialog', (self.table, self.preview), (360, 240))
+        layout.addWidget(self.content_splitter, 1)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -3584,10 +3636,10 @@ class TeamBuilderDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, 5):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.table, 2)
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
-        layout.addWidget(self.preview, 3)
+        self.content_splitter = panel_splitter(self, 'TeamBuilderDialog', (self.table, self.preview), (240, 360))
+        layout.addWidget(self.content_splitter, 1)
         self.actions = QWidget()
         buttons = QVBoxLayout(self.actions)
         for specs in [
@@ -4124,8 +4176,8 @@ class Window(QMainWindow):
         self.metrics_scroll.setWidgetResizable(True)
         self.metrics_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.metrics_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.metrics_scroll.setMinimumHeight(151)
-        self.metrics_scroll.setMaximumHeight(167)
+        self.metrics_scroll.setMinimumHeight(162)
+        self.metrics_scroll.setMaximumHeight(180)
         metrics_widget = QWidget()
         metrics_widget.setMinimumWidth(1130)
         metrics = QHBoxLayout(metrics_widget)
@@ -4326,6 +4378,12 @@ class Window(QMainWindow):
         subtitle.setObjectName('Subheader')
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
+        config_source = core.MODELS if core.MODELS.is_file() else core.ROOT / 'models.example.json'
+        source_label = QLabel(T('Источник профилей: ') + str(config_source))
+        source_label.setWordWrap(True)
+        source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        source_label.setObjectName('Subheader')
+        layout.addWidget(source_label)
 
         cards = QGridLayout()
         cards.setSpacing(12)
@@ -4376,7 +4434,7 @@ class Window(QMainWindow):
         if not hasattr(self, 'tab_overview'):
             return
         active = self.tabs.currentWidget() is self.tab_overview
-        self.metrics_scroll.setVisible(not active)
+        self.metrics_scroll.setVisible(True)
         if active:
             self.render_overview()
 
@@ -8424,17 +8482,21 @@ class Window(QMainWindow):
         self.reports.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.reports.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.reports.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        l.addWidget(self.reports, 1)
+        reports_pane = QWidget()
+        reports_layout = QVBoxLayout(reports_pane)
+        reports_layout.setContentsMargins(0, 0, 0, 0)
+        reports_layout.addWidget(self.reports, 1)
         row2 = QHBoxLayout()
         row2.addWidget(btn(T('Показать отчёт'), self.show_readable_report))
         row2.addWidget(btn(T('Показать summary.json'), self.show_report))
         row2.addWidget(btn(T('Открыть папку отчёта'), self.open_report_dir))
         row2.addStretch()
-        l.addLayout(row2)
+        reports_layout.addLayout(row2)
         self.report_text = QTextEdit()
         self.report_text.setReadOnly(True)
         self.report_text.setMinimumHeight(130)
-        l.addWidget(self.report_text, 1)
+        self.reports_splitter = panel_splitter(content, 'Reports', (reports_pane, self.report_text), (300, 300))
+        l.addWidget(self.reports_splitter, 1)
         return w
 
     def selected_reports(self):
@@ -11093,7 +11155,7 @@ class Window(QMainWindow):
                 gpus = result['data']
                 gpu = next((row for row in gpus if row.get('index') == 0), gpus[0])
                 self.graph_gpu.add(gpu.get('gpu'))
-                self.graph_vram.maximum = max(22, float(gpu.get('vram_total', 22)) / 1024)
+                self.graph_vram.maximum = max(0.1, float(gpu.get('vram_total') or 22528) / 1024)
                 self.graph_vram.add(gpu.get('vram', 0) / 1024)
             else:
                 ram = result['data']
