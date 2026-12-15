@@ -7588,6 +7588,7 @@ class Window(QMainWindow):
         layout.addWidget(self.experiment_label)
         grid = QGridLayout()
         self.experiment_fields = {}
+        self.experiment_field_labels = {}
         for index, (key, title, hint) in enumerate((
                 ('context', T('Контекст (токены)'), '4096–524288'),
                 ('ngl', 'GPU layers', '0–999'),
@@ -7597,13 +7598,23 @@ class Window(QMainWindow):
                 ('n_cpu_moe', 'CPU MoE layers', '0–999'),
                 ('cache_type_k', 'KV K', 'f16 / q8_0 / q4_0'),
                 ('cache_type_v', 'KV V', 'f16 / q8_0 / q4_0'),
-                ('no_kv_offload', 'No KV offload', 'true / false'))):
+                ('no_kv_offload', 'No KV offload', 'true / false'),
+                ('strata_kv', 'STRATA KV', 'fp16 / int8 / q4_0 / k8v4'),
+                ('strata_ple', 'STRATA PLE', 'q4 / q8'),
+                ('strata_mtp', 'STRATA MTP', 'off / on / auto'),
+                ('strata_effort', 'STRATA Effort', 'off / low / high / xhigh'),
+                ('strata_vision', 'STRATA Vision', 'off / on / gpu / cpu'),
+                ('strata_loop', 'STRATA Loop', 'off / on'),
+                ('strata_vram_reserve', T('Резерв VRAM, MiB'), '0–65536'),
+                ('strata_deterministic', 'Deterministic', 'true / false'))):
             field = QLineEdit()
             field.setPlaceholderText(hint)
             field.setAccessibleName(title)
             field.textEdited.connect(lambda value, k=key: self.edit_benchmark_experiment(k, value))
             self.experiment_fields[key] = field
-            grid.addWidget(QLabel(title), index // 3 * 2, index % 3)
+            label = QLabel(title)
+            self.experiment_field_labels[key] = label
+            grid.addWidget(label, index // 3 * 2, index % 3)
             grid.addWidget(field, index // 3 * 2 + 1, index % 3)
         layout.addLayout(grid)
         buttons = QHBoxLayout()
@@ -7910,8 +7921,11 @@ class Window(QMainWindow):
                 field.clear()
             return
         draft = self._experiment_drafts.get(alias)
-        values = draft['fields'] if draft else {key: experiments.display(profile.get(key))
-                                                 for key in experiments.FIELDS}
+        values = draft['fields'] if draft else experiments.field_values(profile)
+        visible = set(experiments.fields_for(profile))
+        for key, field in self.experiment_fields.items():
+            field.setVisible(key in visible)
+            self.experiment_field_labels[key].setVisible(key in visible)
         self.experiment_group.setEnabled(not self.benchmark_v2_active)
         self.update_experiment_feedback(alias, profile, draft)
         for key, field in self.experiment_fields.items():
@@ -7941,7 +7955,7 @@ class Window(QMainWindow):
             return
         draft = self._experiment_drafts.setdefault(alias, {
             'base': experiments.fingerprint(profile),
-            'fields': {k: experiments.display(profile.get(k)) for k in experiments.FIELDS}})
+            'fields': experiments.field_values(profile)})
         draft['fields'][key] = value
         self.update_experiment_feedback(alias, profile, draft)
 
@@ -8033,8 +8047,9 @@ class Window(QMainWindow):
                 raise ValueError(T('Исходный профиль изменился — очисти черновик.') + ': ' + alias)
             changes = experiments.parse_fields(profile, draft['fields'])
             if changes:
-                if backend_manager.resolve(profile=profile)['kind'] != 'llama':
-                    raise ValueError(T('Эксперименты пока поддерживают только llama.cpp.'))
+                kind = backend_manager.resolve(profile=profile)['kind']
+                if kind != 'llama' and not (kind == 'strata-cli' and experiments.native(profile)):
+                    raise ValueError(T('Эксперименты поддерживают llama.cpp и нативный STRATA launch.'))
                 experiments.apply(profile, changes)
                 entries[alias] = {'base': draft['base'], 'changes': changes}
         return entries
@@ -8056,7 +8071,7 @@ class Window(QMainWindow):
             profile = self.profile_lookup(alias)
             updated = experiments.apply(profile, entry['changes'])
             original_draft = json.loads(json.dumps(self._experiment_drafts.get(alias)))
-            diff = '\n'.join(f"{key}: {experiments.display(profile.get(key)) or '—'} → {value}"
+            diff = '\n'.join(f"{key}: {experiments.display(experiments.field_value(profile, key)) or '—'} → {value}"
                              for key, value in entry['changes'].items())
             if QMessageBox.question(self, T('Сохранить модель'),
                     str(alias) + '\n\n' + diff + '\n\n' +
@@ -10799,7 +10814,28 @@ class Window(QMainWindow):
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
             layout.addWidget(table)
-            warning = QLabel(T('План не подтверждает фактическую скорость, качество и использование VRAM. Запуск кандидатов в тестах STRATA пока не реализован.'))
+            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+            def transfer():
+                index = table.currentRow()
+                if index < 0 or rows[index]['status'] != 'plan_confirmed':
+                    QMessageBox.warning(dialog, 'AutoTune', T('Выбери подтверждённый вариант.'))
+                    return
+                try:
+                    profile = self.profile_lookup(alias)
+                    if not profile or experiments.fingerprint(profile) != result['base']:
+                        raise ValueError(T('Исходный профиль изменился. Повтори AutoTune.'))
+                    changes = experiments.changes_between(profile, rows[index]['profile'])
+                    if not changes:
+                        QMessageBox.information(dialog, 'AutoTune', T('Вариант совпадает с сохранённым профилем.'))
+                        return
+                    draft = experiments.draft_from_candidate(profile, alias, result['base'], changes)
+                    if self.import_experiment_draft(alias, draft):
+                        dialog.accept()
+                except (ValueError, TypeError, KeyError) as exc:
+                    QMessageBox.warning(dialog, 'AutoTune', str(exc))
+            layout.addWidget(btn(T('Использовать выбранный вариант в тестах'), transfer))
+            warning = QLabel(T('План не подтверждает фактическую скорость, качество и использование VRAM.'))
             warning.setWordWrap(True)
             layout.addWidget(warning)
         elif result['changes'] is None:
