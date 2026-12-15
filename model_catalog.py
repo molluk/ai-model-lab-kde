@@ -20,6 +20,8 @@ import socket
 import sys
 import tempfile
 
+import state_paths
+
 DEFAULT_ROOTS = ("/mnt/Games/AI/Censored", "/mnt/Games/AI/Uncensored")
 IGNORED_DIRS = {".git", ".cache", "__pycache__", "node_modules", "venv",
                 ".venv", "Comfyui", "ComfyUI", "comfyui"}
@@ -310,8 +312,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="GGUF catalog import (dry-run by default)")
     parser.add_argument("--apply", action="store_true", help="create backup and save new profiles")
     parser.add_argument("--root", action="append", help="override default scan roots; may repeat")
-    parser.add_argument("--config", type=Path, default=Path(__file__).parent / "models.json")
+    parser.add_argument("--config", type=Path, default=state_paths.state_root() / "models.json")
     args = parser.parse_args(argv)
+    if args.config == state_paths.state_root() / "models.json":
+        state_paths.require_initialized(state_paths.state_root())
     source = args.config if args.config.is_file() else Path(__file__).parent / "models.example.json"
     config = json.loads(source.read_text(encoding="utf-8"))
     report = plan_import(config, roots=args.root)
