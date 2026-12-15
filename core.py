@@ -21,14 +21,17 @@ import urllib.request
 import uuid
 
 import runtime_isolation
+import state_paths
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
-DATA = ROOT / 'data'
+STATE_ROOT = state_paths.state_root()
+DATA = STATE_ROOT / 'data'
 LOGS = DATA / 'logs'
 REPORTS = DATA / 'reports'
-MODELS = ROOT / 'models.json'
-SETTINGS = ROOT / 'settings.json'
+MODELS = STATE_ROOT / 'models.json'
+SETTINGS = STATE_ROOT / 'settings.json'
+SERVICES = STATE_ROOT / 'services.json'
 
 
 def prepare():
@@ -64,11 +67,15 @@ def atomic_json(path, data):
 
 
 def config():
+    if MODELS == STATE_ROOT / 'models.json':
+        state_paths.require_initialized(STATE_ROOT)
     source = MODELS if MODELS.is_file() else ROOT / 'models.example.json'
     return load_json(source, {})
 
 
 def settings():
+    if SETTINGS == STATE_ROOT / 'settings.json':
+        state_paths.require_initialized(STATE_ROOT)
     source = SETTINGS if SETTINGS.is_file() else ROOT / 'settings.example.json'
     return load_json(source, {})
 
