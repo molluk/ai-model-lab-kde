@@ -316,7 +316,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.config == state_paths.state_root() / "models.json":
         state_paths.require_initialized(state_paths.state_root())
-    source = args.config if args.config.is_file() else Path(__file__).parent / "models.example.json"
+        source = args.config
+    else:
+        source = args.config if args.config.is_file() else Path(__file__).parent / "models.example.json"
     config = json.loads(source.read_text(encoding="utf-8"))
     report = plan_import(config, roots=args.root)
     print(f"GGUF: найдено {report['found']}, уже подключено {len(report['existing'])}, "
