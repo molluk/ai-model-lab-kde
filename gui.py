@@ -5502,7 +5502,10 @@ class Window(QMainWindow):
         self._model_row_cache = {}
         self.column_sort = (0, Qt.SortOrder.AscendingOrder)
         self.folder_expansion = {}
-        left_layout.addWidget(self.tree, 4)
+        model_list_pane = QWidget()
+        list_layout = QVBoxLayout(model_list_pane)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.addWidget(self.tree, 4)
         actions = QGridLayout()
         actions.setHorizontalSpacing(5)
         actions.setVerticalSpacing(5)
@@ -5531,24 +5534,24 @@ class Window(QMainWindow):
             menu.addAction(T('📁 Создать папку'), self.create_model_folder)
             more.setMenu(menu)
             toolbar.addWidget(more)
-            left_layout.addLayout(toolbar)
+            list_layout.addLayout(toolbar)
             self.model_expert_toggle = QPushButton(T('Расширенный вид'))
             self.model_expert_toggle.setCheckable(True)
             self.model_expert_toggle.setToolTip(T('Показать технические колонки, журнал и полную информацию'))
             self.model_expert_toggle.toggled.connect(self.set_model_expert_view)
-            left_layout.addWidget(self.model_expert_toggle)
+            list_layout.addWidget(self.model_expert_toggle)
             self._view_disclosures.append(self.model_expert_toggle)
             self.model_filters_hint = QLabel('')
             self.model_filters_hint.setWordWrap(True)
-            left_layout.addWidget(self.model_filters_hint)
+            list_layout.addWidget(self.model_filters_hint)
         else:
             for n, (title, handler) in enumerate(controls):
                 action = slim_btn(title, handler, primary=(n == 0), danger=(n == 2))
                 action.setMinimumWidth(0)
                 actions.addWidget(action, n // 3, n % 3)
-            left_layout.addLayout(actions)
+            list_layout.addLayout(actions)
         self.status_label = QLabel(T('Статус: ожидание')); self.status_label.setObjectName('Subheader')
-        self.status_label.setWordWrap(True); left_layout.addWidget(self.status_label)
+        self.status_label.setWordWrap(True); list_layout.addWidget(self.status_label)
         logs_group = QGroupBox(T('Живой журнал выбранной модели')); logs_layout = QVBoxLayout(logs_group)
         self.live_logs = QPlainTextEdit(); self.live_logs.setReadOnly(True)
         self.live_logs.setMaximumBlockCount(1000); self.live_logs.setMinimumHeight(140)
@@ -5557,7 +5560,8 @@ class Window(QMainWindow):
         log_buttons.addWidget(btn(T('Открыть полный лог'), self.open_full_log))
         log_buttons.addWidget(btn(T('Показать последнюю запись'), self.reset_log_view))
         logs_layout.addLayout(log_buttons)
-        left_layout.addWidget(logs_group, 2)
+        self.model_logs_splitter = panel_splitter(left_wrap, 'ModelListLogs', (model_list_pane, logs_group), (420, 220))
+        left_layout.addWidget(self.model_logs_splitter, 1)
         self.model_logs_group = logs_group
         split.addWidget(left_wrap)
         right = QWidget(); r = QVBoxLayout(right)
@@ -10314,20 +10318,18 @@ class Window(QMainWindow):
             raise ValueError(T('Micro batch не может быть больше batch'))
         return profile
 
-    def persist_profiles(self):
-        """Back up previous models.json in the same app folder before every edit."""
-        import datetime as dt
-        import shutil
-        backups=core.DATA/'backups'
-        backups.mkdir(parents=True,exist_ok=True)
-        if core.MODELS.is_file():
-            stamp=dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-            dest=backups/f'models_{stamp}.json'
-            shutil.copy2(core.MODELS,dest)
-            dest.chmod(0o600)
-        core.atomic_json(core.MODELS,self.cfg)
-        previous=sorted(backups.glob('models_*.json'))
-        for old in previous[:-20]: old.unlink(missing_ok=True)
+    def persist_profiles(self, updated):
+        """Never overwrite a newer on-disk profile catalogue with a stale GUI copy."""
+        try:
+            with resource_scheduler._admission_lock():
+                if core.config() != self.cfg:
+                    raise RuntimeError(T('models.json изменён извне; открой приложение заново.'))
+                model_catalog.save_config(core.MODELS, updated)
+            self.cfg = updated
+            return True
+        except Exception as exc:
+            QMessageBox.warning(self, T('Ошибка профиля'), str(exc))
+            return False
 
     def save_current_model(self, silent=False):
         alias=self.editor_current_alias
@@ -10339,11 +10341,11 @@ class Window(QMainWindow):
             if any(p['id']==updated['id'] and p['id']!=alias for p in self.cfg.get('models',[])):
                 raise ValueError(T('Этот ID уже используется'))
             new_models=[updated if p['id']==alias else p for p in self.cfg.get('models',[])]
-            if len(new_models)!=len(self.cfg.get('models',[])):
+            if not any(p.get('id') == alias for p in self.cfg.get('models', [])):
                 raise ValueError(T('Исходный профиль не найден'))
             obj={**self.cfg,'models':new_models}
-            self.cfg=obj
-            self.persist_profiles()
+            if not self.persist_profiles(obj):
+                return False
             self.editor_dirty=False;self.editor_current_alias=updated['id']
             self.populate_settings_tree();self.populate_model_tree()
             self.select_alias_in_trees(updated['id'])
@@ -10478,7 +10480,7 @@ class Window(QMainWindow):
         preview.setPlainText('\n'.join(report_lines))
         layout.addWidget(preview, 1)
         duplicate_box = QCheckBox(T(
-            'Удалить повторные профили с одинаковым GGUF (файлы не затрагивать)'
+            'Удалить только полностью совпадающие профили (файлы не затрагивать)'
         ))
         duplicate_box.setEnabled(bool(duplicate))
         duplicate_box.setChecked(False)
@@ -10606,8 +10608,9 @@ class Window(QMainWindow):
                  'port':self.next_port(),'gpu':'','path':'','match':'*.gguf',
                  'preferred_client':'pi',
                  'sampling':{'temp':.7,'top_p':.8,'top_k':20,'min_p':0,'repeat_penalty':1}}
-        self.cfg['models'].append(profile)
-        self.persist_profiles()
+        updated = {**self.cfg, 'models': [*self.cfg['models'], profile]}
+        if not self.persist_profiles(updated):
+            return
         self.populate_settings_tree();self.populate_model_tree()
         self.select_alias_in_trees(alias)
         ui_routes.navigate(self, 'settings')
@@ -10622,8 +10625,9 @@ class Window(QMainWindow):
         clone['id']=self.unique_alias(original['id']+'-copy')
         clone['name']=original.get('name',original['id'])+T(' (копия)')
         clone['port']=self.next_port()
-        self.cfg['models'].append(clone)
-        self.persist_profiles()
+        updated = {**self.cfg, 'models': [*self.cfg['models'], clone]}
+        if not self.persist_profiles(updated):
+            return
         self.populate_settings_tree();self.populate_model_tree()
         self.select_alias_in_trees(clone['id'])
         ui_routes.navigate(self, 'settings')
@@ -10634,8 +10638,9 @@ class Window(QMainWindow):
         if not items:return
         alias=items[0].data(0,Qt.ItemDataRole.UserRole)
         def actual_delete():
-            self.cfg['models']=[p for p in self.cfg.get('models',[]) if p.get('id')!=alias]
-            self.persist_profiles()
+            updated = {**self.cfg, 'models': [p for p in self.cfg.get('models', []) if p.get('id') != alias]}
+            if not self.persist_profiles(updated):
+                return
             self.editor_dirty=False;self.editor_current_alias=None
             self.populate_settings_tree();self.populate_model_tree()
             if self.settings_tree.topLevelItemCount():
