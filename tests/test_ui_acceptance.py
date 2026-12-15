@@ -1,8 +1,10 @@
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from ui_acceptance import contract_errors, window_methods
+from ui_acceptance import contract_errors, qt_child_command, window_methods
 
 
 class AcceptanceTests(unittest.TestCase):
@@ -39,6 +41,19 @@ class AcceptanceTests(unittest.TestCase):
     def test_missing_installer_entry(self):
         (self.root / 'install.sh').write_text('', encoding='utf-8')
         self.assertIn('Missing installation/preflight entry: ui_example.py', self.errors())
+
+    def test_child_command_executes_and_passes_mode(self):
+        # Execute the real launcher against a stub without requiring Qt.
+        (self.root / 'ui_acceptance.py').write_text(
+            'def qt_child(mode):\n    print(mode)\n', encoding='utf-8')
+        env = dict(os.environ)
+        env.pop('PYTHONPATH', None)
+        env.pop('PYTHONHOME', None)
+        for mode in ('classic', 'dark', 'light'):
+            with self.subTest(mode=mode):
+                result = subprocess.run(qt_child_command(mode), cwd=self.root, env=env,
+                                        capture_output=True, text=True, timeout=10, check=True)
+                self.assertEqual(result.stdout.strip(), mode)
 
     def test_only_window_methods(self):
         source = 'class Other:\n    def other(self): pass\nclass Window:\n    def show(self): pass\n'
