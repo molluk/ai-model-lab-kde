@@ -8186,6 +8186,8 @@ class Window(QMainWindow):
             return
         try:
             entries = self.benchmark_experiment_entries(selected)
+            native_run = any(backend_manager.resolve(profile=self.profile_lookup(alias))['kind'] == 'strata-cli'
+                             for alias in selected)
             encoded_experiments = json.dumps(entries, ensure_ascii=True, separators=(',', ':'))
             if len(encoded_experiments) > 65536:
                 raise ValueError('Experiment data too large')
@@ -8202,6 +8204,8 @@ class Window(QMainWindow):
             T(f'Будет проверено моделей: {len(selected)}. Испытания выполняются последовательно.'),
             T('Уже работающие серверы останутся запущенными; будут остановлены только серверы, запущенные самим Benchmark v2.'),
         ]
+        if native_run:
+            details.append(T('STRATA: перед тестом останови управляемые модели. При неподтверждённом завершении проверь Runtime Recovery.'))
         if entries:
             details.append(T('Экспериментальные параметры применяются только к новому серверу. Останови основной экземпляр, если его порт занят. Основные профили не изменятся.') + '\n' + ', '.join(entries))
         if allow_network:
@@ -8256,6 +8260,7 @@ class Window(QMainWindow):
         self.benchmark_v2_buffer = ''
         self.benchmark_v2_decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.benchmark_v2_cancel_requested = False
+        self.benchmark_v2_native_run = native_run
         self.bench_v2_progress.setValue(0)
         self.bench_v2_models_progress.setValue(0)
         self.bench_v2_model_progress.setValue(0)
@@ -8382,10 +8387,13 @@ class Window(QMainWindow):
                 self.benchmark_v2_cancel_requested = True
                 self.bench_v2_status.setText(T('Отмена… завершаем текущий этап и очищаем процесс'))
                 self.proc.terminate()
-                QTimer.singleShot(10000, self.force_cancel_benchmark_v2)
+                # A detached STRATA runtime needs the runner alive for lease cleanup.
+                if not getattr(self, 'benchmark_v2_native_run', False):
+                    QTimer.singleShot(10000, self.force_cancel_benchmark_v2)
 
     def force_cancel_benchmark_v2(self):
-        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+        if (not getattr(self, 'benchmark_v2_native_run', False) and self.proc
+                and self.proc.state() != QProcess.ProcessState.NotRunning):
             self.proc.kill()
 
     def browse_project(self):
