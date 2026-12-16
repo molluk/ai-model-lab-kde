@@ -124,3 +124,5 @@ features/changes in the corresponding ZIP, not claims about original commit date
 ## v1.0
 - Create KDE shortcuts and Bash launcher for local llama.cpp model servers.
 - Include simple state/stop actions, startup scripts and an installation README.
+
+- EXP-10b: native STRATA executable identity from Control-owned process tree, SHA-256 before/after benchmark and conservative comparison of native experimental settings. Live acceptance pending.
