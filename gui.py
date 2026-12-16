@@ -8539,6 +8539,16 @@ class Window(QMainWindow):
             repeat_row.addWidget(repeats)
             repeat_row.addStretch()
             layout.addLayout(repeat_row)
+            reserve_row = QHBoxLayout()
+            reserve_row.addWidget(QLabel(T('Запас свободной VRAM после теста')))
+            reserve = QSpinBox()
+            reserve.setRange(256, 65536)
+            reserve.setSingleStep(256)
+            reserve.setValue(1024)
+            reserve.setSuffix(' MiB')
+            reserve_row.addWidget(reserve)
+            reserve_row.addStretch()
+            layout.addLayout(reserve_row)
             repeat_info = QLabel()
             repeat_info.setWordWrap(True)
             def update_repeat_info(*_):
@@ -8558,7 +8568,7 @@ class Window(QMainWindow):
             entries = [entry for item, entry in usable if item.checkState() == Qt.CheckState.Checked]
             current = self.profile_lookup(alias)
             experiments.prepare_queue(current, entries)
-            self.launch_benchmark_v2(queue=(alias, entries, repeats.value()))
+            self.launch_benchmark_v2(queue=(alias, entries, repeats.value(), reserve.value()))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             QMessageBox.warning(self, 'Benchmark v2', str(exc))
 
@@ -8580,6 +8590,9 @@ class Window(QMainWindow):
             if queue is not None:
                 experiments.prepare_queue(self.profile_lookup(queue[0]), queue[1])
                 queue_repeats = int(queue[2]) if len(queue) > 2 else 1
+                queue_reserve = int(queue[3]) if len(queue) > 3 else 1024
+                if not 256 <= queue_reserve <= 65536:
+                    raise ValueError('VRAM reserve must be 256–65536 MiB')
                 if not 1 <= queue_repeats <= 5:
                     raise ValueError('Queue repeats must be 1–5')
                 encoded_queue = json.dumps(queue[1], ensure_ascii=True, separators=(',', ':'))
@@ -8608,6 +8621,8 @@ class Window(QMainWindow):
             details.append(T('Очередь вариантов: ') + str(len(queue[1])) + '\n' + '\n'.join(x['name'] for x in queue[1]))
             details.append(T('Полных прогонов каждого варианта') + f': {queue_repeats}. ' +
                            T('Всего запусков: ') + str(len(queue[1]) * queue_repeats))
+            details.append(T('Запас свободной VRAM после теста') + f': {queue_reserve} MiB. ' +
+                           T('Рекомендация требует минимум двух полных раундов.'))
             details.append(T('Останови все управляемые модели. Занятый порт или неподтверждённая остановка прервут очередь.'))
         if long_context_max:
             details.append(T('Длинный контекст · Kotlin') + f': {long_context_max // 1024}K. ' +
@@ -8651,7 +8666,8 @@ class Window(QMainWindow):
         for alias in selected:
             args.extend(['--profile', alias])
         if queue is not None:
-            args.extend(['--experiment-queue', encoded_queue, '--queue-repeats', str(queue_repeats)])
+            args.extend(['--experiment-queue', encoded_queue, '--queue-repeats', str(queue_repeats),
+                         '--queue-vram-reserve', str(queue_reserve)])
         elif entries:
             args.extend(['--experimental-overrides', encoded_experiments])
         args += [

@@ -442,6 +442,25 @@ def report_root():
     (path / "models").mkdir(mode=0o700)
     return path
 
+def gpu_resource_snapshot(gpu):
+    """Single NVIDIA device UUID and current whole-device VRAM, or unknown."""
+    command = shutil.which('nvidia-smi')
+    if not command:
+        return None
+    try:
+        probe = subprocess.run([command, '--id=' + str(gpu),
+                                '--query-gpu=uuid,memory.used,memory.total',
+                                '--format=csv,noheader,nounits'], capture_output=True,
+                               text=True, timeout=2, check=True)
+        rows = probe.stdout.strip().splitlines()
+        if len(rows) != 1:
+            return None
+        uuid_value, used, total = [part.strip() for part in rows[0].split(',')]
+        return {'uuid': uuid_value, 'used_mib': int(used), 'total_mib': int(total)}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def sample_hardware(samples, gpu, started):
     values = core.gpu_metrics(gpu) or {}
     ram = core.ram_metrics() or {}
@@ -456,7 +475,7 @@ def hardware_summary(samples):
     for key in ("gpu_percent", "vram_mib", "vram_total_mib", "power_w",
                 "temperature_c", "ram_gib", "swap_gib"):
         vals = [x[key] for x in samples if isinstance(x.get(key), (int, float))]
-        out[key] = {"avg": round(sum(vals)/len(vals), 2), "max": round(max(vals), 2)} if vals else None
+        out[key] = {"avg": round(sum(vals)/len(vals), 2), "min": min(vals), "max": max(vals), "n": len(vals)} if vals else None
     return out
 
 def write_telemetry(path, samples):
@@ -1288,7 +1307,11 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                 "base_fingerprint":experiment["base"] if experiment else experiments.fingerprint(profile)}}
     server=None
     metrics_before=None
-    def tick(): sample_hardware(samples,str(profile.get("gpu") or ""),telemetry_start)
+    gpu_selector = str(profile.get('gpu') or core.settings().get('gpu_index', 0))
+    if experiment:
+        result['gpu_resource_start'] = gpu_resource_snapshot(gpu_selector)
+    sample_gpu = (result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector
+    def tick(): sample_hardware(samples, sample_gpu, telemetry_start)
     try:
         server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
                             lambda:ensure_server(profile,args.startup_timeout,experimental=True) if experiment
@@ -1406,6 +1429,8 @@ def parse_args(argv=None):
                    help='JSON list of 2–12 named variants of one --profile, including optional baseline')
     p.add_argument('--queue-repeats', type=int, choices=range(1, 6), default=1,
                    help='Full queue rounds (1–5), rotating variant order each round')
+    p.add_argument('--queue-vram-reserve', type=int, default=1024,
+                   help='EXP-10d whole-GPU free VRAM reserve in MiB (256–65536)')
     for name,default in DEFAULTS.items():
         typ=float if name=="sample_interval" else int
         p.add_argument("--"+name.replace("_","-"),type=typ,default=default)
@@ -1417,6 +1442,10 @@ def parse_args(argv=None):
         p.error("--experiment-queue requires exactly one --profile and no --experimental-overrides")
     if a.queue_repeats != 1 and a.experiment_queue is None:
         p.error("--queue-repeats requires --experiment-queue")
+    if not 256 <= a.queue_vram_reserve <= 65536:
+        p.error("--queue-vram-reserve must be 256–65536 MiB")
+    if a.queue_vram_reserve != 1024 and a.experiment_queue is None:
+        p.error("--queue-vram-reserve requires --experiment-queue")
     for n in ("profile_budget","startup_timeout","request_timeout","speed_timeout","context_timeout","di_timeout","compile_timeout","tool_timeout"):
         if not 10<=getattr(a,n)<=3600: p.error(f"{n}: допустимо 10–3600 секунд")
     if not (32<=a.speed_tokens<=2048 and 1<=a.speed_repeats<=5 and 128<=a.di_tokens<=8192): p.error("Недопустимые token limits")
@@ -1516,6 +1545,21 @@ def run_experiment_queue(args, profile, prepared, configured):
                 lines.append('Descriptive observations only; not statistical confidence intervals.')
         else:
             lines += ['', 'Ranking is calculated after the queue finishes.']
+        selection = manifest.get('selection')
+        if selection:
+            lines += ['', '## EXP-10d — configuration recommendation / Рекомендация конфигурации', '',
+                      'Status: ' + md(selection['status']),
+                      'Candidate (not applied): ' + md(selection['candidate']),
+                      'VRAM reserve MiB: ' + md(selection['reserve_mib']),
+                      'Reasons: ' + ', '.join(md(r) for r in selection['reasons']),
+                      '', '| Variant | Decision | Projected peak MiB | Headroom MiB | Wall tok/s median | Min | Max |',
+                      '|---|---|---:|---:|---:|---:|---:|']
+            for name, row in selection['variants'].items():
+                lines.append('| ' + ' | '.join(md(v) for v in (name, row['status'],
+                    row.get('projected_peak_mib'), row.get('headroom_mib'),
+                    *(round(row[k], 3) if k in row else None for k in
+                      ('speed_median', 'speed_min', 'speed_max')))) + ' |')
+            lines.append('Sampled whole-device VRAM; recheck availability before launch. No profile changes.')
         lines += ['', '## Individual reports', '']
         for item in manifest['items']:
             if item.get('report_dir'):
@@ -1600,6 +1644,17 @@ def run_experiment_queue(args, profile, prepared, configured):
             manifest['ranking'] = experiment_comparison.rank_repeated(
                 repeated_inputs, completed=manifest['status'] == 'completed', repeats=repeats,
                 names=[entry['name'] for entry, _ in prepared])
+        current_gpu = None
+        if repeats > 1 and manifest['status'] == 'completed' and not manifest['ranking']['reasons']:
+            selector = str(profile.get('gpu') or core.settings().get('gpu_index', 0))
+            current_gpu = gpu_resource_snapshot(selector)
+        manifest['selection'] = experiment_comparison.select_configuration(
+            repeated_inputs, manifest['ranking'], current_gpu=current_gpu,
+            reserve_mib=args.queue_vram_reserve)
+        if manifest['selection']['candidate'] is not None:
+            chosen = next(entry for entry, _ in prepared
+                          if entry['name'] == manifest['selection']['candidate'])
+            manifest['selection']['experiment'] = {'base': chosen['base'], 'changes': chosen['changes']}
         persist()
     emit('summary', status=manifest['status'], report_dir=str(root),
          processed=sum(i['status'] == 'completed' for i in manifest['items']), selected=len(schedule))

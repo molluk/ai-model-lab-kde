@@ -79,6 +79,7 @@ class QueueTests(unittest.TestCase):
              patch.object(bench.core, 'port_open', return_value=False), \
              patch.object(bench.multi, 'all_states', return_value={}), \
              patch.object(bench, 'load_stage_history', return_value={}), \
+             patch.object(bench, 'gpu_resource_snapshot', return_value=None), \
              patch.object(bench, 'emit'), \
              patch.object(bench, 'run_model', side_effect=fake_run) as run, \
              patch.object(bench.model_dashboard, 'overview_rows', side_effect=lambda models: iter([{}])), \
@@ -106,6 +107,8 @@ class QueueTests(unittest.TestCase):
                  ('Baseline', 3), ('32K', 3)])
             self.assertEqual(len({i['report_dir'] for i in report['items']}), 6)
             self.assertEqual(report['ranking']['variants']['Baseline']['runs'], 3)
+            self.assertIsNone(report['selection']['candidate'])
+            self.assertEqual(report['selection']['reserve_mib'], 1024)
 
     def test_repeated_cancel_blocks_all_later_rounds(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -115,7 +118,8 @@ class QueueTests(unittest.TestCase):
             self.assertIsNone(report['ranking']['candidate'])
 
     def test_cli_repeats_requires_queue(self):
-        for flags in (['--queue-repeats', '3'], ['--queue-repeats', '6']):
+        for flags in (['--queue-repeats', '3'], ['--queue-repeats', '6'],
+                      ['--queue-vram-reserve', '0'], ['--queue-vram-reserve', '2048']):
             with self.assertRaises(SystemExit):
                 bench.parse_args(['--profile', 'test-model', *flags])
 

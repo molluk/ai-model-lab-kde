@@ -1,6 +1,6 @@
 import copy
 import unittest
-from experiment_comparison import compare, rank_queue, rank_repeated, repeated_metrics, SCORED
+from experiment_comparison import compare, rank_queue, rank_repeated, repeated_metrics, select_configuration, SCORED
 
 
 def record():
@@ -261,6 +261,91 @@ class RepeatedRankingTests(unittest.TestCase):
     def test_cancelled_queue_no_recommendation(self):
         rows = [self.trial('A'), self.trial('A'), self.trial('B', 2), self.trial('B', 2)]
         self.assertIsNone(self.rank(rows, completed=False)['candidate'])
+
+
+class ConfigurationSelectionTests(unittest.TestCase):
+    gpu = {'uuid': 'GPU-fixture', 'used_mib': 1000, 'total_mib': 22000}
+
+    def trial(self, name, rate=20, peak=17000, passed=True):
+        summary = dict(record()['summary'], alias='m')
+        summary['comparison_conditions']['arguments']['speed_repeats'] = 1
+        summary['suites']['speed'] = {'status': 'completed', 'runs': [
+            {'status': 'OK', 'finish_reason': 'length', 'input_tokens': 100,
+             'output_tokens': 120, 'elapsed_s': 120 / rate}]}
+        if not passed:
+            summary['suites']['logs'].update(status='FAIL', passed=2)
+        summary['gpu_resource_start'] = dict(self.gpu)
+        summary['hardware'] = {'samples': 3,
+            'vram_mib': {'max': peak, 'n': 3},
+            'vram_total_mib': {'min': 22000, 'max': 22000, 'n': 3}}
+        return name, summary, {}
+
+    def select(self, rows, **kwargs):
+        ranking = rank_repeated(rows, completed=True, repeats=2, names=['A', 'B'])
+        return select_configuration(rows, ranking, current_gpu=kwargs.pop('gpu', self.gpu), **kwargs)
+
+    def test_quality_before_speed(self):
+        rows = [self.trial('A', 10), self.trial('A', 11),
+                self.trial('B', 100, passed=False), self.trial('B', 100, passed=False)]
+        self.assertEqual(self.select(rows)['candidate'], 'A')
+
+    def test_faster_equal_quality(self):
+        rows = [self.trial('A', 40), self.trial('A', 42),
+                self.trial('B', 20), self.trial('B', 21)]
+        self.assertEqual(self.select(rows)['candidate'], 'A')
+
+    def test_vram_reserve_excludes_faster(self):
+        rows = [self.trial('A', 40, 21500), self.trial('A', 42, 21500),
+                self.trial('B', 20), self.trial('B', 21)]
+        result = self.select(rows)
+        self.assertEqual(result['candidate'], 'B')
+        self.assertEqual(result['variants']['A']['status'], 'excluded_vram')
+
+    def test_current_background_load_adjusts_peak(self):
+        rows = [self.trial('A', 40, 20000), self.trial('A', 42, 20000),
+                self.trial('B', 20), self.trial('B', 21)]
+        self.assertEqual(self.select(rows, gpu=dict(self.gpu, used_mib=2500))['candidate'], 'B')
+
+    def test_equal_speed_lower_memory(self):
+        rows = [self.trial('A', 20, 18000), self.trial('A', 21, 18000),
+                self.trial('B', 20, 16000), self.trial('B', 21, 16000)]
+        self.assertEqual(self.select(rows)['candidate'], 'B')
+
+    def test_overlapping_speed_and_memory_stay_tied(self):
+        rows = [self.trial('A', 20), self.trial('A', 21),
+                self.trial('B', 20), self.trial('B', 21)]
+        self.assertEqual(self.select(rows)['status'], 'tied')
+
+    def test_unstable_speed_excluded(self):
+        rows = [self.trial('A', 40), self.trial('A', 60),
+                self.trial('B', 20), self.trial('B', 21)]
+        self.assertEqual(self.select(rows)['candidate'], 'B')
+
+    def test_missing_gpu_coverage_blocks(self):
+        rows = [self.trial('A'), self.trial('A'), self.trial('B'), self.trial('B')]
+        rows[0][1]['hardware']['vram_mib']['n'] = 2
+        self.assertIsNone(self.select(rows)['candidate'])
+
+    def test_gpu_identity_and_current_missing(self):
+        rows = [self.trial('A'), self.trial('A'), self.trial('B'), self.trial('B')]
+        for gpu in (None, dict(self.gpu, uuid='GPU-other')):
+            self.assertIsNone(self.select(rows, gpu=gpu)['candidate'])
+
+    def test_workload_and_missing_speed(self):
+        rows = [self.trial('A'), self.trial('A'), self.trial('B'), self.trial('B')]
+        rows[0][1]['suites']['speed']['runs'][0]['input_tokens'] = 500
+        self.assertIn('different_speed_workload', self.select(rows)['reasons'])
+        rows[0][1]['suites']['speed']['runs'][0]['status'] = 'EMPTY'
+        self.assertIn('missing_measurements', self.select(rows)['reasons'])
+
+    def test_incomplete_queue_does_not_select(self):
+        rows = [self.trial('A'), self.trial('A'), self.trial('B')]
+        self.assertIsNone(self.select(rows)['candidate'])
+
+    def test_single_round_is_not_evidence(self):
+        rows = [self.trial('A'), self.trial('B')]
+        rank = rank_queue([(name, summary) for name, summary, _ in rows], completed=True)
+        self.assertIsNone(select_configuration(rows, rank, current_gpu=self.gpu)['candidate'])
 
 
 if __name__ == '__main__':

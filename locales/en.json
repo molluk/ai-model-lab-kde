@@ -1346,6 +1346,8 @@
     "Экспортировано записей: ": "Exported rows: ",
     "История загружена.": "History loaded.",
     "Выбери параметры и обнови историю.": "Choose parameters and refresh history.",
-    "Средние значения по временным корзинам. Пропуски не заполняются. CSV содержит исходные замеры всех ресурсов за выбранный период.": "Time-bucket averages. Gaps are not filled. CSV includes raw resource samples for the selected interval."
+    "Средние значения по временным корзинам. Пропуски не заполняются. CSV содержит исходные замеры всех ресурсов за выбранный период.": "Time-bucket averages. Gaps are not filled. CSV includes raw resource samples for the selected interval.",
+    "Запас свободной VRAM после теста": "Free VRAM reserve after test",
+    "Рекомендация требует минимум двух полных раундов.": "Recommendation requires at least two complete rounds."
   }
 }

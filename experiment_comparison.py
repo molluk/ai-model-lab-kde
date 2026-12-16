@@ -302,3 +302,148 @@ def rank_repeated(items, *, completed, repeats, names):
     output['status'] = 'stable_quality_candidate'
     output['candidate'] = winner
     return output
+
+
+# EXP-10d: a separate, read-only decision. Quality ranking remains unchanged.
+def _positive(value):
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def _gpu_snapshot(value):
+    value = _dict(value)
+    used, total = value.get('used_mib'), value.get('total_mib')
+    return (isinstance(value.get('uuid'), str) and value['uuid'].startswith('GPU-')
+            and _positive(total) and type(used) in (int, float)
+            and math.isfinite(used) and 0 <= used <= total)
+
+
+def _speed_evidence(summary):
+    """Uniform end-to-end metric, never a mix of server and wall timing."""
+    speed = _dict(_dict(summary.get('suites')).get('speed'))
+    args = _dict(_dict(summary.get('comparison_conditions')).get('arguments'))
+    expected = args.get('speed_repeats')
+    runs = speed.get('runs')
+    if (speed.get('status') != 'completed' or type(expected) is not int
+            or expected < 1 or not isinstance(runs, list) or len(runs) != expected):
+        return None
+    evidence = []
+    for run in runs:
+        run = _dict(run)
+        inp, out, elapsed = (run.get(k) for k in ('input_tokens', 'output_tokens', 'elapsed_s'))
+        if (run.get('status') != 'OK' or run.get('finish_reason') not in ('stop', 'length')
+                or type(inp) is not int or inp <= 0 or type(out) is not int or out <= 0
+                or not _positive(elapsed)):
+            return None
+        evidence.append((inp, out, run['finish_reason'], out / elapsed))
+    return evidence
+
+
+def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
+    """Choose only stable all-PASS variants that fit measured single-GPU budget.
+
+    A recommendation is a report-time observation, not an allocation guarantee.
+    Unknown evidence blocks selection; known quality/resource failures exclude.
+    """
+    result = {'schema_version': 1, 'policy': 'quality_stability_vram_wall_v1',
+              'status': 'insufficient_evidence', 'candidate': None, 'reasons': [],
+              'reserve_mib': reserve_mib, 'current_gpu': current_gpu,
+              'speed_metric': 'completion_tokens_per_wall_second',
+              'speed_margin': 0.05, 'max_speed_ratio': 1.25, 'variants': {}}
+    def stop(reason, status='insufficient_evidence'):
+        result['reasons'].append(reason)
+        result['status'] = status
+        return result
+    if (ranking.get('policy') != 'repeated_quality_pareto_v1'
+            or ranking.get('reasons') or not ranking.get('fronts')):
+        return stop('comparable_repetitions_required')
+    if not _gpu_snapshot(current_gpu):
+        return stop('current_gpu_unavailable')
+    if type(reserve_mib) is not int or not 256 <= reserve_mib <= 65536:
+        return stop('invalid_reserve')
+    available = current_gpu['total_mib'] - reserve_mib
+    groups = {name: [] for name in ranking['variants']}
+    for name, summary, _ in items:
+        if name not in groups:
+            return stop('unknown_variant')
+        groups[name].append(summary)
+    feasible = {}
+    workloads = []
+    unknown = False
+    for name, runs in groups.items():
+        quality = ranking['variants'][name]
+        row = result['variants'][name] = {'status': 'excluded_quality'}
+        if (quality['quality_passes'] != quality['expected'] or not quality['quality_consistent']
+                or any(any(_dict(t).get('status') != 'PASS' for t in
+                           (_dict(_dict(s.get('suites')).get('long_context')).get('tiers') or []))
+                       for s in runs)):
+            continue
+        projected = []
+        speeds = []
+        for summary in runs:
+            start = summary.get('gpu_resource_start')
+            hw = _dict(summary.get('hardware'))
+            peak = _dict(hw.get('vram_mib'))
+            total = _dict(hw.get('vram_total_mib'))
+            if (not _gpu_snapshot(start) or start['uuid'] != current_gpu['uuid']
+                    or start['total_mib'] != current_gpu['total_mib']
+                    or type(hw.get('samples')) is not int or hw['samples'] < 2
+                    or peak.get('n') != hw['samples'] or total.get('n') != hw['samples']
+                    or total.get('min') != start['total_mib'] or total.get('max') != start['total_mib']
+                    or not _positive(peak.get('max'))
+                    or not start['used_mib'] < peak['max'] <= start['total_mib']):
+                row['status'] = 'missing_resource_evidence'
+                unknown = True
+                break
+            # Whole-device samples include background usage. Never subtract a
+            # lower current baseline to claim extra memory that wasn't tested.
+            projected.append(peak['max'] + max(0, current_gpu['used_mib'] - start['used_mib']))
+        if row['status'] == 'missing_resource_evidence':
+            continue
+        if not projected:
+            return stop('missing_trials')
+        row.update(projected_peak_mib=max(projected), headroom_mib=current_gpu['total_mib'] - max(projected))
+        if max(projected) > available:
+            row['status'] = 'excluded_vram'
+            continue
+        for summary in runs:
+            speed = _speed_evidence(summary)
+            if speed is None:
+                row['status'] = 'missing_speed_evidence'
+                unknown = True
+                break
+            speeds.extend(speed)
+        if row['status'] == 'missing_speed_evidence':
+            continue
+        values = [x[3] for x in speeds]
+        row.update(speed_median=statistics.median(values), speed_min=min(values), speed_max=max(values))
+        if max(values) / min(values) > result['max_speed_ratio']:
+            row['status'] = 'excluded_unstable_speed'
+            continue
+        row['status'] = 'eligible'
+        feasible[name] = row
+        workloads.extend(speeds)
+    if unknown:
+        return stop('missing_measurements')
+    if not feasible:
+        return stop('no_eligible_variant', 'no_candidate')
+    # Require the same input size and finish condition, and output lengths
+    # within 10% across all samples: different workloads are not speed trials.
+    if (len({x[0] for x in workloads}) != 1 or len({x[2] for x in workloads}) != 1
+            or max(x[1] for x in workloads) > 1.10 * min(x[1] for x in workloads)):
+        return stop('different_speed_workload')
+    # Prefer a reproducibly faster variant, not a single lucky median.
+    winners = [name for name, row in feasible.items() if all(
+        row['speed_min'] > other['speed_max'] * (1 + result['speed_margin'])
+        for rival, other in feasible.items() if rival != name)]
+    if len(winners) != 1:
+        # If all speed medians are within 5%, prefer a meaningful VRAM saving.
+        medians = [row['speed_median'] for row in feasible.values()]
+        if max(medians) <= min(medians) * (1 + result['speed_margin']):
+            winners = [name for name, row in feasible.items() if all(
+                row['projected_peak_mib'] + 256 <= other['projected_peak_mib']
+                for rival, other in feasible.items() if rival != name)]
+    if len(winners) != 1:
+        return stop('overlapping_performance', 'tied')
+    result['status'] = 'recommended'
+    result['candidate'] = winners[0]
+    return result
