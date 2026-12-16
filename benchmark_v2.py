@@ -1289,17 +1289,21 @@ def run_experiment_queue(args, profile, prepared, configured):
                 progress.begin_model(alias, candidate.get('name') or alias, index=1, total=1)
                 result = run_model(candidate, 1, 1, run_root, progress, args,
                                    experiment={'base': entry['base'], 'changes': entry['changes']})
+                released = queue_release_confirmed(result, port)
+                if not released:
+                    result['error'] = result.get('error') or 'Runtime release not confirmed'
+                    result['status'] = 'cancelled' if STOP.is_set() else 'error'
                 result['queue_variant'] = entry['name']
                 result['queue_report'] = str(root)
                 core.atomic_json(Path(result['report_dir']) / 'summary.json', result)
+                (Path(result['report_dir']) / 'summary.md').write_text(
+                    model_dashboard.render_model_report(result), encoding='utf-8')
                 write_batch_report(run_root, started, args, [result], 1, configured, result['status'],
                                    queue_variant=entry['name'], queue_report=str(root))
                 item.update(status=result['status'], shutdown_status=result.get('shutdown_status'),
                             metrics=next(model_dashboard.overview_rows([result])))
-                released = queue_release_confirmed(result, port)
-                if not released:
-                    item['error'] = result.get('error') or 'Runtime release not confirmed'
-                    item['status'] = 'error' if not STOP.is_set() else 'cancelled'
+                if result.get('error'):
+                    item['error'] = result['error']
                 persist()
                 progress.finish('Variant: ' + entry['name'] + ' · ' + item['status'],
                                 complete=item['status'] == 'completed')
