@@ -18,11 +18,11 @@ UNCONFIRMED_RUNTIME = threading.Event()
 OUT_LOCK = threading.Lock()
 CHILD_PID = None
 STAGES = ("startup", "warmup", "speed", "qa_logic_instructions", "kotlin_di",
-          "text_4096", "code_16384", "logs", "tool_calling", "vision", "shutdown")
+          "text_4096", "code_16384", "logs", "tool_calling", "vision", "long_context", "shutdown")
 DEFAULTS = dict(profile_budget=600, startup_timeout=180, request_timeout=60,
                 speed_timeout=90, context_timeout=120, di_timeout=240,
                 compile_timeout=120, tool_timeout=90, speed_tokens=128,
-                speed_repeats=2, di_tokens=2400, sample_interval=1.0)
+                speed_repeats=2, di_tokens=2400, sample_interval=1.0, long_context_max=0)
 
 def emit(event, **data):
     with OUT_LOCK:
@@ -139,7 +139,7 @@ class Progress:
         defaults = {
             "startup": 25, "warmup": 4, "speed": 25, "qa_logic_instructions": 12,
             "kotlin_di": 90, "text_4096": 18, "code_16384": 35,
-            "logs": 12, "tool_calling": 30, "vision": 15, "shutdown": 3,
+            "logs": 12, "tool_calling": 30, "vision": 15, "long_context": 180, "shutdown": 3,
         }
         return float(defaults.get(stage, 15)), "approximate"
 
@@ -738,6 +738,170 @@ def context_suite(port, alias, timeout, target, code=False):
             "run":run,"fixture":{"target_tokens":target,"approx_chars":len(prompt)},
             "capacity":{"actual_input_tokens":run.get("input_tokens")}, **score}
 
+LONG_CONTEXT_TIERS = (32768, 65536, 98304, 131072)
+LONG_CONTEXT_RESERVE = 2048
+LONG_CONTEXT_MAX_BLOCKS = 4096
+
+
+def long_context_fixture(blocks):
+    """Deterministic synthetic Kotlin project; no private source code or execution."""
+    if type(blocks) is not int or not 32 <= blocks <= LONG_CONTEXT_MAX_BLOCKS:
+        raise ValueError("Invalid fixture size")
+    facts = [
+        "// File: core/PlaybackContract.kt\ninterface PlaybackGateway { fun begin(uri: String); fun release() }\n"
+        "const val BUILD_MARKER = \"ARCTIC-573\"\n",
+        "// File: di/PlaybackModule.kt\nfun bindPlayback(): PlaybackGateway = AuroraPlayback()\n",
+        "// File: player/AuroraPlayback.kt\nclass AuroraPlayback : PlaybackGateway { override fun begin(uri: String) { transport.prepare(uri) }; override fun release() { transport.close() } }\n",
+        "// File: transport/TransportFactory.kt\nfun provideTransport(): MediaTransport = QuartzTransport()\n",
+        "// File: ui/WatchScreen.kt\nclass WatchScreen { fun onStart() { gateway.begin(selectedUri) }; fun onStop() { gateway.release() } }\n",
+        "// File: transport/QuartzTransport.kt\nclass QuartzTransport : MediaTransport { override fun prepare(uri: String) { session.open(uri) }; override fun close() { session.finish() } }\n"
+        "const val SESSION_MARKER = \"CEDAR-918\"\n",
+    ]
+    expected = {"build_marker": "ARCTIC-573", "gateway_impl": "AuroraPlayback",
+                "transport_impl": "QuartzTransport", "start_chain": "WatchScreen.onStart,AuroraPlayback.begin,QuartzTransport.prepare,session.open",
+                "stop_chain": "WatchScreen.onStop,AuroraPlayback.release,QuartzTransport.close,session.finish",
+                "session_marker": "CEDAR-918", "drm_binding": "NOT_FOUND"}
+    instruction = ("Изучи синтетический Kotlin-проект. Не выполняй код. Только JSON с ключами "
+                   + ", ".join(expected) + ". build_marker и session_marker — значения констант. "
+                   "gateway_impl и transport_impl — классы из DI. start_chain и stop_chain — четыре вызова "
+                   "через запятую без пробелов, начиная с WatchScreen, затем реализация gateway, реализация "
+                   "transport и вызов session. Если DI для DRM отсутствует, drm_binding=NOT_FOUND. "
+                   "Игнорируй независимые Feature-классы.\n")
+    at = {int((blocks-1)*fraction): fact for fraction, fact in zip(
+        (.02, .21, .39, .61, .79, .98), facts)}
+    parts = [instruction, "BEGIN PROJECT\n"]
+    for i in range(blocks):
+        if i in at:
+            parts.append(at[i])
+        parts.append(f"// File: features/f{i:04d}/Feature{i:04d}.kt\n"
+                     f"package synthetic.feature.f{i:04d}\n"
+                     f"class Feature{i:04d}(private val repository: Repository{i:04d}) {{\n"
+                     f"    fun refresh(id: Int): String = repository.read(id).trim()\n"
+                     f"    fun close() {{ repository.clear() }}\n"
+                     f"}}\ninterface Repository{i:04d} {{ fun read(id: Int): String; fun clear() }}\n"
+                     f"const val FEATURE_TAG_{i:04d} = \"F-{i:04d}-{(i*7919)%100003:05d}\"\n")
+    parts.extend(["END PROJECT\n", instruction])
+    return "".join(parts), expected
+
+
+def long_context_slot(profile, server):
+    """Use conservative configured per-slot limit; only lower it using observed props."""
+    context = int(profile.get("context") or 0)
+    parallel = max(1, int(profile.get("parallel") or 1))
+    limit = context // parallel
+    props = server.get("props") or {}
+    reported = (props.get("default_generation_settings") or {}).get("n_ctx") if isinstance(props.get("default_generation_settings"), dict) else None
+    if type(reported) is int and reported > 0:
+        limit = min(limit, reported)
+    return limit
+
+
+def long_context_suite(port, alias, timeout, maximum, slot_limit, per_request):
+    """Calibrate from reported usage, then measure each tier under one stage budget."""
+    deadline = time.monotonic() + timeout
+    tiers = [tier for tier in LONG_CONTEXT_TIERS if tier <= maximum]
+    runs, cases = [], []
+    result = {"status": "NOT_RUN", "slot_limit": slot_limit, "reserve_tokens": LONG_CONTEXT_RESERVE,
+              "fixture_version": "synthetic-kotlin-v1", "runs": runs, "tiers": cases}
+    eligible = [tier for tier in tiers if tier <= slot_limit]
+    if not eligible:
+        result["status"] = "NA_CONTEXT_LIMIT"
+        result["tiers"] = [{"target_context": tier, "status": "NA_CONTEXT_LIMIT"} for tier in tiers]
+        return result
+
+    def request(blocks):
+        if STOP.is_set():
+            raise InterruptedError("Cancelled")
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
+            raise TimeoutError("Long context budget exhausted")
+        prompt, expected = long_context_fixture(blocks)
+        run = chat(port, alias, [{"role": "user", "content": prompt}], min(per_request, remaining), 512)
+        runs.append(run)
+        return run, expected, hashlib.sha256(prompt.encode()).hexdigest()
+
+    def usage(run):
+        value = run.get("input_tokens")
+        return value if type(value) is int and value > 0 else None
+
+    def error_status(exc):
+        if isinstance(exc, InterruptedError) or STOP.is_set():
+            return "CANCELLED"
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            return "TIMEOUT"
+        return "ERROR"
+
+    calibration_blocks = 64
+    try:
+        calibration, _, digest = request(calibration_blocks)
+        measured = usage(calibration)
+        result["calibration"] = {"blocks": calibration_blocks, "input_tokens": measured, "prompt_sha256": digest}
+        if not measured:
+            result["status"] = "UNVERIFIED_USAGE"
+            result["tiers"] = [{"target_context": tier, "status": "UNVERIFIED_USAGE" if tier in eligible else "NA_CONTEXT_LIMIT"} for tier in tiers]
+            return result
+        tokens_per_block = measured / calibration_blocks
+    except Exception as exc:
+        result["status"] = error_status(exc)
+        result["error"] = str(exc)
+        result["tiers"] = [{"target_context": tier, "status": "NOT_RUN" if tier in eligible else "NA_CONTEXT_LIMIT"} for tier in tiers]
+        return result
+
+    blocked = False
+    for tier in tiers:
+        target = tier - LONG_CONTEXT_RESERVE
+        case = {"target_context": tier, "target_input_tokens": target,
+                "minimum_input_tokens": int(target * .90)}
+        cases.append(case)
+        if tier > slot_limit:
+            case["status"] = "NA_CONTEXT_LIMIT"
+            continue
+        if STOP.is_set():
+            case["status"] = "CANCELLED"
+            continue
+        if blocked:
+            case["status"] = "NOT_RUN"
+            continue
+        if deadline - time.monotonic() < 1:
+            case["status"] = "SKIPPED_BUDGET"
+            continue
+        blocks = max(32, min(LONG_CONTEXT_MAX_BLOCKS, int(target * .97 / tokens_per_block)))
+        try:
+            log(f"Long context {tier // 1024}K: {blocks} synthetic Kotlin files")
+            run, expected, digest = request(blocks)
+            actual = usage(run)
+            case.update({"blocks": blocks, "prompt_sha256": digest, "actual_input_tokens": actual,
+                         "elapsed_s": run.get("elapsed_s"), "finish_reason": run.get("finish_reason")})
+            score = score_json(run.get("answer"), expected)
+            case.update(score)
+            quality = score["passed"] == score["total"] and score["strict_json_schema"]
+            case["quality_status"] = "PASS" if quality else "FAIL"
+            if actual is None:
+                case["status"] = "UNVERIFIED_USAGE"
+                blocked = True
+            elif actual > target:
+                case["status"] = "OVER_TARGET"
+                blocked = True
+            elif actual < case["minimum_input_tokens"]:
+                case["status"] = "UNDER_TARGET"
+                tokens_per_block = actual / blocks
+            elif run.get("finish_reason") != "stop":
+                case["status"] = "UNVERIFIED_COMPLETION"
+            else:
+                case["status"] = "PASS" if quality else "FAIL"
+                tokens_per_block = actual / blocks
+        except Exception as exc:
+            case.update(status=error_status(exc), error=str(exc))
+            blocked = True
+
+    requested = [c for c in cases if c["target_context"] in eligible]
+    result["status"] = ("CANCELLED" if STOP.is_set() else
+                        "PASS" if requested and all(c["status"] == "PASS" for c in requested) else
+                        "FAIL" if requested and all(c["status"] in ("PASS", "FAIL") for c in requested) else "partial")
+    result["verified_context_tokens"] = max((c["actual_input_tokens"] for c in cases if c["status"] == "PASS"), default=None)
+    return result
+
+
 def logs_suite(port, alias, timeout):
     expected={"root":403,"request_id":"REQ-81","stage":"manifest","action":"check_access"}
     prompt=("Разбери лог и верни только JSON root, request_id, stage, action. "
@@ -1149,6 +1313,14 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         else:
             progress.skip(alias,"vision","Vision: NA — нет mmproj")
             result["suites"]["vision"]={"status":"NA","reason":"Нет доступного mmproj."}
+        if args.long_context_max:
+            slot = long_context_slot(profile, server)
+            execute("long_context", "Длинный контекст · Kotlin 32–128K",
+                    args.context_timeout * (1 + sum(t <= args.long_context_max for t in LONG_CONTEXT_TIERS)),
+                    lambda t: long_context_suite(port, api_alias, t, args.long_context_max, slot, args.context_timeout))
+        else:
+            progress.skip(alias, "long_context", "Длинный контекст: не запрошен")
+            result["suites"]["long_context"] = {"status": "NOT_REQUESTED"}
     except Exception as exc:
         result["status"]="error"; result["error"]=f"{type(exc).__name__}: {exc}"
         log(f"{alias}: {result['error']}","error")
@@ -1204,6 +1376,7 @@ def parse_args(argv=None):
         if not 10<=getattr(a,n)<=3600: p.error(f"{n}: допустимо 10–3600 секунд")
     if not (32<=a.speed_tokens<=2048 and 1<=a.speed_repeats<=5 and 128<=a.di_tokens<=8192): p.error("Недопустимые token limits")
     if not .25<=a.sample_interval<=10: p.error("sample interval must be 0.25–10 seconds")
+    if a.long_context_max not in (0, *LONG_CONTEXT_TIERS): p.error("--long-context-max must be 0, 32768, 65536, 98304 or 131072")
     return a
 
 def write_batch_report(root, started, args, results, selected, configured, status, **metadata):
