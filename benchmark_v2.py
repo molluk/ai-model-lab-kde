@@ -375,7 +375,7 @@ def backend_snapshot(profile):
     if backend.get('kind') == 'strata-cli' and experiments.native(profile):
         launch = backend_manager.strata_launch_settings(profile)
         return {'id': backend['id'], 'name': backend['name'], 'server_bin': backend['server_bin'],
-                'version': 'STRATA CLI (see runtime log)', 'strata_launch': launch,
+                'version': 'STRATA CLI (see runtime log)', 'kind': 'strata-cli', 'strata_launch': launch,
                 'mtp_configured': launch['mtp'] == 'on',
                 'mtp_configuration_sources': ['STRATA mtp=' + launch['mtp']]}
     if backend.get("kind") == "strata":
@@ -555,6 +555,40 @@ def ensure_native_server(profile, backend, timeout):
         if UNCONFIRMED_RUNTIME.is_set():
             raise RuntimeError(f'{exc}; check Runtime Recovery for {alias} before another launch') from exc
         raise
+
+
+def native_engine_snapshot(profile, server):
+    """Read-only evidence bound to the exact ready Control lease."""
+    alias, expected = server['native_alias'], server['native_identity']
+    state = multi.inspect(alias)
+    if not expected or state.get('state') != 'running' or multi.stop_identity(state) != expected:
+        raise ValueError('Native lease changed')
+    evidence = backend_manager.strata_engine_evidence(profile, state.get('pid'))
+    after = multi.inspect(alias)
+    if (after.get('state') != 'running' or multi.stop_identity(after) != expected
+            or after.get('pid') != state.get('pid')):
+        raise ValueError('Native lease changed during engine identification')
+    return evidence
+
+
+def update_native_engine_evidence(profile, server, result, *, final=False):
+    backend = result['backend']
+    try:
+        evidence = native_engine_snapshot(profile, server)
+        if final:
+            if evidence != result.get('native_engine_runtime'):
+                raise ValueError('Engine identity changed during tests')
+            backend['engine_verified'] = True
+            backend['engine_identity'] = evidence['identity']
+            backend['version'] = evidence['identity']['release']
+            backend.pop('engine_identity_error', None)
+        else:
+            result['native_engine_runtime'] = evidence
+            backend['engine_verified'] = False
+    except Exception as exc:
+        backend['engine_verified'] = False
+        backend.pop('engine_identity', None)
+        backend['engine_identity_error'] = str(exc)[:400]
 
 
 def shutdown_benchmark_server(server):
@@ -1266,6 +1300,7 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         if server.get('native_alias'):
             result['native_runtime_alias'] = server['native_alias']
             result['native_runtime_identity'] = server['native_identity']
+            update_native_engine_evidence(profile, server, result)
         metrics_before=read_server_metrics(port); budget_start=time.monotonic()
         def remaining(): return max(0,args.profile_budget-(time.monotonic()-budget_start))
         def execute(stage,label,limit,fn):
@@ -1333,6 +1368,8 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                 progress.skip(alias,stage,f"{stage}: пропуск после ошибки")
                 result["suites"][stage]={"status":"SKIPPED","reason":result["error"]}
     finally:
+        if server and server.get('native_alias') and result.get('native_engine_runtime'):
+            update_native_engine_evidence(profile, server, result, final=True)
         metrics_after=read_server_metrics(server["port"]) if server and server.get("port") else None
         speed_result=(result.get("suites") or {}).get("speed") or {}
         speed_mtp=speed_result.get("mtp") if isinstance(speed_result.get("mtp"),dict) else {}
