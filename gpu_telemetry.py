@@ -100,6 +100,14 @@ def _query(flag):
                           timeout=2, check=True).stdout
 
 
+def inventory_snapshot():
+    """All physical GPU UUIDs and current whole-device usage, or unknown."""
+    try:
+        return parse_inventory(_query("--query-gpu=index,uuid,memory.used,memory.total"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def collect(root_pid, root_ticks, *, engine=None, query=_query, tree=process_tree):
     """Require the same process tree before and after the two driver queries."""
     before = tree(root_pid, root_ticks)

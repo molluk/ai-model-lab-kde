@@ -395,8 +395,9 @@ it. Compare like-for-like wall throughput only. Check the exact GPU UUID, measur
 VRAM demand and configured reserve; missing telemetry means no safe recommendation. Inspect
 EXP-10f1 gpu_process_telemetry.json: distinguish whole-device peak from verified owned
 compute-tree peak, never sum device capacities or peaks, and do not assume that after-readiness
-observations cover startup or graphics allocations. Multi-GPU reports do not yet support automatic
-placement; do not bypass this restriction. Verify
+observations cover startup or graphics allocations. EXP-10f2a gpu_placement is advisory: use fixed
+UUID demand vectors and independent reserves, not pooled VRAM. observed_demand_fits is not launch
+permission or a migration plan. Multi-GPU reports do not yet support automatic placement; do not bypass this restriction. Verify
 context only to the largest successful EXP-09 tier, not the profile's advertised context.
 
 Transfer a verified queue recommendation through Reports → Transfer recommendation to Tests.

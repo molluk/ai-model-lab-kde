@@ -11,6 +11,7 @@ import model_dashboard
 import benchmark_experiments as experiments
 import experiment_comparison
 import gpu_telemetry
+import gpu_placement
 import uuid
 import multi
 import resource_scheduler
@@ -1311,6 +1312,7 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     if experiment:
         gpu_selector = gpu_selector or str(core.settings().get('gpu_index', 0))
         result['gpu_resource_start'] = gpu_resource_snapshot(gpu_selector)
+        result['gpu_inventory_start'] = gpu_telemetry.inventory_snapshot()
     sample_gpu = (result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector
     process_sampler = gpu_telemetry.Sampler() if experiment else None
     process_identity = None
@@ -1584,6 +1586,24 @@ def run_experiment_queue(args, profile, prepared, configured):
                     *(round(row[k], 3) if k in row else None for k in
                       ('speed_median', 'speed_min', 'speed_max')))) + ' |')
             lines.append('Sampled whole-device VRAM; recheck availability before launch. No profile changes.')
+        placement = manifest.get('gpu_placement')
+        if placement:
+            lines += ['', '## EXP-10f2 — VRAM по GPU / Fixed UUID demand', '',
+                      'Status: ' + md(placement['status']),
+                      'Reserve per required GPU, MiB: ' + md(placement['reserve_mib']),
+                      'Наблюдение после готовности, не разрешение запуска. Startup peak не проверен.',
+                      '', '| Variant | Decision | GPU UUID | Capacity MiB | Additional MiB | Process peak MiB | Current used MiB | Projected peak MiB | Headroom MiB | Fits |',
+                      '|---|---|---|---:|---:|---:|---:|---:|---:|---|']
+            for name, row in placement['variants'].items():
+                if not row.get('devices'):
+                    lines.append('| ' + ' | '.join(md(v) for v in
+                        (name, row['status'], row.get('reason'), None, None, None, None, None, None, None)) + ' |')
+                for uuid, device in row.get('devices', {}).items():
+                    lines.append('| ' + ' | '.join(md(v) for v in (name, row['status'], uuid,
+                        device['total_mib'], device['required_delta_mib'], device['observed_process_peak_mib'],
+                        device['current_used_mib'], device['projected_peak_mib'],
+                        device['headroom_mib'], device['fits'])) + ' |')
+            lines.append('No pooling, no GPU reassignment, no automatic profile transfer. Снимок на момент завершения очереди.')
         lines += ['', '## Individual reports', '']
         for item in manifest['items']:
             if item.get('report_dir'):
@@ -1669,9 +1689,14 @@ def run_experiment_queue(args, profile, prepared, configured):
                 repeated_inputs, completed=manifest['status'] == 'completed', repeats=repeats,
                 names=[entry['name'] for entry, _ in prepared])
         current_gpu = None
+        current_inventory = None
         if repeats > 1 and manifest['status'] == 'completed' and not manifest['ranking']['reasons']:
             selector = str(profile.get('gpu') or core.settings().get('gpu_index', 0))
             current_gpu = gpu_resource_snapshot(selector)
+            current_inventory = gpu_telemetry.inventory_snapshot()
+        manifest['gpu_placement'] = gpu_placement.assess_queue(
+            repeated_inputs, manifest['ranking'], current=current_inventory,
+            reserve_mib=args.queue_vram_reserve)
         manifest['selection'] = experiment_comparison.select_configuration(
             repeated_inputs, manifest['ranking'], current_gpu=current_gpu,
             reserve_mib=args.queue_vram_reserve)

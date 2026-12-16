@@ -80,6 +80,7 @@ class QueueTests(unittest.TestCase):
              patch.object(bench.multi, 'all_states', return_value={}), \
              patch.object(bench, 'load_stage_history', return_value={}), \
              patch.object(bench, 'gpu_resource_snapshot', return_value=None), \
+             patch.object(bench.gpu_telemetry, 'inventory_snapshot', return_value=None), \
              patch.object(bench, 'emit'), \
              patch.object(bench, 'run_model', side_effect=fake_run) as run, \
              patch.object(bench.model_dashboard, 'overview_rows', side_effect=lambda models: iter([{}])), \
@@ -109,6 +110,10 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(report['ranking']['variants']['Baseline']['runs'], 3)
             self.assertIsNone(report['selection']['candidate'])
             self.assertEqual(report['selection']['reserve_mib'], 1024)
+            self.assertTrue(report['gpu_placement']['advisory_only'])
+            self.assertEqual(report['gpu_placement']['status'], 'insufficient_evidence')
+            markdown = next(Path(directory).glob('experiment_queue_*/summary.md')).read_text()
+            self.assertIn('EXP-10f2', markdown)
 
     def test_repeated_cancel_blocks_all_later_rounds(self):
         with tempfile.TemporaryDirectory() as directory:
