@@ -82,6 +82,7 @@ class QueueTests(unittest.TestCase):
              patch.object(bench, 'emit'), \
              patch.object(bench, 'run_model', side_effect=fake_run) as run, \
              patch.object(bench.model_dashboard, 'overview_rows', side_effect=lambda models: iter([{}])), \
+             patch.object(bench.model_dashboard, 'render_model_report', return_value='model report'), \
              patch.object(bench.model_dashboard, 'render_run_report', return_value='report'):
             status = bench.run_experiment_queue(args, self.profile, prepared, 1)
         manifest = json.loads(next(folder.glob('experiment_queue_*/summary.json')).read_text())
