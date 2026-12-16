@@ -70,6 +70,25 @@ class ComparisonTests(unittest.TestCase):
         self.b['summary']['shutdown_status'] = 'killed_after_timeout'
         self.assertIn('incomplete_run', compare(self.a, self.b)['reasons'])
 
+    def test_long_context_requires_same_measured_fixture(self):
+        case = {'target_context': 32768, 'target_input_tokens': 30720,
+                'minimum_input_tokens': 27648, 'actual_input_tokens': 29800,
+                'status': 'PASS', 'passed': 7, 'total': 7, 'prompt_sha256': 'fixture'}
+        for rec in (self.a, self.b):
+            rec['summary']['suites']['long_context'] = {'status': 'PASS', 'tiers': [dict(case)]}
+        self.assertEqual(compare(self.a, self.b)['verdict'], 'equal_quality')
+        self.b['summary']['suites']['long_context']['tiers'][0]['prompt_sha256'] = 'other'
+        self.assertIn('incomplete_long_context', compare(self.a, self.b)['reasons'])
+
+    def test_long_context_under_target_is_not_quality_failure(self):
+        case = {'target_context': 32768, 'target_input_tokens': 30720,
+                'minimum_input_tokens': 27648, 'actual_input_tokens': 29800,
+                'status': 'PASS', 'passed': 7, 'total': 7, 'prompt_sha256': 'fixture'}
+        self.a['summary']['suites']['long_context'] = {'status': 'PASS', 'tiers': [case]}
+        self.b['summary']['suites']['long_context'] = {'status': 'partial', 'tiers': [
+            dict(case, status='UNDER_TARGET', actual_input_tokens=1000)]}
+        self.assertEqual(compare(self.a, self.b)['verdict'], 'not_comparable')
+
     def test_missing_suite(self):
         del self.b['summary']['suites']['code_16384']
         self.assertEqual(compare(self.a, self.b)['verdict'], 'not_comparable')
