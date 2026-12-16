@@ -26,6 +26,8 @@ bash ./install.sh
 
 Default destination: `~/AI/AI-Model-Lab`. Use `AI_MODEL_LAB_HOME=/your/directory bash ./install.sh` to change it. The installer creates local configs from `*.example.json` only if they do not already exist, and preserves installed profiles, reports and logs during upgrades.
 
+The installation directory contains code only. The shared state root is `$XDG_DATA_HOME/ai-model-lab` (default `~/.local/share/ai-model-lab`); existing installed data takes priority during the one-time migration. Stop all managed runtimes and close both GUI copies before upgrading. See [migration and recovery](SHARED_STATE.md). The new UI is the default; `AI_LAB_UI_PREVIEW=0` selects classic mode.
+
 ## 3. Set real paths
 
 Open the installed application's **Models / Settings** tabs and set the actual location of your `.gguf` file, model context and API port. The example catalog is intentionally generic: paths such as `~/AI/models` may not exist. Point the application's `server_bin` setting in **`~/AI/AI-Model-Lab/models.json`** to your executable `llama-server` (or the corresponding path under your custom installation directory).
@@ -71,7 +73,7 @@ The old project-specific benchmark prompts are deliberately **not** included in 
 
 ## 8. Upgrading / uninstalling
 
-Re-run `bash ./install.sh` from a newer release. App sources are updated; local `models.json`, `settings.json` and `data/` remain. The installer backs up selected program files during upgrades. To uninstall, stop managed services first, then remove the installed app folder and its desktop launcher manually **after backing up any profiles/reports you want to keep**.
+Re-run `bash ./install.sh` from a newer release. App sources and the existing desktop launcher are updated; the shared state is preserved. Subsequent installations report already_initialized. The installer backs up selected program files during upgrades. To uninstall, stop managed services first, then remove the installed app folder and its desktop launcher manually **after backing up any profiles/reports you want to keep**.
 
 ## Opening WebUI and Agent Office with one click
 
