@@ -886,9 +886,10 @@ def long_context_suite(port, alias, timeout, maximum, slot_limit, per_request):
                 blocked = True
             elif actual < case["minimum_input_tokens"]:
                 case["status"] = "UNDER_TARGET"
-                tokens_per_block = actual / blocks
+                blocked = True
             elif run.get("finish_reason") != "stop":
                 case["status"] = "UNVERIFIED_COMPLETION"
+                blocked = True
             else:
                 case["status"] = "PASS" if quality else "FAIL"
                 tokens_per_block = actual / blocks
@@ -1416,8 +1417,8 @@ def run_experiment_queue(args, profile, prepared, configured):
     def persist():
         core.atomic_json(root / 'summary.json', manifest)
         lines = ['# Experiment queue — ' + alias, '', 'Status: ' + manifest['status'], '',
-                 '| Variant | Run | Shutdown | Generation tok/s | VRAM MiB | Kotlin | Code 16K |',
-                 '|---|---|---|---:|---:|---|---|']
+                 '| Variant | Run | Shutdown | Generation tok/s | VRAM MiB | Kotlin | Code 16K | Verified context tokens |',
+                 '|---|---|---|---:|---:|---|---|---:|']
         def md(value):
             return str('—' if value is None else value).replace('|', ' / ').replace('\n', ' ')
         for item in manifest['items']:
@@ -1425,7 +1426,7 @@ def run_experiment_queue(args, profile, prepared, configured):
             lines.append('| ' + ' | '.join(md(v) for v in
                 (item['name'], item['status'], item.get('shutdown_status'),
                  metrics.get('generation_tps'), metrics.get('vram_peak_mib'),
-                 metrics.get('kotlin_di'), metrics.get('code_16384'))) + ' |')
+                 metrics.get('kotlin_di'), metrics.get('code_16384'), metrics.get('verified_context_tokens'))) + ' |')
         lines += ['', 'Raw observations only; no automatic quality ranking.', '',
                   '## Individual reports', '']
         for item in manifest['items']:
