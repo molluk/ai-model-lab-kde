@@ -424,7 +424,10 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
             whole_peak = max(peak['max'], device_peak)
             demand = max(whole_peak - start['used_mib'], process_peak)
             required_deltas.append(demand)
-            projected.append(max(whole_peak, current_gpu['used_mib'] + demand))
+            if 'gpu_process_telemetry' in summary:
+                projected.append(max(whole_peak, current_gpu['used_mib'] + demand))
+            else:
+                projected.append(peak['max'] + max(0, current_gpu['used_mib'] - start['used_mib']))
         if row['status'] in ('missing_resource_evidence', 'missing_placement_evidence'):
             continue
         if not projected:

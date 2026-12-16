@@ -392,7 +392,11 @@ telemetry; do not trust a queue label or aggregate alone.
 Quality is the hard gate: require stable PASS across every repetition before considering speed.
 Treat equal or conflicting quality as a tie until the documented EXP-10d selection rules resolve
 it. Compare like-for-like wall throughput only. Check the exact GPU UUID, measured additional
-VRAM demand and configured reserve; missing telemetry means no safe recommendation. Verify
+VRAM demand and configured reserve; missing telemetry means no safe recommendation. Inspect
+EXP-10f1 gpu_process_telemetry.json: distinguish whole-device peak from verified owned
+compute-tree peak, never sum device capacities or peaks, and do not assume that after-readiness
+observations cover startup or graphics allocations. Multi-GPU reports do not yet support automatic
+placement; do not bypass this restriction. Verify
 context only to the largest successful EXP-09 tier, not the profile's advertised context.
 
 Transfer a verified queue recommendation through Reports → Transfer recommendation to Tests.
