@@ -79,7 +79,7 @@ class TransferTests(unittest.TestCase):
                     'comparison_conditions': {
                         'runner_sha256': 'runner', 'arguments': {'budget': 600, 'speed_repeats': 1,
                             'long_context_max': 32768 if context_tested else 0},
-                        'host': 'host', 'base_fingerprint': 'base'},
+                        'host': 'host', 'base_fingerprint': self.base},
                     'backend': {'id': 'llama', 'server_bin': '/bin/llama', 'version': '1'},
                     'suites': {
                         'kotlin_di': {'status': 'PASS', 'compiled': True,
@@ -173,6 +173,22 @@ class TransferTests(unittest.TestCase):
             report.write_text(json.dumps(manifest), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'Duplicate benchmark directory'):
                 ex.load_queue_recommendation(report, root, [self.profile])
+
+    def test_queue_rejects_unexpected_profile_parameter_in_any_variant(self):
+        manifest, summaries, _ = self._queue_fixture()
+        # Even a consistent change in all repetitions of a nonwinner is invalid.
+        for summary in summaries:
+            if summary['queue_variant'] == 'Baseline':
+                summary['profile']['batch'] = 512
+        with self.assertRaisesRegex(ValueError, 'Trial profile snapshot'):
+            ex.queue_selection_draft(self.profile, manifest, summaries)
+
+    def test_queue_rejects_wrong_report_base_fingerprint(self):
+        manifest, summaries, _ = self._queue_fixture()
+        for summary in summaries:
+            summary['comparison_conditions']['base_fingerprint'] = 'unrelated'
+        with self.assertRaisesRegex(ValueError, 'Trial does not match'):
+            ex.queue_selection_draft(self.profile, manifest, summaries)
 
     def test_queue_recommendation_recomputes_and_builds_guarded_draft(self):
         manifest, summaries, gpu = self._queue_fixture(context_tested=True)

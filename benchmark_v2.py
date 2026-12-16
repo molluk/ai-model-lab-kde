@@ -1291,10 +1291,7 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     (folder/"suites").mkdir()
     samples=[]; telemetry_start=time.monotonic()
     backend_info=backend_snapshot(profile)
-    profile_fields=("context","port","gpu","backend","path","match","mmproj","ngl","n_cpu_moe",
-                    "parallel","batch","ubatch","flash_attn","no_kv_offload","cache_type_k",
-                    "cache_type_v","jinja","reasoning_off","thinking_off","image_min_tokens","sampling","extra_args","strata_launch","strata_api_model")
-    profile_snapshot={key:profile.get(key) for key in profile_fields}
+    profile_snapshot=experiments.report_profile_snapshot(profile)
     result={"alias":alias,"name":name,"status":"running","suites":{},"report_dir":str(folder),
             "profile":profile_snapshot,"backend":backend_info,
             "started_at":dt.datetime.now().astimezone().isoformat(),

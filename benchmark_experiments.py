@@ -17,6 +17,16 @@ STRATA_FIELDS = ('context', 'parallel', 'strata_kv', 'strata_ple', 'strata_mtp',
                  'strata_effort', 'strata_vision', 'strata_loop', 'strata_vram_reserve',
                  'strata_deterministic')
 ALL_FIELDS = tuple(dict.fromkeys((*FIELDS, *STRATA_FIELDS)))
+# Common contract for the benchmark writer and the recommendation reader.
+PROFILE_SNAPSHOT_FIELDS = ("context", "port", "gpu", "backend", "path", "match", "mmproj",
+                           "ngl", "n_cpu_moe", "parallel", "batch", "ubatch", "flash_attn",
+                           "no_kv_offload", "cache_type_k", "cache_type_v", "jinja",
+                           "reasoning_off", "thinking_off", "image_min_tokens", "sampling",
+                           "extra_args", "strata_launch", "strata_api_model")
+
+
+def report_profile_snapshot(profile):
+    return {key: copy.deepcopy(profile.get(key)) for key in PROFILE_SNAPSHOT_FIELDS}
 
 
 def native(profile):
@@ -350,6 +360,8 @@ def queue_selection_draft(profile, manifest, run_summaries):
         raise ValueError('Queue evidence is incomplete')
     seen = set()
     repeated_inputs = []
+    variant_entries = {}
+    base = fingerprint(profile)
     for item, summary in zip(items, run_summaries):
         if not isinstance(summary, dict):
             raise ValueError('Missing individual benchmark report')
@@ -363,6 +375,20 @@ def queue_selection_draft(profile, manifest, run_summaries):
                 or summary.get('queue_repeats') != repeats):
             raise ValueError('Individual report does not match its queue entry')
         seen.add(identity)
+        entry = {'base': item.get('base'), 'changes': item.get('changes')}
+        conditions = summary.get('comparison_conditions')
+        if (entry['base'] != base or not isinstance(entry['changes'], dict)
+                or summary.get('experiment') != entry or not isinstance(conditions, dict)
+                or conditions.get('base_fingerprint') != base):
+            raise ValueError('Trial does not match the saved base and overrides')
+        if name in variant_entries and variant_entries[name] != entry:
+            raise ValueError('Variant overrides changed between repetitions')
+        variant_entries[name] = entry
+        expected = apply(profile, entry['changes']) if entry['changes'] else profile
+        snapshot = summary.get('profile')
+        if (not isinstance(snapshot, dict)
+                or fingerprint(report_profile_snapshot(snapshot)) != fingerprint(report_profile_snapshot(expected))):
+            raise ValueError('Trial profile snapshot does not match its configuration')
         repeated_inputs.append((name, summary, item.get('metrics') if isinstance(item.get('metrics'), dict) else {}))
     if len(seen) != len(names) * repeats or any(
             sum(1 for name, round_number in seen if name == variant) != repeats for variant in names):
