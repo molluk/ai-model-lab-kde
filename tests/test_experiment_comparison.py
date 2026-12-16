@@ -338,6 +338,12 @@ class ConfigurationSelectionTests(unittest.TestCase):
         rows[0][1]['suites']['speed']['runs'][0]['status'] = 'EMPTY'
         self.assertIn('missing_measurements', self.select(rows)['reasons'])
 
+    def test_unstable_speed_cannot_hide_different_workload(self):
+        rows = [self.trial('A', 40), self.trial('A', 60),
+                self.trial('B', 20), self.trial('B', 21)]
+        rows[0][1]['suites']['speed']['runs'][0]['input_tokens'] = 500
+        self.assertIn('different_speed_workload', self.select(rows)['reasons'])
+
     def test_incomplete_queue_does_not_select(self):
         rows = [self.trial('A'), self.trial('A'), self.trial('B')]
         self.assertIsNone(self.select(rows)['candidate'])

@@ -414,6 +414,7 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
             speeds.extend(speed)
         if row['status'] == 'missing_speed_evidence':
             continue
+        workloads.extend(speeds)
         values = [x[3] for x in speeds]
         row.update(speed_median=statistics.median(values), speed_min=min(values), speed_max=max(values))
         if max(values) / min(values) > result['max_speed_ratio']:
@@ -421,16 +422,14 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
             continue
         row['status'] = 'eligible'
         feasible[name] = row
-        workloads.extend(speeds)
     if unknown:
         return stop('missing_measurements')
+    # Compare workloads before accepting speed-based exclusions as evidence.
+    if workloads and (len({x[0] for x in workloads}) != 1 or len({x[2] for x in workloads}) != 1
+                      or max(x[1] for x in workloads) > 1.10 * min(x[1] for x in workloads)):
+        return stop('different_speed_workload')
     if not feasible:
         return stop('no_eligible_variant', 'no_candidate')
-    # Require the same input size and finish condition, and output lengths
-    # within 10% across all samples: different workloads are not speed trials.
-    if (len({x[0] for x in workloads}) != 1 or len({x[2] for x in workloads}) != 1
-            or max(x[1] for x in workloads) > 1.10 * min(x[1] for x in workloads)):
-        return stop('different_speed_workload')
     # Prefer a reproducibly faster variant, not a single lucky median.
     winners = [name for name, row in feasible.items() if all(
         row['speed_min'] > other['speed_max'] * (1 + result['speed_margin'])

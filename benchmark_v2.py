@@ -1307,8 +1307,9 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                 "base_fingerprint":experiment["base"] if experiment else experiments.fingerprint(profile)}}
     server=None
     metrics_before=None
-    gpu_selector = str(profile.get('gpu') or core.settings().get('gpu_index', 0))
+    gpu_selector = str(profile.get('gpu') or '')
     if experiment:
+        gpu_selector = gpu_selector or str(core.settings().get('gpu_index', 0))
         result['gpu_resource_start'] = gpu_resource_snapshot(gpu_selector)
     sample_gpu = (result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector
     def tick(): sample_hardware(samples, sample_gpu, telemetry_start)
