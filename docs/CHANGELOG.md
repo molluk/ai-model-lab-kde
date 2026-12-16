@@ -130,3 +130,5 @@ features/changes in the corresponding ZIP, not claims about original commit date
 - EXP-10c: rotating full experiment rounds (1–5), completed-sample median/min/max/sample SD, conservative cross-run quality dominance and GUI round progress. Unit/Qt/GPU acceptance pending.
 
 - MON-02: background total/per-logical-CPU sampling, frequency sources, hwmon temperatures, bounded gap-aware history and CPU detail dialog. Unit/Qt/live acceptance pending.
+
+- MON-03: bounded persistent SQLite resource archive, time-range views, CSV export and report-interval navigation; background I/O. Unit/Qt/live acceptance pending.
