@@ -206,7 +206,7 @@ def panel_splitter(parent, key, widgets, sizes, orientation=Qt.Orientation.Verti
 
 class Sparkline(QWidget):
     """Bounded live history; painting never polls the hardware."""
-    COLORS = {'GPU': '#63d6ac', 'VRAM': '#e58f9b', 'RAM': '#b99aff', 'GPU °C': '#ffc578', 'GPU W': '#62a9ff'}
+    COLORS = {'CPU': '#6bc5ff', 'GPU': '#63d6ac', 'VRAM': '#e58f9b', 'RAM': '#b99aff', 'GPU °C': '#ffc578', 'GPU W': '#62a9ff'}
 
     def __init__(self, title, unit, max_value=None):
         super().__init__()
@@ -227,6 +227,10 @@ class Sparkline(QWidget):
                 self.samples.append(value)
                 self.update()
 
+    def add_gap(self):
+        self.samples.append(None)
+        self.update()
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -237,12 +241,13 @@ class Sparkline(QWidget):
         p.setFont(QFont('Sans', 9))
         p.drawText(12, 19, self.title)
         values = list(self.samples)
-        value = '—' if not values else f'{values[-1]:.1f} {self.unit}'
+        valid = [v for v in values if v is not None]
+        value = '—' if not values or values[-1] is None else f'{values[-1]:.1f} {self.unit}'
         p.setFont(QFont('Sans', 10, QFont.Weight.DemiBold))
         p.setPen(accent)
         p.drawText(self.width() - 12 - p.fontMetrics().horizontalAdvance(value), 19, value)
         left, top, right, bottom = 36, 35, self.width() - 12, self.height() - 17
-        vmax = max(self.maximum or (max(values) * 1.12 if values else 1), 0.1)
+        vmax = max(self.maximum or (max(valid) * 1.12 if valid else 1), 0.1)
         p.setFont(QFont('Sans', 8))
         for fraction in (0, .5, 1):
             y = int(bottom - fraction * (bottom - top))
@@ -250,20 +255,21 @@ class Sparkline(QWidget):
             p.drawLine(left, y, right, y)
             p.setPen(muted)
             p.drawText(4, y + 3, f'{fraction * vmax:g}')
-        if not values:
+        if not valid:
             p.drawText(left + 6, top + 15, '—')
             return
-        points = [(right - (right - left) * (len(values)-1-i) / max(1, self.samples.maxlen-1),
-                   bottom - min(v / vmax, 1) * (bottom - top))
-                  for i, v in enumerate(values)]
-        line = QPainterPath()
-        line.moveTo(*points[0])
-        for point in points[1:]:
-            line.lineTo(*point)
-        area = QPainterPath(line)
-        area.lineTo(points[-1][0], bottom)
-        area.lineTo(points[0][0], bottom)
-        area.closeSubpath()
+        segments = []
+        current = []
+        for i, v in enumerate(values):
+            if v is None:
+                if current:
+                    segments.append(current)
+                    current = []
+                continue
+            current.append((right - (right - left) * (len(values)-1-i) / max(1, self.samples.maxlen-1),
+                            bottom - min(v / vmax, 1) * (bottom - top)))
+        if current:
+            segments.append(current)
         gradient = QLinearGradient(0, top, 0, bottom)
         upper = QColor(accent)
         upper.setAlpha(82)
@@ -271,11 +277,21 @@ class Sparkline(QWidget):
         lower.setAlpha(4)
         gradient.setColorAt(0, upper)
         gradient.setColorAt(1, lower)
-        p.fillPath(area, QBrush(gradient))
-        p.setPen(QPen(accent, 2))
-        p.drawPath(line)
-        p.setBrush(accent)
-        p.drawEllipse(int(points[-1][0])-2, int(points[-1][1])-2, 5, 5)
+        for points in segments:
+            line = QPainterPath()
+            line.moveTo(*points[0])
+            for point in points[1:]:
+                line.lineTo(*point)
+            area = QPainterPath(line)
+            area.lineTo(points[-1][0], bottom)
+            area.lineTo(points[0][0], bottom)
+            area.closeSubpath()
+            p.fillPath(area, QBrush(gradient))
+            p.setPen(QPen(accent, 2))
+            p.drawPath(line)
+            p.setBrush(accent)
+            p.drawEllipse(int(points[-1][0])-2, int(points[-1][1])-2, 5, 5)
+
 
 
 def cpu_summary(cpu):
@@ -329,7 +345,7 @@ class CpuMonitorDialog(QDialog):
     @staticmethod
     def fill(graph, values):
         graph.samples.clear()
-        graph.samples.extend(v for v in values if type(v) in (int, float) and math.isfinite(v) and v >= 0)
+        graph.samples.extend(v if type(v) in (int, float) and math.isfinite(v) and v >= 0 else None for v in values)
         graph.update()
 
     def refresh_selected(self, *_):
@@ -11472,6 +11488,9 @@ class Window(QMainWindow):
             self._gui_diagnostics.record('worker.' + key, result['elapsed'], threshold=3)
             if result['error'] or not result['data']:
                 self._resource_errors[key] = result['error'] or T('Мониторинг: ошибка обновления')
+                if key == 'cpu':
+                    self._cpu_history.append({})
+                    self.graph_cpu.add_gap()
                 changed = True
                 continue
             self._resource_errors.pop(key, None)
@@ -11486,7 +11505,10 @@ class Window(QMainWindow):
                 self.graph_vram.add(gpu.get('vram', 0) / 1024)
             elif key == 'cpu':
                 self._cpu_history.append(result['data'])
-                self.graph_cpu.add(result['data'].get('util'))
+                if result['data'].get('util') is None:
+                    self.graph_cpu.add_gap()
+                else:
+                    self.graph_cpu.add(result['data']['util'])
             elif key == 'ram':
                 ram = result['data']
                 self.graph_ram.maximum = max(1, ram.get('ram_total', 64))
