@@ -111,3 +111,64 @@ def compare(first, second):
     else:
         verdict = 'equal_quality'
     return {'verdict': verdict, 'reasons': list(dict.fromkeys(reasons)), 'rows': rows}
+
+
+def rank_queue(items, *, completed):
+    """Quality Pareto fronts for a fully comparable queue, never auto-apply.
+
+    items are (name, model summary) pairs from this invocation, not arbitrary
+    paths or cached reports. Equal quality and conflicting strengths stay tied.
+    """
+    records = [{'kind': 'benchmark_v2', 'alias': summary.get('alias'),
+                'status': summary.get('status'), 'summary': summary}
+               for _, summary in items]
+    names = [name for name, _ in items]
+    result = {'schema_version': 1, 'policy': 'quality_pareto_v1',
+              'status': 'insufficient_evidence', 'fronts': [], 'pairs': [],
+              'candidate': None, 'reasons': []}
+    if not completed:
+        result['reasons'].append('incomplete_queue')
+    if len(items) < 2:
+        result['reasons'].append('too_few_variants')
+    if len(set(names)) != len(names):
+        result['reasons'].append('duplicate_variant')
+    if result['reasons']:
+        return result
+    dominates = {i: set() for i in range(len(items))}
+    for i, first in enumerate(records):
+        for j in range(i + 1, len(records)):
+            comparison = compare(first, records[j])
+            verdict = comparison['verdict']
+            result['pairs'].append({'a': names[i], 'b': names[j], 'verdict': verdict,
+                                    'reasons': comparison['reasons']})
+            if verdict == 'not_comparable':
+                result['reasons'].extend(comparison['reasons'])
+            elif verdict == 'a_quality':
+                dominates[i].add(j)
+            elif verdict == 'b_quality':
+                dominates[j].add(i)
+    if result['reasons']:
+        result['reasons'] = list(dict.fromkeys(result['reasons']))
+        return result
+    remaining = set(range(len(items)))
+    while remaining:
+        dominated = set().union(*(dominates[i] & remaining for i in remaining))
+        front = sorted(remaining - dominated)
+        if not front:
+            result['fronts'] = []
+            result['reasons'] = ['inconsistent_comparison']
+            return result
+        result['fronts'].append([names[i] for i in front])
+        remaining.difference_update(front)
+    if len(result['fronts'][0]) != 1:
+        result['status'] = 'tied_or_tradeoff'
+        return result
+    winner = result['fronts'][0][0]
+    suites = _dict(items[names.index(winner)][1].get('suites'))
+    if (any(_dict(suites.get(k)).get('status') != 'PASS' for k in ('kotlin_di', *SCORED))
+            or _dict(suites.get('long_context')).get('status') not in (None, 'NOT_REQUESTED', 'PASS')):
+        result['status'] = 'quality_leader_with_failures'
+        return result
+    result['status'] = 'candidate_for_retest'
+    result['candidate'] = winner
+    return result
