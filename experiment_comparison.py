@@ -378,6 +378,7 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
                        for s in runs)):
             continue
         projected = []
+        required_deltas = []
         speeds = []
         for summary in runs:
             start = summary.get('gpu_resource_start')
@@ -396,12 +397,14 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
                 break
             # Whole-device samples include background usage. Never subtract a
             # lower current baseline to claim extra memory that wasn't tested.
+            required_deltas.append(peak['max'] - start['used_mib'])
             projected.append(peak['max'] + max(0, current_gpu['used_mib'] - start['used_mib']))
         if row['status'] == 'missing_resource_evidence':
             continue
         if not projected:
             return stop('missing_trials')
-        row.update(projected_peak_mib=max(projected), headroom_mib=current_gpu['total_mib'] - max(projected))
+        row.update(projected_peak_mib=max(projected), headroom_mib=current_gpu['total_mib'] - max(projected),
+                   required_delta_mib=max(required_deltas))
         if max(projected) > available:
             row['status'] = 'excluded_vram'
             continue

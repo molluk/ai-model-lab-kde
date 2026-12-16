@@ -2,6 +2,8 @@
 
 ## Unreleased — integrated development, December 2026
 
+- EXP-10e: transfer a recomputed queue recommendation into a guarded Tests draft; revalidate all source reports, profile fingerprint, GPU UUID and VRAM headroom, with a second resource check before explicit profile save. Context verification status is retained; no automatic runtime restart.
+
 - UI redesign merged into dev (PR #14): default redesigned shell, classic fallback, persistent splitters, monitoring charts and model passport paint fix.
 - Shared XDG state, one-time migration, archived checkout configuration, stale-write and favorite protections. Owner verified migration and Qt smoke at d45dabe.
 - Native STRATA plan screening, experimental fields and isolated Benchmark v2 runtime.

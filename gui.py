@@ -4383,6 +4383,8 @@ class Window(QMainWindow):
         self._client_launch_job = None
         self._auto_tune_busy = False
         self._experiment_drafts = {}
+        self._experiment_save_pending = False
+        self._selection_transfer_pending = False
         self._benchmark_profiles_poller = ui_monitor.CachedSnapshotPoller(
             ui_monitor.collect_benchmark_profiles, interval=10)
         self._benchmark_profiles_error = None
@@ -8169,8 +8171,11 @@ class Window(QMainWindow):
 
     def import_experiment_draft(self, alias, draft, *, mark_for_run=True):
         """Explicit restore to the test editor, without touching models.json."""
-        if self.experiment_busy():
-            QMessageBox.warning(self, 'Benchmark v2', T('Сначала заверши текущий тест.'))
+        if self.experiment_busy() or self._experiment_save_pending or self._selection_transfer_pending:
+            QMessageBox.warning(self, 'Benchmark v2', T('Сначала заверши текущую операцию.'))
+            return False
+        if self.editor_dirty:
+            QMessageBox.warning(self, 'Benchmark v2', T('Сначала сохрани или отмени изменения в основном редакторе.'))
             return False
         profile = self.profile_lookup(alias)
         if not profile or draft['base'] != experiments.fingerprint(profile):
@@ -8239,7 +8244,7 @@ class Window(QMainWindow):
         for key, field in self.experiment_fields.items():
             field.setVisible(key in visible)
             self.experiment_field_labels[key].setVisible(key in visible)
-        self.experiment_group.setEnabled(not self.benchmark_v2_active)
+        self.experiment_group.setEnabled(not self.benchmark_v2_active and not self._experiment_save_pending)
         self.update_experiment_feedback(alias, profile, draft)
         for key, field in self.experiment_fields.items():
             value = values.get(key, '')
@@ -8248,6 +8253,16 @@ class Window(QMainWindow):
 
     def update_experiment_feedback(self, alias, profile, draft):
         status, count, reason = experiments.inspect_draft(profile, draft)
+        guard = draft.get('selection_guard') if isinstance(draft, dict) else None
+        if guard and status == 'modified':
+            try:
+                changes = experiments.parse_fields(profile, draft['fields'])
+                candidate = experiments.apply(profile, changes) if changes else copy.deepcopy(profile)
+                if experiments.fingerprint(candidate) != guard.get('candidate_fingerprint'):
+                    status = 'invalid'
+                    reason = T('Рекомендованная конфигурация изменена. Верни параметры или повтори эксперимент.')
+            except (ValueError, TypeError, KeyError) as exc:
+                status, reason = 'invalid', str(exc)
         labels = {
             'saved': T('Настройки сохранённой модели'),
             'modified': T('Изменено параметров: {count}').format(count=count),
@@ -8258,8 +8273,13 @@ class Window(QMainWindow):
         self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' + message)
         self.experiment_label.setToolTip(reason)
         self.experiment_clear_button.setEnabled(draft is not None)
-        self.experiment_save_button.setEnabled(status == 'modified')
-        self.experiment_variant_save.setEnabled(status == 'modified')
+        if guard and status == 'modified':
+            context = (experiments.apply(profile, experiments.parse_fields(profile, draft['fields']))
+                       if experiments.parse_fields(profile, draft['fields']) else profile).get('context')
+            if type(guard.get('context_tier')) is not int or guard['context_tier'] < context:
+                message += ' · ' + T('Контекст не подтверждён EXP-09')
+        self.experiment_save_button.setEnabled(status == 'modified' and not self._experiment_save_pending)
+        self.experiment_variant_save.setEnabled(status == 'modified' and not self._experiment_save_pending)
 
     def edit_benchmark_experiment(self, key, value):
         alias = self.benchmark_experiment_alias()
@@ -8273,6 +8293,8 @@ class Window(QMainWindow):
         self.update_experiment_feedback(alias, profile, draft)
 
     def clear_benchmark_experiment(self):
+        if self._experiment_save_pending:
+            return
         self._experiment_drafts.pop(self.benchmark_experiment_alias(), None)
         self.show_benchmark_experiment()
 
@@ -8281,7 +8303,7 @@ class Window(QMainWindow):
             self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)
 
     def save_experiment_variant(self):
-        if self.experiment_busy():
+        if self.experiment_busy() or self._experiment_save_pending:
             return
         alias = self.benchmark_experiment_alias()
         if not alias:
@@ -8367,8 +8389,26 @@ class Window(QMainWindow):
                 entries[alias] = {'base': draft['base'], 'changes': changes}
         return entries
 
+    def _commit_benchmark_experiment(self, alias, entry, original_draft):
+        current = self.profile_lookup(alias)
+        if (self.editor_dirty or not current or experiments.fingerprint(current) != entry['base']
+                or self._experiment_drafts.get(alias) != original_draft
+                or self.benchmark_v2_active
+                or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)):
+            raise ValueError(T('Состояние изменилось. Повтори сохранение.'))
+        updated = experiments.apply(current, entry['changes']) if entry['changes'] else copy.deepcopy(current)
+        guard = original_draft.get('selection_guard') if isinstance(original_draft, dict) else None
+        if guard and experiments.fingerprint(updated) != guard.get('candidate_fingerprint'):
+            raise ValueError(T('Рекомендованная конфигурация изменена. Повтори эксперимент.'))
+        data = {**self.cfg, 'models': [updated if p.get('id') == alias else p
+                                      for p in self.cfg.get('models', [])]}
+        self.save_model_folder_change(data)
+        self._experiment_drafts.pop(alias, None)
+        self.show_benchmark_experiment()
+        self.set_message(T('✓ Профиль сохранён в models.json'))
+
     def save_benchmark_experiment(self):
-        if self.benchmark_v2_active or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning):
+        if self.experiment_busy() or self._experiment_save_pending:
             return
         if self.editor_dirty:
             QMessageBox.warning(self, 'Benchmark v2', T('Сначала сохрани или отмени изменения в основном редакторе.'))
@@ -8382,27 +8422,87 @@ class Window(QMainWindow):
                 self.clear_benchmark_experiment()
                 return
             profile = self.profile_lookup(alias)
-            updated = experiments.apply(profile, entry['changes'])
-            original_draft = json.loads(json.dumps(self._experiment_drafts.get(alias)))
+            original_draft = copy.deepcopy(self._experiment_drafts.get(alias))
+            updated = experiments.apply(profile, entry['changes']) if entry['changes'] else copy.deepcopy(profile)
+            guard = original_draft.get('selection_guard') if isinstance(original_draft, dict) else None
             diff = '\n'.join(f"{key}: {experiments.display(experiments.field_value(profile, key)) or '—'} → {value}"
                              for key, value in entry['changes'].items())
-            if QMessageBox.question(self, T('Сохранить модель'),
-                    str(alias) + '\n\n' + diff + '\n\n' +
-                    T('Изменить основной профиль? Будет создана резервная копия. Работающий сервер не перезапускается.')) != QMessageBox.StandardButton.Yes:
+            if guard:
+                if experiments.fingerprint(updated) != guard.get('candidate_fingerprint'):
+                    raise ValueError(T('Рекомендованная конфигурация изменена. Верни параметры или повтори эксперимент.'))
+                self._experiment_save_pending = True
+                self.show_benchmark_experiment()
+                profile_snapshot = copy.deepcopy(profile)
+                draft_snapshot = copy.deepcopy(original_draft)
+
+                def read_preflight():
+                    snapshot = experiments.gpu_resource_snapshot(guard.get('gpu_uuid'))
+                    return json.dumps(experiments.selection_resource_preflight(
+                        profile_snapshot, draft_snapshot, snapshot), ensure_ascii=False)
+
+                def first_check(success, payload):
+                    if not success:
+                        self._experiment_save_pending = False
+                        self.show_benchmark_experiment()
+                        return
+                    try:
+                        check = json.loads(payload)
+                        if check.get('status') != 'ready':
+                            raise ValueError(T('Недостаточно VRAM или невозможно подтвердить устройство: ') +
+                                             ', '.join(check.get('reasons') or []))
+                        context_note = (T('Контекст подтверждён тестом EXP-09 до ') +
+                                        str(check['context_tier']) + T(' токенов.'))
+                        if check.get('context_status') != 'verified':
+                            context_note = T('Контекст не подтверждён тестом EXP-09. Перед сохранением требуется отдельное подтверждение.')
+                        message = (str(alias) + '\n\n' + (diff or T('Рекомендация совпадает с сохранённым профилем.')) +
+                                   '\n\n' + T('Свободно сейчас: ') + str(check['current_free_mib']) + ' MiB' +
+                                   '\n' + T('Прогнозируемый запас после запуска: ') +
+                                   str(check['projected_headroom_mib']) + ' MiB' +
+                                   '\n' + T('Обязательный резерв: ') + str(check['reserve_mib']) + ' MiB' +
+                                   '\n' + context_note +
+                                   '\n\n' + T('Основной профиль будет изменён только после подтверждения. Сервер автоматически не перезапускается.'))
+                        if QMessageBox.question(self, T('Сохранить модель'), message) != QMessageBox.StandardButton.Yes:
+                            self._experiment_save_pending = False
+                            self.show_benchmark_experiment()
+                            return
+
+                        def read_final_preflight():
+                            snapshot = experiments.gpu_resource_snapshot(guard.get('gpu_uuid'))
+                            return json.dumps(experiments.selection_resource_preflight(
+                                profile_snapshot, draft_snapshot, snapshot), ensure_ascii=False)
+
+                        def final_check(final_success, final_payload):
+                            try:
+                                if not final_success:
+                                    return
+                                final = json.loads(final_payload)
+                                if final.get('status') != 'ready':
+                                    raise ValueError(T('Повторная проверка ресурсов не пройдена: ') +
+                                                     ', '.join(final.get('reasons') or []))
+                                self._commit_benchmark_experiment(alias, entry, original_draft)
+                            except Exception as exc:
+                                QMessageBox.warning(self, 'Benchmark v2', str(exc))
+                            finally:
+                                self._experiment_save_pending = False
+                                self.show_benchmark_experiment()
+
+                        self.async_call(T('Повторная проверка VRAM перед сохранением'),
+                                        read_final_preflight, final_check)
+                    except Exception as exc:
+                        self._experiment_save_pending = False
+                        self.show_benchmark_experiment()
+                        QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
+                self.async_call(T('Проверка VRAM перед сохранением'), read_preflight, first_check)
                 return
-            current = self.profile_lookup(alias)
-            if (self.editor_dirty or not current or experiments.fingerprint(current) != entry['base']
-                    or self._experiment_drafts.get(alias) != original_draft
-                    or self.benchmark_v2_active
-                    or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)):
-                raise ValueError(T('Состояние изменилось. Повтори сохранение.'))
-            data = {**self.cfg, 'models': [updated if p.get('id') == alias else p
-                                          for p in self.cfg.get('models', [])]}
-            self.save_model_folder_change(data)
-            self._experiment_drafts.pop(alias, None)
-            self.show_benchmark_experiment()
-            self.set_message(T('✓ Профиль сохранён в models.json'))
+            message = (str(alias) + '\n\n' + diff + '\n\n' +
+                       T('Изменить основной профиль? Будет создана резервная копия. Работающий сервер не перезапускается.'))
+            if QMessageBox.question(self, T('Сохранить модель'), message) != QMessageBox.StandardButton.Yes:
+                return
+            self._commit_benchmark_experiment(alias, entry, original_draft)
         except Exception as exc:
+            self._experiment_save_pending = False
+            self.show_benchmark_experiment()
             QMessageBox.warning(self, 'Benchmark v2', str(exc))
 
     def refresh_benchmark_v2_profiles(self):
@@ -8963,7 +9063,11 @@ class Window(QMainWindow):
         row2.addWidget(btn(T('Показать summary.json'), self.show_report))
         row2.addWidget(btn(T('Открыть папку отчёта'), self.open_report_dir))
         row2.addWidget(btn(T('Ресурсы за время отчёта'), self.show_report_telemetry))
+        self.restore_recommendation_button = btn(T('Перенести рекомендацию в тесты'), self.restore_queue_recommendation)
+        self.restore_recommendation_button.setEnabled(False)
+        row2.addWidget(self.restore_recommendation_button)
         row2.addStretch()
+        self.reports.itemSelectionChanged.connect(self.update_report_actions)
         reports_layout.addLayout(row2)
         self.report_text = QTextEdit()
         self.report_text.setReadOnly(True)
@@ -8980,6 +9084,15 @@ class Window(QMainWindow):
             if item:
                 files.append(Path(item.data(Qt.ItemDataRole.UserRole)))
         return files
+
+    def update_report_actions(self):
+        if not hasattr(self, 'restore_recommendation_button'):
+            return
+        files = self.selected_reports()
+        is_queue = (len(files) == 1 and files[0].name == 'summary.json'
+                    and files[0].parent.name.startswith('experiment_queue_'))
+        self.restore_recommendation_button.setEnabled(
+            is_queue and not self._selection_transfer_pending and not self.experiment_busy())
 
     def refresh_reports(self):
         if not hasattr(self, 'reports'):
@@ -9019,6 +9132,60 @@ class Window(QMainWindow):
                 self.reports.setItem(i, j, cell(value))
             self.reports.item(i, 0).setData(Qt.ItemDataRole.UserRole, str(path))
         self.refresh_lab_dashboard()
+        self.update_report_actions()
+
+    def restore_queue_recommendation(self):
+        files = self.selected_reports()
+        if len(files) != 1 or self.experiment_busy() or self.editor_dirty:
+            QMessageBox.information(self, T('Benchmark v2'),
+                T('Выбери одну завершённую очередь и сохрани или отмени изменения основного редактора.'))
+            return
+        if self._selection_transfer_pending or self._experiment_save_pending:
+            return
+        report_path = str(files[0])
+        self._selection_transfer_pending = True
+        self.update_report_actions()
+
+        def load():
+            profiles = (core.config() or {}).get('models', [])
+            result = experiments.load_queue_recommendation(report_path, core.REPORTS, profiles)
+            return json.dumps(result, ensure_ascii=False)
+
+        def loaded(success, payload):
+            self._selection_transfer_pending = False
+            self.update_report_actions()
+            if not success:
+                return
+            try:
+                result = json.loads(payload)
+                alias, draft = result['alias'], result['draft']
+                profile = self.profile_lookup(alias)
+                if not profile or draft.get('base') != experiments.fingerprint(profile):
+                    raise ValueError(T('Сохранённый профиль изменился после проверки. Обнови данные и повтори перенос.'))
+                check = result['preflight']
+                guard = draft['selection_guard']
+                if check.get('status') == 'ready':
+                    resource_note = (T('Текущий прогнозируемый запас VRAM: ') +
+                                     str(check['projected_headroom_mib']) + ' MiB; резерв: ' +
+                                     str(check['reserve_mib']) + ' MiB.')
+                else:
+                    resource_note = (T('Сейчас ресурсная проверка не пройдена: ') +
+                                     ', '.join(check.get('reasons') or []) +
+                                     '. ' + T('Черновик можно перенести, но сохранение будет заблокировано до повторной успешной проверки.'))
+                if check.get('context_status') == 'verified':
+                    context_note = T('Контекст подтверждён EXP-09: ') + str(check['context_tier']) + ' tokens.'
+                else:
+                    context_note = T('Контекст не подтверждён EXP-09; перед сохранением будет показано предупреждение.')
+                message = (T('Модель: ') + alias + '\n' + T('Рекомендованный вариант: ') +
+                           guard['candidate'] + '\n' + T('Контекст: ') + str(guard['configured_context']) +
+                           '\n' + resource_note + '\n' + context_note +
+                           '\n\n' + T('Перенести параметры в экспериментальные настройки? Основной профиль не изменится.'))
+                if QMessageBox.question(self, T('Перенести рекомендацию'), message) == QMessageBox.StandardButton.Yes:
+                    self.import_experiment_draft(alias, draft)
+            except Exception as exc:
+                QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
+        self.async_call(T('Проверка рекомендации и ресурсов'), load, loaded)
 
     def show_readable_report(self):
         files = self.selected_reports()

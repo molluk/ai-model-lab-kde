@@ -2,8 +2,13 @@
 import copy
 import hashlib
 import json
+import math
+import os
 import re
 import shlex
+import shutil
+import subprocess
+from pathlib import Path
 
 INTS = {'context': (4096, 524288), 'ngl': (0, 999), 'parallel': (1, 64),
         'batch': (1, 65536), 'ubatch': (1, 65536), 'n_cpu_moe': (0, 999)}
@@ -179,6 +184,296 @@ def draft_from_report(profile, record):
             for key, value in entry['changes'].items()):
         raise ValueError('Report parameters do not match experimental overrides')
     return draft
+
+
+
+
+def _valid_gpu_snapshot(value):
+    if not isinstance(value, dict):
+        return False
+    uuid_value = value.get('uuid')
+    used, total = value.get('used_mib'), value.get('total_mib')
+    return (isinstance(uuid_value, str) and re.fullmatch(r'GPU-[A-Za-z0-9-]{10,80}', uuid_value)
+            is not None and type(used) is int and type(total) is int
+            and 0 <= used <= total and total > 0)
+
+
+def gpu_resource_snapshot(expected_uuid):
+    """Read one exact NVIDIA device; unknown telemetry remains unknown."""
+    if not isinstance(expected_uuid, str) or not re.fullmatch(r'GPU-[A-Za-z0-9-]{10,80}', expected_uuid):
+        return None
+    command = shutil.which('nvidia-smi')
+    if not command:
+        return None
+    try:
+        result = subprocess.run(
+            [command, '--id=' + expected_uuid, '--query-gpu=uuid,memory.used,memory.total',
+             '--format=csv,noheader,nounits'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2, check=True)
+        rows = result.stdout.strip().splitlines()
+        if len(rows) != 1:
+            return None
+        uuid_value, used, total = (part.strip() for part in rows[0].split(','))
+        snapshot = {'uuid': uuid_value, 'used_mib': int(used), 'total_mib': int(total)}
+        return snapshot if _valid_gpu_snapshot(snapshot) and uuid_value == expected_uuid else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def selection_resource_preflight(profile, draft, snapshot):
+    """Recheck the measured device demand immediately before saving a recommendation."""
+    result = {'status': 'blocked', 'reasons': [], 'current_gpu': snapshot,
+              'current_free_mib': None, 'required_delta_mib': None,
+              'projected_headroom_mib': None, 'reserve_mib': None,
+              'context_status': 'not_tested', 'context_tier': None,
+              'configured_context': None, 'verified_context_tokens': None}
+    guard = draft.get('selection_guard') if isinstance(draft, dict) else None
+    if not isinstance(guard, dict):
+        result['reasons'].append('missing_selection_guard')
+        return result
+    try:
+        if not isinstance(profile, dict) or draft.get('base') != fingerprint(profile):
+            result['reasons'].append('stale_profile')
+            return result
+        changes = parse_fields(profile, draft.get('fields'))
+        candidate = apply(profile, changes) if changes else copy.deepcopy(profile)
+        if fingerprint(candidate) != guard.get('candidate_fingerprint'):
+            result['reasons'].append('candidate_changed_since_benchmark')
+            return result
+        context = candidate.get('context')
+        original_context = guard.get('configured_context')
+        if type(context) is not int or type(original_context) is not int or context > original_context:
+            result['reasons'].append('context_exceeds_benchmarked_configuration')
+            return result
+        result['configured_context'] = context
+        context_tier = guard.get('context_tier')
+        result['context_tier'] = context_tier if type(context_tier) is int else None
+        result['verified_context_tokens'] = (guard.get('verified_context_tokens')
+                                             if type(guard.get('verified_context_tokens')) is int else None)
+        if type(context_tier) is int and context_tier >= context:
+            result['context_status'] = 'verified'
+        if not _valid_gpu_snapshot(snapshot):
+            result['reasons'].append('gpu_telemetry_unavailable')
+            return result
+        if (snapshot['uuid'] != guard.get('gpu_uuid')
+                or snapshot['total_mib'] != guard.get('gpu_total_mib')):
+            result['reasons'].append('gpu_identity_changed')
+            return result
+        delta = guard.get('required_delta_mib')
+        reserve = guard.get('reserve_mib')
+        if type(delta) is not int or delta < 0 or type(reserve) is not int or not 256 <= reserve <= 65536:
+            result['reasons'].append('invalid_resource_requirement')
+            return result
+        projected_used = snapshot['used_mib'] + delta
+        headroom = snapshot['total_mib'] - projected_used
+        result.update(current_free_mib=snapshot['total_mib'] - snapshot['used_mib'],
+                      required_delta_mib=delta, projected_headroom_mib=headroom,
+                      reserve_mib=reserve)
+        if headroom < reserve:
+            result['reasons'].append('insufficient_vram')
+            return result
+        result['status'] = 'ready'
+        return result
+    except (ValueError, TypeError, KeyError):
+        result['reasons'].append('invalid_selection_draft')
+        return result
+
+
+def _safe_report_path(value, root, *, directory=False):
+    target = Path(value).expanduser()
+    if not target.is_absolute():
+        target = root / target
+    if target.is_symlink():
+        raise ValueError('Report path must not be a symlink')
+    resolved = target.resolve(strict=True)
+    if os.path.commonpath((str(root), str(resolved))) != str(root):
+        raise ValueError('Report path is outside the reports directory')
+    if directory and not resolved.is_dir():
+        raise ValueError('Expected a report directory')
+    if not directory and not resolved.is_file():
+        raise ValueError('Expected a report file')
+    return resolved
+
+
+def _read_report_json(path, limit=16 * 1024 * 1024):
+    if path.stat().st_size > limit:
+        raise ValueError('Report is too large to inspect safely')
+    with path.open('rb') as stream:
+        payload = stream.read(limit + 1)
+    if len(payload) > limit:
+        raise ValueError('Report is too large to inspect safely')
+    try:
+        value = json.loads(payload.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError('Invalid report JSON') from exc
+    if not isinstance(value, dict):
+        raise ValueError('Invalid report structure')
+    return value
+
+
+def queue_selection_draft(profile, manifest, run_summaries):
+    """Recompute queue ranking and selection before importing its candidate."""
+    if (not isinstance(profile, dict) or not isinstance(manifest, dict)
+            or manifest.get('kind') != 'experiment_queue' or manifest.get('status') != 'completed'):
+        raise ValueError('Select a fully completed experiment queue')
+    repeats = manifest.get('repeats')
+    ranking_saved = manifest.get('ranking')
+    selection = manifest.get('selection')
+    if (type(repeats) is not int or not 2 <= repeats <= 5
+            or not isinstance(ranking_saved, dict) or not isinstance(selection, dict)
+            or selection.get('status') != 'recommended'
+            or selection.get('policy') != 'quality_stability_vram_wall_v1'
+            or ranking_saved.get('policy') != 'repeated_quality_pareto_v1'
+            or ranking_saved.get('reasons')):
+        raise ValueError('Queue has no verified EXP-10d recommendation')
+    names = list((ranking_saved.get('variants') or {}).keys())
+    items = manifest.get('items')
+    if (len(names) < 2 or not isinstance(items, list)
+            or len(items) != len(names) * repeats
+            or not isinstance(run_summaries, list) or len(run_summaries) != len(items)
+            or any(not isinstance(item, dict) or item.get('status') != 'completed' for item in items)):
+        raise ValueError('Queue evidence is incomplete')
+    seen = set()
+    repeated_inputs = []
+    for item, summary in zip(items, run_summaries):
+        if not isinstance(summary, dict):
+            raise ValueError('Missing individual benchmark report')
+        name, round_number = item.get('name'), item.get('round')
+        identity = (name, round_number)
+        if (name not in names or type(round_number) is not int or not 1 <= round_number <= repeats
+                or identity in seen or summary.get('status') != 'completed'
+                or summary.get('alias') != manifest.get('alias')
+                or summary.get('queue_variant') != name
+                or summary.get('queue_round') != round_number
+                or summary.get('queue_repeats') != repeats):
+            raise ValueError('Individual report does not match its queue entry')
+        seen.add(identity)
+        repeated_inputs.append((name, summary, item.get('metrics') if isinstance(item.get('metrics'), dict) else {}))
+    if len(seen) != len(names) * repeats or any(
+            sum(1 for name, round_number in seen if name == variant) != repeats for variant in names):
+        raise ValueError('Queue rounds are missing or duplicated')
+    from experiment_comparison import rank_repeated, select_configuration
+    recomputed_ranking = rank_repeated(repeated_inputs, completed=True, repeats=repeats, names=names)
+    for key in ('status', 'fronts', 'pairs', 'reasons', 'variants'):
+        if recomputed_ranking.get(key) != ranking_saved.get(key):
+            raise ValueError('Saved quality ranking does not match individual reports')
+    current_gpu = selection.get('current_gpu')
+    reserve = selection.get('reserve_mib')
+    recomputed_selection = select_configuration(
+        repeated_inputs, recomputed_ranking, current_gpu=current_gpu, reserve_mib=reserve)
+    for key in ('status', 'candidate', 'reasons', 'variants'):
+        if recomputed_selection.get(key) != selection.get(key):
+            raise ValueError('Saved recommendation does not match individual reports')
+    alias, candidate_name = manifest.get('alias'), selection.get('candidate')
+    entry = selection.get('experiment')
+    if (profile.get('id') != alias or not isinstance(candidate_name, str)
+            or not isinstance(entry, dict) or set(entry) != {'base', 'changes'}
+            or not isinstance(entry.get('changes'), dict) or entry['base'] != fingerprint(profile)):
+        raise ValueError('Saved model changed since the recommendation')
+    candidate_items = [item for item in items if item.get('name') == candidate_name]
+    candidate_summaries = [summary for item, summary in zip(items, run_summaries)
+                           if item.get('name') == candidate_name]
+    if len(candidate_items) != repeats or len(candidate_summaries) != repeats:
+        raise ValueError('Recommended variant has incomplete repetitions')
+    if any(item.get('base') != entry['base'] or item.get('changes') != entry['changes']
+           for item in candidate_items):
+        raise ValueError('Recommended variant overrides do not match queue history')
+    candidate = apply(profile, entry['changes']) if entry['changes'] else copy.deepcopy(profile)
+    candidate_context = candidate.get('context')
+    if type(candidate_context) is not int:
+        raise ValueError('Recommended context is invalid')
+    context_tiers, actual_contexts = [], []
+    for summary in candidate_summaries:
+        if summary.get('experiment') != entry or not isinstance(summary.get('profile'), dict):
+            raise ValueError('Recommended run does not match its saved overrides')
+        snapshot = summary['profile']
+        if snapshot.get('context') != candidate_context:
+            raise ValueError('Recommended run context does not match the candidate')
+        for key, value in entry['changes'].items():
+            actual = field_value(snapshot, key)
+            if type(actual) is not type(value) or actual != value:
+                raise ValueError('Recommended run parameters do not match its overrides')
+        long_context = _dict(summary.get('suites')).get('long_context')
+        tiers = long_context.get('tiers') if isinstance(long_context, dict) else None
+        if not isinstance(tiers, list) or not tiers:
+            context_tiers.append(None)
+            actual_contexts.append(None)
+            continue
+        if any(not isinstance(tier, dict) or tier.get('status') != 'PASS'
+               for tier in tiers):
+            raise ValueError('Recommended variant contains an unpassed long-context tier')
+        matching = [tier for tier in tiers
+                    if type(tier.get('target_context')) is int
+                    and tier['target_context'] >= candidate_context
+                    and type(tier.get('actual_input_tokens')) is int
+                    and tier['actual_input_tokens'] > 0]
+        if not matching:
+            context_tiers.append(None)
+            actual_contexts.append(None)
+        else:
+            tier = min(matching, key=lambda value: value['target_context'])
+            context_tiers.append(tier['target_context'])
+            actual_contexts.append(tier['actual_input_tokens'])
+    context_tier = min(context_tiers) if all(type(value) is int for value in context_tiers) else None
+    verified_tokens = min(actual_contexts) if all(type(value) is int for value in actual_contexts) else None
+    selected_metrics = (selection.get('variants') or {}).get(candidate_name) or {}
+    gpu = selection.get('current_gpu')
+    required_delta = selected_metrics.get('required_delta_mib')
+    if (not _valid_gpu_snapshot(gpu) or type(required_delta) is not int or required_delta < 0
+            or type(reserve) is not int or not 256 <= reserve <= 65536):
+        raise ValueError('Recommendation lacks a verified GPU resource requirement')
+    draft = {'base': entry['base'], 'fields': field_values(candidate),
+             'selection_guard': {
+                 'kind': 'exp10d', 'candidate': candidate_name,
+                 'candidate_fingerprint': fingerprint(candidate),
+                 'configured_context': candidate_context,
+                 'context_tier': context_tier,
+                 'verified_context_tokens': verified_tokens,
+                 'gpu_uuid': gpu['uuid'], 'gpu_total_mib': gpu['total_mib'],
+                 'required_delta_mib': required_delta, 'reserve_mib': reserve,
+                 'queue_started_at': manifest.get('started_at'),
+                 'repeats': repeats,
+             }}
+    return draft
+
+
+def load_queue_recommendation(report_path, reports_root, profiles):
+    """Load a queue and all its individual reports without following symlinks."""
+    root = Path(reports_root).expanduser().resolve(strict=True)
+    selected = Path(report_path).expanduser()
+    if selected.is_dir():
+        selected = selected / 'summary.json'
+    queue_summary = _safe_report_path(selected, root)
+    if queue_summary.name != 'summary.json':
+        raise ValueError('Select an experiment queue summary')
+    queue_dir = queue_summary.parent
+    manifest = _read_report_json(queue_summary)
+    alias = manifest.get('alias')
+    profile = next((row for row in profiles if isinstance(row, dict) and row.get('id') == alias), None)
+    if not profile:
+        raise ValueError('Model profile is no longer available')
+    items = manifest.get('items')
+    if not isinstance(items, list):
+        raise ValueError('Queue report has no run list')
+    summaries = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get('report_dir'):
+            raise ValueError('Queue entry has no individual report')
+        report_dir = _safe_report_path(item['report_dir'], root, directory=True)
+        summary_path = _safe_report_path(report_dir / 'summary.json', root)
+        summary = _read_report_json(summary_path)
+        queue_reference = summary.get('queue_report')
+        if not isinstance(queue_reference, str):
+            raise ValueError('Individual report is not linked to this queue')
+        referenced = Path(queue_reference).expanduser().resolve(strict=True)
+        if referenced != queue_dir:
+            raise ValueError('Individual report belongs to another queue')
+        summaries.append(summary)
+    draft = queue_selection_draft(profile, manifest, summaries)
+    snapshot = gpu_resource_snapshot(draft['selection_guard']['gpu_uuid'])
+    preflight = selection_resource_preflight(profile, draft, snapshot)
+    return {'alias': alias, 'candidate': draft['selection_guard']['candidate'],
+            'draft': draft, 'preflight': preflight}
 
 
 def automatic_draft_decision(current, proposed, original):
