@@ -404,7 +404,7 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
         if not projected:
             return stop('missing_trials')
         row.update(projected_peak_mib=max(projected), headroom_mib=current_gpu['total_mib'] - max(projected),
-                   required_delta_mib=max(required_deltas))
+                   required_delta_mib=int(math.ceil(max(required_deltas))))
         if max(projected) > available:
             row['status'] = 'excluded_vram'
             continue

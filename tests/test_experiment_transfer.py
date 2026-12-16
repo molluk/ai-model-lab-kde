@@ -121,6 +121,21 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(ready['context_status'], 'verified')
         self.assertEqual(self.profile['context'], 65536)
 
+    def test_fractional_vram_delta_is_rounded_up_conservatively(self):
+        import experiment_comparison as comparison
+        manifest, summaries, gpu = self._queue_fixture()
+        summaries[0]['hardware']['vram_mib']['max'] = 17000.5
+        inputs = [(item['name'], summary, item['metrics'])
+                  for item, summary in zip(manifest['items'], summaries)]
+        ranking = comparison.rank_repeated(inputs, completed=True, repeats=2,
+                                            names=['Fast', 'Baseline'])
+        selection = comparison.select_configuration(inputs, ranking,
+                                                     current_gpu=gpu, reserve_mib=1024)
+        selection['experiment'] = {'base': self.base, 'changes': {'context': 32768}}
+        manifest['ranking'], manifest['selection'] = ranking, selection
+        draft = ex.queue_selection_draft(self.profile, manifest, summaries)
+        self.assertEqual(draft['selection_guard']['required_delta_mib'], 16001)
+
     def test_unverified_context_is_explicit_not_fabricated(self):
         manifest, summaries, gpu = self._queue_fixture(context_tested=False)
         draft = ex.queue_selection_draft(self.profile, manifest, summaries)
