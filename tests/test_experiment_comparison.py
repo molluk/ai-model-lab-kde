@@ -1,6 +1,6 @@
 import copy
 import unittest
-from experiment_comparison import compare, rank_queue, SCORED
+from experiment_comparison import compare, rank_queue, rank_repeated, repeated_metrics, SCORED
 
 
 def record():
@@ -188,6 +188,58 @@ class QueueRankingTests(unittest.TestCase):
         ranking = rank_queue(self.items(a, b, c), completed=True)
         self.assertIn('different_conditions', ranking['reasons'])
         self.assertEqual(ranking['fronts'], [])
+
+
+class RepeatedRankingTests(unittest.TestCase):
+    def trial(self, name, passed=4, speed=30):
+        summary = dict(record()['summary'], alias='m')
+        summary['suites']['logs'].update(status='PASS' if passed == 4 else 'FAIL', passed=passed)
+        return name, summary, {'generation_tps': speed}
+
+    def rank(self, items, completed=True):
+        return rank_repeated(items, completed=completed, repeats=2, names=['A', 'B'])
+
+    def test_all_cross_pairs_required(self):
+        rows = [self.trial('A'), self.trial('B', 2), self.trial('B', 3), self.trial('A')]
+        result = self.rank(rows)
+        self.assertEqual(result['candidate'], 'A')
+        self.assertEqual(result['status'], 'stable_quality_candidate')
+        self.assertEqual(result['pairs'][0]['verdict_counts'], {'a_quality': 4})
+
+    def test_one_lucky_run_cannot_dominate(self):
+        rows = [self.trial('A'), self.trial('A', 1), self.trial('B', 2), self.trial('B', 2)]
+        result = self.rank(rows)
+        self.assertEqual(result['fronts'], [['A', 'B']])
+        self.assertIsNone(result['candidate'])
+        self.assertFalse(result['variants']['A']['quality_consistent'])
+
+    def test_missing_round_blocks_ranking(self):
+        result = self.rank([self.trial('A'), self.trial('B'), self.trial('A')])
+        self.assertIn('incomplete_repetitions', result['reasons'])
+        self.assertIsNone(result['candidate'])
+
+    def test_changed_host_inside_rounds_blocks_ranking(self):
+        rows = [self.trial('A'), self.trial('B', 2), self.trial('A'), self.trial('B', 2)]
+        rows[2][1]['comparison_conditions']['host'] = 'other'
+        self.assertIn('different_conditions', self.rank(rows)['reasons'])
+
+    def test_equal_quality_speed_does_not_select_winner(self):
+        result = self.rank([self.trial('A', speed=100), self.trial('A', speed=110),
+                            self.trial('B', speed=1), self.trial('B', speed=2)])
+        self.assertEqual(result['fronts'], [['A', 'B']])
+        self.assertIsNone(result['candidate'])
+
+    def test_metrics_exclude_invalid_values(self):
+        metrics = repeated_metrics([{'generation_tps': 20}, {'generation_tps': 30},
+            {'generation_tps': 40}, {'generation_tps': float('nan')},
+            {'generation_tps': True}, {'generation_tps': -1}, {}])
+        self.assertEqual(metrics['generation_tps'],
+                         {'n': 3, 'expected': 7, 'median': 30, 'min': 20, 'max': 40, 'stdev': 10})
+        self.assertIsNone(metrics['vram_peak_mib']['median'])
+
+    def test_cancelled_queue_no_recommendation(self):
+        rows = [self.trial('A'), self.trial('A'), self.trial('B', 2), self.trial('B', 2)]
+        self.assertIsNone(self.rank(rows, completed=False)['candidate'])
 
 
 if __name__ == '__main__':
