@@ -70,7 +70,7 @@
 
 Из папки репозитория:
 
-    python3 model_inventory.py --root /mnt/Games/AI --config ~/AI/AI-Model-Lab/models.json
+    python3 model_inventory.py --root /mnt/Games/AI --config ~/.local/share/ai-model-lab/models.json
 
 По желанию машинно-читаемый JSON (также только stdout):
 
