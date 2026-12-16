@@ -16,6 +16,7 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 | Model folders / Папки и фильтры | [Russian guide](MODEL_FOLDERS_RU.md) | [MODEL_FOLDERS_RU.md](MODEL_FOLDERS_RU.md) |
 | Network & cleanup / Сеть и очистка | [Russian guide](NETWORK_AND_STORAGE_RU.md) | [NETWORK_AND_STORAGE_RU.md](NETWORK_AND_STORAGE_RU.md) |
 | Compute backends / Вычислительные backend | [BACKENDS_RU.md](BACKENDS_RU.md) | [BACKENDS_RU.md](BACKENDS_RU.md) |
+| Resource history / История ресурсов | — | [TELEMETRY_HISTORY_RU.md](TELEMETRY_HISTORY_RU.md) |
 | Benchmarks / Тесты | [BENCHMARKS.md](BENCHMARKS.md) | [BENCHMARKS_RU.md](BENCHMARKS_RU.md) |
 | Model passports / Паспорта моделей | [Model passports](MODEL_PASSPORTS_RU.md) | [MODEL_PASSPORTS_RU.md](MODEL_PASSPORTS_RU.md) |
 | Localization / Переводы | [LOCALIZATION.md](LOCALIZATION.md) | [LOCALIZATION.md](LOCALIZATION.md) |
