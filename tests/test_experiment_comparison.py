@@ -237,6 +237,27 @@ class RepeatedRankingTests(unittest.TestCase):
                          {'n': 3, 'expected': 7, 'median': 30, 'min': 20, 'max': 40, 'stdev': 10})
         self.assertIsNone(metrics['vram_peak_mib']['median'])
 
+    def test_incomplete_samples_not_in_statistics(self):
+        rows = [self.trial('A'), self.trial('A', speed=999), self.trial('B'), self.trial('B')]
+        rows[1][1]['status'] = 'error'
+        result = self.rank(rows)
+        data = result['variants']['A']
+        self.assertEqual((data['runs'], data['attempted']), (1, 2))
+        self.assertEqual(data['metrics']['generation_tps']['median'], 30)
+        self.assertEqual(data['metrics']['generation_tps']['expected'], 2)
+        self.assertIn('incomplete_repetitions', result['reasons'])
+
+    def test_profile_drift_inside_variant_is_rejected(self):
+        rows = [self.trial('A'), self.trial('A'), self.trial('B'), self.trial('B')]
+        rows[1][1]['profile']['context'] = 65536
+        self.assertIn('variant_changed_between_rounds', self.rank(rows)['reasons'])
+
+    def test_duplicate_round_is_rejected(self):
+        rows = [self.trial('A'), self.trial('A'), self.trial('B'), self.trial('B')]
+        for _, summary, _ in rows:
+            summary['queue_round'] = 1
+        self.assertIn('invalid_round_identity', self.rank(rows)['reasons'])
+
     def test_cancelled_queue_no_recommendation(self):
         rows = [self.trial('A'), self.trial('A'), self.trial('B', 2), self.trial('B', 2)]
         self.assertIsNone(self.rank(rows, completed=False)['candidate'])
