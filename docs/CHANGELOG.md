@@ -1,5 +1,14 @@
 # Changelog (verified against attached release archives)
 
+## Unreleased — integrated development, December 2026
+
+- UI redesign merged into dev (PR #14): default redesigned shell, classic fallback, persistent splitters, monitoring charts and model passport paint fix.
+- Shared XDG state, one-time migration, archived checkout configuration, stale-write and favorite protections. Owner verified migration and Qt smoke at d45dabe.
+- Native STRATA plan screening, experimental fields and isolated Benchmark v2 runtime.
+- Sequential queues of 2–12 distinct variants of a single profile; individual reports and a combined manifest; fail-closed stop on ambiguous release. Live hardware and latest Qt acceptance pending.
+- Windows runtime port remains a separate compatibility task.
+
+
 ## Unreleased — Pi/OpenCode MCP agent tools
 - Add one dependency-free local stdio MCP server exposing NVIDIA SkillSpector and Open Code Review to Pi and OpenCode sessions launched by AI Model Lab.
 - Bind OCR to the selected running local model and active workspace; return bounded structured review results to the agent.
