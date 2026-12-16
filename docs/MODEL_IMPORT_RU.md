@@ -30,7 +30,7 @@ AI Model Lab может находить модели в двух каталог
 
 Можно задать другие каталоги и путь конфигурации:
 
-    python3 ~/AI/AI-Model-Lab/model_catalog.py --root /путь/А --root /путь/Б --config ~/AI/AI-Model-Lab/models.json
+    python3 ~/AI/AI-Model-Lab/model_catalog.py --root /путь/А --root /путь/Б --config ~/.local/share/ai-model-lab/models.json
 
 Без --apply файл models.json не изменяется. С --apply создаётся резервная копия в data/backups/models_import_*.json, затем конфигурация записывается атомарно. Старые резервные копии не удаляются.
 
