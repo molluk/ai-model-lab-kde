@@ -1404,6 +1404,8 @@ def parse_args(argv=None):
     p.add_argument('--experimental-overrides', default='{}', help='JSON map of reviewed per-profile overrides')
     p.add_argument('--experiment-queue', default=None,
                    help='JSON list of 2–12 named variants of one --profile, including optional baseline')
+    p.add_argument('--queue-repeats', type=int, choices=range(1, 6), default=1,
+                   help='Full queue rounds (1–5), rotating variant order each round')
     for name,default in DEFAULTS.items():
         typ=float if name=="sample_interval" else int
         p.add_argument("--"+name.replace("_","-"),type=typ,default=default)
@@ -1413,6 +1415,8 @@ def parse_args(argv=None):
     if not a.all and not a.profile: p.error("Укажи --profile или --all")
     if a.experiment_queue is not None and (a.all or len(a.profile) != 1 or a.experimental_overrides != "{}"):
         p.error("--experiment-queue requires exactly one --profile and no --experimental-overrides")
+    if a.queue_repeats != 1 and a.experiment_queue is None:
+        p.error("--queue-repeats requires --experiment-queue")
     for n in ("profile_budget","startup_timeout","request_timeout","speed_timeout","context_timeout","di_timeout","compile_timeout","tool_timeout"):
         if not 10<=getattr(a,n)<=3600: p.error(f"{n}: допустимо 10–3600 секунд")
     if not (32<=a.speed_tokens<=2048 and 1<=a.speed_repeats<=5 and 128<=a.di_tokens<=8192): p.error("Недопустимые token limits")
@@ -1441,29 +1445,45 @@ def queue_release_confirmed(result, port):
             and not UNCONFIRMED_RUNTIME.is_set() and not core.port_open(port))
 
 
+def queue_schedule(prepared, repeats):
+    """Rotate each round to reduce fixed-order bias; never run in parallel."""
+    if not 1 <= repeats <= 5 or not prepared:
+        raise ValueError("Invalid queue schedule")
+    schedule = []
+    for round_index in range(repeats):
+        offset = round_index % len(prepared)
+        for entry, candidate in prepared[offset:] + prepared[:offset]:
+            schedule.append((round_index + 1, entry, candidate))
+    return schedule
+
+
 def run_experiment_queue(args, profile, prepared, configured):
     alias = profile['id']
     root = core.REPORTS / ('experiment_queue_' + dt.datetime.now().strftime('%Y%m%d_%H%M%S')
                            + '_' + uuid.uuid4().hex[:12])
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
-    manifest = {'schema_version': 1, 'kind': 'experiment_queue', 'alias': alias,
+    repeats = args.queue_repeats
+    schedule = queue_schedule(prepared, repeats)
+    manifest = {'schema_version': 2, 'kind': 'experiment_queue', 'alias': alias,
+                'repeats': repeats, 'order': 'rotating_rounds',
                 'status': 'running', 'arguments': vars(args),
                 'started_at': dt.datetime.now().astimezone().isoformat(),
                 'items': [{'name': entry['name'], 'base': entry['base'],
-                           'changes': entry['changes'], 'status': 'pending'}
-                          for entry, _ in prepared]}
+                           'changes': entry['changes'], 'round': round_index, 'status': 'pending'}
+                          for round_index, entry, _ in schedule]}
     ranking_inputs = []
+    repeated_inputs = []
     def persist():
         core.atomic_json(root / 'summary.json', manifest)
         lines = ['# Experiment queue — ' + alias, '', 'Status: ' + manifest['status'], '',
-                 '| Variant | Run | Shutdown | Generation tok/s | VRAM MiB | Kotlin | Code 16K | Verified context tokens |',
-                 '|---|---|---|---:|---:|---|---|---:|']
+                 '| Variant | Round | Run | Shutdown | Generation tok/s | VRAM MiB | Kotlin | Code 16K | Verified context tokens |',
+                 '|---|---:|---|---|---:|---:|---|---|---:|']
         def md(value):
             return str('—' if value is None else value).replace('|', ' / ').replace('\n', ' ')
         for item in manifest['items']:
             metrics = item.get('metrics', {})
             lines.append('| ' + ' | '.join(md(v) for v in
-                (item['name'], item['status'], item.get('shutdown_status'),
+                (item['name'], item['round'], item['status'], item.get('shutdown_status'),
                  metrics.get('generation_tps'), metrics.get('vram_peak_mib'),
                  metrics.get('kotlin_di'), metrics.get('code_16384'), metrics.get('verified_context_tokens'))) + ' |')
         ranking = manifest.get('ranking')
@@ -1473,26 +1493,44 @@ def run_experiment_queue(args, profile, prepared, configured):
             for i, front in enumerate(ranking['fronts'], 1):
                 lines.append(f'- Rank {i}: ' + ', '.join(md(n) for n in front))
             if ranking['candidate']:
-                lines.append('- Candidate for retest: ' + md(ranking['candidate']))
+                lines.append('- Quality candidate (not automatically applied): ' + md(ranking['candidate']))
             if ranking['reasons']:
                 lines.append('- Insufficient evidence: ' + ', '.join(md(r) for r in ranking['reasons']))
             lines += ['', 'Quality only: equal or conflicting evidence stays tied. No automatic profile changes.']
+            if ranking.get('variants'):
+                lines += ['', '## Repeated trials / Повторные испытания', '',
+                          '| Variant | Completed samples | All quality PASS | Consistent quality |',
+                          '|---|---:|---:|---|']
+                for name, data in ranking['variants'].items():
+                    lines.append('| ' + ' | '.join(md(v) for v in
+                        (name, f"{data['runs']}/{data['expected']}", data['quality_passes'],
+                         data['quality_consistent'])) + ' |')
+                lines += ['', '| Variant | Metric | n / expected | Median | Min | Max | Sample SD |',
+                          '|---|---|---:|---:|---:|---:|---:|']
+                for name, data in ranking['variants'].items():
+                    for key, stats in data['metrics'].items():
+                        values = [round(stats[k], 3) if stats[k] is not None else None
+                                  for k in ('median', 'min', 'max', 'stdev')]
+                        lines.append('| ' + ' | '.join(md(v) for v in
+                            (name, key, f"{stats['n']}/{stats['expected']}", *values)) + ' |')
+                lines.append('Descriptive observations only; not statistical confidence intervals.')
         else:
             lines += ['', 'Ranking is calculated after the queue finishes.']
         lines += ['', '## Individual reports', '']
         for item in manifest['items']:
             if item.get('report_dir'):
-                lines.append('- ' + md(item['name']) + ': ' + item['report_dir'])
+                lines.append('- ' + md(item['name']) + f" [round {item['round']}]: " + item['report_dir'])
             if item.get('error'):
                 lines.append('  Error: ' + md(item['error']))
         (root / 'summary.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     persist()
     history = load_stage_history()
     try:
-        for index, ((entry, candidate), item) in enumerate(zip(prepared, manifest['items']), 1):
+        for index, ((round_index, entry, candidate), item) in enumerate(zip(schedule, manifest['items']), 1):
             if STOP.is_set() or UNCONFIRMED_RUNTIME.is_set():
                 break
-            emit('queue_item', name=entry['name'], index=index, total=len(prepared))
+            emit('queue_item', name=entry['name'], index=index, total=len(schedule),
+                 round=round_index, repeats=repeats)
             item['status'] = 'running'
             persist()
             try:
@@ -1521,17 +1559,21 @@ def run_experiment_queue(args, profile, prepared, configured):
                     result['error'] = result.get('error') or 'Runtime release not confirmed'
                     result['status'] = 'cancelled' if STOP.is_set() else 'error'
                 result['queue_variant'] = entry['name']
+                result['queue_round'] = round_index
+                result['queue_repeats'] = repeats
                 result['queue_report'] = str(root)
                 core.atomic_json(Path(result['report_dir']) / 'summary.json', result)
                 (Path(result['report_dir']) / 'summary.md').write_text(
                     model_dashboard.render_model_report(result), encoding='utf-8')
                 write_batch_report(run_root, started, args, [result], 1, configured, result['status'],
-                                   queue_variant=entry['name'], queue_report=str(root))
+                                   queue_variant=entry['name'], queue_report=str(root),
+                                   queue_round=round_index, queue_repeats=repeats)
                 item.update(status=result['status'], shutdown_status=result.get('shutdown_status'),
                             metrics=next(model_dashboard.overview_rows([result])))
                 if result.get('error'):
                     item['error'] = result['error']
                 ranking_inputs.append((entry['name'], result))
+                repeated_inputs.append((entry['name'], result, item['metrics']))
                 persist()
                 progress.finish('Variant: ' + entry['name'] + ' · ' + item['status'],
                                 complete=item['status'] == 'completed')
@@ -1551,11 +1593,16 @@ def run_experiment_queue(args, profile, prepared, configured):
                               'completed' if all(i['status'] == 'completed' for i in manifest['items'])
                               else 'stopped_on_error')
         manifest['finished_at'] = dt.datetime.now().astimezone().isoformat()
-        manifest['ranking'] = experiment_comparison.rank_queue(
-            ranking_inputs, completed=manifest['status'] == 'completed')
+        if repeats == 1:
+            manifest['ranking'] = experiment_comparison.rank_queue(
+                ranking_inputs, completed=manifest['status'] == 'completed')
+        else:
+            manifest['ranking'] = experiment_comparison.rank_repeated(
+                repeated_inputs, completed=manifest['status'] == 'completed', repeats=repeats,
+                names=[entry['name'] for entry, _ in prepared])
         persist()
     emit('summary', status=manifest['status'], report_dir=str(root),
-         processed=sum(i['status'] == 'completed' for i in manifest['items']), selected=len(prepared))
+         processed=sum(i['status'] == 'completed' for i in manifest['items']), selected=len(schedule))
     return 130 if STOP.is_set() else (0 if manifest['status'] == 'completed' else 1)
 
 
