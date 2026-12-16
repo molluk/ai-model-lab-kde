@@ -6,6 +6,12 @@ AI Model Lab is an experimental desktop application built with **Python and Qt6*
 
 > **Status: Alpha / experimental.** Primarily developed for CachyOS / Arch Linux with KDE Plasma. Other Linux desktops and GPU configurations need validation. This project does **not** bundle model weights, llama.cpp or external AI clients.
 
+## Current development
+
+The `dev` branch is the integration branch. The redesigned Qt UI is enabled by default (set `AI_LAB_UI_PREVIEW=0` for classic mode). Both an installed copy and a checkout use the same private XDG state directory, normally `~/.local/share/ai-model-lab`. See [shared state and migration](docs/SHARED_STATE.md) before upgrading.
+
+Native STRATA launch plans, experimental overrides and sequential Benchmark v2 queues are implemented; live STRATA acceptance is pending. See [STRATA tests](docs/STRATA_BENCHMARK.md) and [roadmap](docs/ROADMAP_RU.md).
+
 ## Features
 
 - **LLM profiles:** add, edit, clone and remove GGUF configurations; adjust context, sampling, CPU/GPU offload, KV cache and multimodal settings. Preview/import locally available GGUFs from both `Censored` and `Uncensored` directories without changing existing profiles ([guide](docs/MODEL_IMPORT_RU.md), Russian).
