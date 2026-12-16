@@ -2,6 +2,8 @@
 
 ## Unreleased — integrated development, December 2026
 
+- EXP-10e: resolve the actual batch/model report hierarchy, require consistent copies, recompute queue metrics and reject duplicate trial directories. Added filesystem-level regression fixtures. Installer regression stages public sources separately from local configuration.
+
 - Installation documentation (RU/EN): complete Git clone, dependencies, user-local install, first launch, XDG storage, upgrade, backup and uninstall; corrected active configuration path and updated installer regression for shared state.
 
 - EXP-10e follow-up: bound recommendation import to 12 variants / 5 rounds and 64 MiB combined report input; reject symlink traversal, round-trip inconsistencies, missing GPU telemetry and fractional VRAM demand rounded up. Added the model-configuration selection Skill for researcher, tester, AI and performance specialists.

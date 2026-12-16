@@ -1,4 +1,8 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 import benchmark_experiments as ex
 
@@ -109,6 +113,66 @@ class TransferTests(unittest.TestCase):
         manifest = {'kind': 'experiment_queue', 'status': 'completed', 'alias': 'bonsai',
                     'repeats': 2, 'items': items, 'ranking': ranking, 'selection': selection}
         return manifest, summaries, gpu
+
+    def _write_real_queue_layout(self, root):
+        import experiment_comparison as comparison
+        from model_dashboard import overview_rows
+        manifest, summaries, gpu = self._queue_fixture()
+        queue_dir = root / 'experiment_queue_test'
+        queue_dir.mkdir()
+        for index, (item, summary) in enumerate(zip(manifest['items'], summaries)):
+            run = root / f'benchmark_v2_trial_{index}'
+            model = run / 'models' / 'bonsai'
+            model.mkdir(parents=True)
+            summary.update(report_dir=str(model), queue_report=str(queue_dir))
+            item.update(report_dir=str(run), metrics=next(overview_rows([summary])))
+            (model / 'summary.json').write_text(json.dumps(summary), encoding='utf-8')
+            batch = {'benchmark': 'AI Model Lab Benchmark v2', 'status': 'completed',
+                     'selected_profiles': 1, 'processed_profiles': 1, 'models': [summary],
+                     'queue_report': str(queue_dir), 'queue_variant': item['name'],
+                     'queue_round': item['round'], 'queue_repeats': manifest['repeats']}
+            (run / 'summary.json').write_text(json.dumps(batch), encoding='utf-8')
+        inputs = [(item['name'], summary, item['metrics'])
+                  for item, summary in zip(manifest['items'], summaries)]
+        ranking = comparison.rank_repeated(inputs, completed=True, repeats=2,
+                                            names=['Fast', 'Baseline'])
+        selection = comparison.select_configuration(inputs, ranking, current_gpu=gpu, reserve_mib=1024)
+        selection['experiment'] = {'base': self.base, 'changes': {'context': 32768}}
+        manifest.update(ranking=ranking, selection=selection)
+        report = queue_dir / 'summary.json'
+        report.write_text(json.dumps(manifest), encoding='utf-8')
+        return report, manifest, gpu
+
+    def test_load_queue_recommendation_from_real_batch_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report, _, gpu = self._write_real_queue_layout(root)
+            with mock.patch.object(ex, 'gpu_resource_snapshot', return_value=gpu):
+                result = ex.load_queue_recommendation(report, root, [self.profile])
+            self.assertEqual(result['alias'], 'bonsai')
+            self.assertEqual(result['candidate'], 'Fast')
+            self.assertEqual(result['preflight']['status'], 'ready')
+            self.assertEqual(ex.parse_fields(self.profile, result['draft']['fields']), {'context': 32768})
+
+    def test_load_queue_rejects_divergent_batch_and_model_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report, manifest, _ = self._write_real_queue_layout(root)
+            nested = Path(manifest['items'][0]['report_dir']) / 'models' / 'bonsai' / 'summary.json'
+            data = json.loads(nested.read_text(encoding='utf-8'))
+            data['hardware']['vram_mib']['max'] -= 100
+            nested.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Batch and model reports disagree'):
+                ex.load_queue_recommendation(report, root, [self.profile])
+
+    def test_load_queue_rejects_duplicate_run_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report, manifest, _ = self._write_real_queue_layout(root)
+            manifest['items'][1]['report_dir'] = manifest['items'][0]['report_dir']
+            report.write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Duplicate benchmark directory'):
+                ex.load_queue_recommendation(report, root, [self.profile])
 
     def test_queue_recommendation_recomputes_and_builds_guarded_draft(self):
         manifest, summaries, gpu = self._queue_fixture(context_tested=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -56,6 +57,18 @@ class TestInstallerModules(unittest.TestCase):
             home = Path(td) / "home"
             dest = home / "AI" / "AI-Model-Lab"
             home.mkdir()
+            source = Path(td) / "source"
+            source.mkdir()
+            # A developer checkout may contain historical private configuration.
+            # Stage only public program files needed by install.sh.
+            for path in ROOT.glob("*.py"):
+                shutil.copy2(path, source / path.name)
+            for name in ("install.sh", "run.sh", "README.md", "LICENSE", "NOTICE",
+                         "models.example.json", "settings.example.json", "services.example.json"):
+                shutil.copy2(ROOT / name, source / name)
+            for name in ("benchmarks", "tests", "assets", "locales", "docs", "extensions"):
+                shutil.copytree(ROOT / name, source / name,
+                                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             env = os.environ.copy()
             env["HOME"] = str(home)
             env["AI_MODEL_LAB_HOME"] = str(dest)
@@ -63,8 +76,8 @@ class TestInstallerModules(unittest.TestCase):
             env.pop("AI_LAB_STATE_DIR", None)
             state = home / ".local" / "share" / "ai-model-lab"
             # This is an offline install; no GPU/model files are accessed.
-            subprocess.run(["bash", str(ROOT / "install.sh")],
-                           cwd=ROOT, env=env, check=True,
+            subprocess.run(["bash", str(source / "install.sh")],
+                           cwd=source, env=env, check=True,
                            capture_output=True, text=True, timeout=45)
             self.assertTrue((dest / "model_maintenance.py").is_file())
             self.assertTrue((dest / "model_catalog.py").is_file())
@@ -91,8 +104,8 @@ class TestInstallerModules(unittest.TestCase):
             data["models"].append({"id": "test-local-profile",
                                    "path": "/tmp/none.gguf"})
             original.write_text(json.dumps(data), encoding="utf-8")
-            subprocess.run(["bash", str(ROOT / "install.sh")],
-                           cwd=ROOT, env=env, check=True,
+            subprocess.run(["bash", str(source / "install.sh")],
+                           cwd=source, env=env, check=True,
                            capture_output=True, text=True, timeout=45)
             after = json.loads(original.read_text(encoding="utf-8"))
             self.assertEqual(after, data)

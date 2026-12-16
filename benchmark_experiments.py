@@ -473,25 +473,58 @@ def load_queue_recommendation(report_path, reports_root, profiles):
     if not profile:
         raise ValueError('Model profile is no longer available')
     items = manifest.get('items')
-    if not isinstance(items, list):
-        raise ValueError('Queue report has no run list')
+    if not isinstance(items, list) or not 4 <= len(items) <= MAX_QUEUE * 5:
+        raise ValueError('Queue report has an invalid run list')
+    if manifest.get('kind') != 'experiment_queue' or manifest.get('status') != 'completed':
+        raise ValueError('Select a fully completed experiment queue')
     total_bytes = queue_summary.stat().st_size
-    summaries = []
+
+    def read_bounded(path):
+        nonlocal total_bytes
+        total_bytes += path.stat().st_size
+        if total_bytes > 64 * 1024 * 1024:
+            raise ValueError('Combined queue reports exceed the 64 MiB inspection limit')
+        return _read_report_json(path)
+
+    def check_queue_link(record, item):
+        reference = record.get('queue_report')
+        if not isinstance(reference, str) or _safe_report_path(reference, root, directory=True) != queue_dir:
+            raise ValueError('Individual report belongs to another queue')
+        if (record.get('queue_variant') != item.get('name')
+                or record.get('queue_round') != item.get('round')
+                or record.get('queue_repeats') != manifest.get('repeats')
+                or record.get('status') != 'completed'):
+            raise ValueError('Individual report does not match queue metadata')
+
+    from model_dashboard import overview_rows
+    summaries, seen_dirs = [], set()
     for item in items:
         if not isinstance(item, dict) or not item.get('report_dir'):
             raise ValueError('Queue entry has no individual report')
-        report_dir = _safe_report_path(item['report_dir'], root, directory=True)
-        summary_path = _safe_report_path(report_dir / 'summary.json', root)
-        total_bytes += summary_path.stat().st_size
-        if total_bytes > 64 * 1024 * 1024:
-            raise ValueError('Combined queue reports exceed the 64 MiB inspection limit')
-        summary = _read_report_json(summary_path)
-        queue_reference = summary.get('queue_report')
-        if not isinstance(queue_reference, str):
-            raise ValueError('Individual report is not linked to this queue')
-        referenced = _safe_report_path(queue_reference, root, directory=True)
-        if referenced != queue_dir:
-            raise ValueError('Individual report belongs to another queue')
+        run_dir = _safe_report_path(item['report_dir'], root, directory=True)
+        if run_dir in seen_dirs:
+            raise ValueError('Duplicate benchmark directory')
+        seen_dirs.add(run_dir)
+        # The manifest points to a Benchmark v2 batch directory, not a model
+        # passport. Read both copies written by run_experiment_queue.
+        batch = read_bounded(_safe_report_path(run_dir / 'summary.json', root))
+        check_queue_link(batch, item)
+        models = batch.get('models')
+        if (batch.get('benchmark') != 'AI Model Lab Benchmark v2'
+                or batch.get('selected_profiles') != 1 or batch.get('processed_profiles') != 1
+                or not isinstance(models, list) or len(models) != 1
+                or not isinstance(models[0], dict)):
+            raise ValueError('Queue trial must contain exactly one model')
+        embedded = models[0]
+        model_dir = _safe_report_path(embedded.get('report_dir', ''), root, directory=True)
+        if model_dir.parent != run_dir / 'models':
+            raise ValueError('Model report is outside its benchmark run')
+        summary = read_bounded(_safe_report_path(model_dir / 'summary.json', root))
+        check_queue_link(summary, item)
+        if summary != embedded:
+            raise ValueError('Batch and model reports disagree')
+        if next(overview_rows([summary])) != item.get('metrics'):
+            raise ValueError('Queue metrics do not match the model report')
         summaries.append(summary)
     draft = queue_selection_draft(profile, manifest, summaries)
     snapshot = gpu_resource_snapshot(draft['selection_guard']['gpu_uuid'])
