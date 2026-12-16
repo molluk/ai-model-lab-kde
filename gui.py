@@ -7708,6 +7708,17 @@ class Window(QMainWindow):
         v2_layout.addWidget(advanced)
         self.bench_v2_advanced_group = advanced
 
+        long_row = QHBoxLayout()
+        long_row.addWidget(QLabel(T('Длинный контекст · Kotlin')))
+        self.bench_v2_long_context = QComboBox()
+        for label, value in ((T('Не проверять'), 0), ('32K', 32768), ('64K', 65536), ('96K', 98304), ('128K', 131072)):
+            self.bench_v2_long_context.addItem(label, value)
+        saved_long = self.bench_v2_long_context.findData(self.settings_data.get('benchmark_v2_long_context_max', 0))
+        self.bench_v2_long_context.setCurrentIndex(max(0, saved_long))
+        self.bench_v2_long_context.setToolTip(T('Проверяет все уровни до выбранного, с резервом 2048 токенов и измерением фактических токенов API. Учитывай общий бюджет профиля.'))
+        long_row.addWidget(self.bench_v2_long_context, 1)
+        v2_layout.addLayout(long_row)
+
         self.bench_v2_allow_network = QCheckBox(T('Разрешить Gradle загружать зависимости из сети'))
         self.bench_v2_allow_network.setChecked(bool(self.settings_data.get('benchmark_v2_allow_network', False)))
         v2_layout.addWidget(self.bench_v2_allow_network)
@@ -8266,6 +8277,7 @@ class Window(QMainWindow):
             return
         allow_network = self.bench_v2_allow_network.isChecked()
         run_generated_code = self.bench_v2_run_code.isChecked()
+        long_context_max = int(self.bench_v2_long_context.currentData() or 0)
         details = [
             T(f'Будет проверено моделей: {len(selected)}. Испытания выполняются последовательно.'),
             T('Уже работающие серверы останутся запущенными; будут остановлены только серверы, запущенные самим Benchmark v2.'),
@@ -8273,6 +8285,9 @@ class Window(QMainWindow):
         if queue is not None:
             details.append(T('Очередь вариантов: ') + str(len(queue[1])) + '\n' + '\n'.join(x['name'] for x in queue[1]))
             details.append(T('Останови все управляемые модели. Занятый порт или неподтверждённая остановка прервут очередь.'))
+        if long_context_max:
+            details.append(T('Длинный контекст · Kotlin') + f': {long_context_max // 1024}K. ' +
+                           T('Проверяются все уровни до выбранного. При нехватке бюджета этапы будут пропущены.'))
         if native_run:
             details.append(T('STRATA: перед тестом останови управляемые модели. При неподтверждённом завершении проверь Runtime Recovery.'))
         if entries:
@@ -8295,6 +8310,7 @@ class Window(QMainWindow):
             'benchmark_v2_tool_timeout': self.bench_v2_tool_timeout.value(),
             'benchmark_v2_allow_network': allow_network,
             'benchmark_v2_run_code': run_generated_code,
+            'benchmark_v2_long_context_max': long_context_max,
         })
         # Collapsing advanced fields restores the historical default behavior.
         advanced_defaults = {'startup_timeout': 180,
@@ -8318,6 +8334,7 @@ class Window(QMainWindow):
             '--profile-budget', str(self.bench_v2_profile_budget.value()),
             '--request-timeout', str(self.bench_v2_request_timeout.value()),
             '--context-timeout', str(self.bench_v2_context_timeout.value()),
+            '--long-context-max', str(long_context_max),
             '--di-timeout', str(self.bench_v2_di_timeout.value()),
             '--tool-timeout', str(self.bench_v2_tool_timeout.value()),
         ]
