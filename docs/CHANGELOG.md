@@ -128,3 +128,5 @@ features/changes in the corresponding ZIP, not claims about original commit date
 - EXP-10b: native STRATA executable identity from Control-owned process tree, SHA-256 before/after benchmark and conservative comparison of native experimental settings. Live acceptance pending.
 
 - EXP-10c: rotating full experiment rounds (1–5), completed-sample median/min/max/sample SD, conservative cross-run quality dominance and GUI round progress. Unit/Qt/GPU acceptance pending.
+
+- MON-02: background total/per-logical-CPU sampling, frequency sources, hwmon temperatures, bounded gap-aware history and CPU detail dialog. Unit/Qt/live acceptance pending.
