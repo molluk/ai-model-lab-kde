@@ -476,8 +476,11 @@ class TelemetryPlot(QWidget):
             if self.gap_seconds is None or values[i+1][0] - values[i][0] <= self.gap_seconds:
                 painter.drawLine(first[0], first[1], second[0], second[1])
         painter.setBrush(QColor(theme_color('#69b6ff')))
-        for x, y in (points[0], points[-1]):
-            painter.drawEllipse(x - 3, y - 3, 6, 6)
+        for i, (x, y) in enumerate(points):
+            if (i in (0, len(points)-1) or self.gap_seconds is not None and
+                    (values[i][0] - values[i-1][0] > self.gap_seconds or
+                     values[i+1][0] - values[i][0] > self.gap_seconds)):
+                painter.drawEllipse(x - 3, y - 3, 6, 6)
         painter.setPen(QColor(theme_color('#a1b4cf')))
         painter.drawText(left, self.height() - 10, f"{first_time:.0f} с")
         painter.drawText(max(left + 5, right - 55), self.height() - 10, f"{last_time:.0f} с")
@@ -634,7 +637,7 @@ class ResourceHistoryDialog(QDialog):
             def fmt(value):
                 return '—' if value is None else f'{value:.2f}'
             period = ' — '.join(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t)) for t in self.bounds)
-            self.details.setText(period + '\\n' + f"n={data['count']} · min={fmt(data['min'])} · mean={fmt(data['mean'])} · max={fmt(data['max'])}")
+            self.details.setText(period + '\n' + f"n={data['count']} · min={fmt(data['min'])} · mean={fmt(data['mean'])} · max={fmt(data['max'])}")
             self.status.setText('; '.join(f'{k}: {v}' for k,v in data['errors'].items()) or
                                 T('История загружена.'))
         self.busy(False)
