@@ -8230,6 +8230,24 @@ class Window(QMainWindow):
                 except (ValueError, TypeError, KeyError) as exc:
                     item.setText(label + ' · ' + str(exc))
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            repeat_row = QHBoxLayout()
+            repeat_row.addWidget(QLabel(T('Полных прогонов каждого варианта')))
+            repeats = QSpinBox()
+            repeats.setRange(1, 5)
+            repeats.setValue(3)
+            repeat_row.addWidget(repeats)
+            repeat_row.addStretch()
+            layout.addLayout(repeat_row)
+            repeat_info = QLabel()
+            repeat_info.setWordWrap(True)
+            def update_repeat_info(*_):
+                count = sum(item.checkState() == Qt.CheckState.Checked for item, _ in usable)
+                repeat_info.setText(T('Всего запусков: ') + str(count * repeats.value()) +
+                                    '. ' + T('Каждый прогон получает отдельный бюджет. Порядок вариантов меняется между раундами.'))
+            repeats.valueChanged.connect(update_repeat_info)
+            listing.itemChanged.connect(update_repeat_info)
+            update_repeat_info()
+            layout.addWidget(repeat_info)
             controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
             controls.accepted.connect(dialog.accept)
             controls.rejected.connect(dialog.reject)
@@ -8239,7 +8257,7 @@ class Window(QMainWindow):
             entries = [entry for item, entry in usable if item.checkState() == Qt.CheckState.Checked]
             current = self.profile_lookup(alias)
             experiments.prepare_queue(current, entries)
-            self.launch_benchmark_v2(queue=(alias, entries))
+            self.launch_benchmark_v2(queue=(alias, entries, repeats.value()))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             QMessageBox.warning(self, 'Benchmark v2', str(exc))
 
@@ -8260,6 +8278,9 @@ class Window(QMainWindow):
             entries = {} if queue is not None else self.benchmark_experiment_entries(selected)
             if queue is not None:
                 experiments.prepare_queue(self.profile_lookup(queue[0]), queue[1])
+                queue_repeats = int(queue[2]) if len(queue) > 2 else 1
+                if not 1 <= queue_repeats <= 5:
+                    raise ValueError('Queue repeats must be 1–5')
                 encoded_queue = json.dumps(queue[1], ensure_ascii=True, separators=(',', ':'))
                 if len(encoded_queue) > 65536:
                     raise ValueError('Experiment queue too large')
@@ -8284,6 +8305,8 @@ class Window(QMainWindow):
         ]
         if queue is not None:
             details.append(T('Очередь вариантов: ') + str(len(queue[1])) + '\n' + '\n'.join(x['name'] for x in queue[1]))
+            details.append(T('Полных прогонов каждого варианта') + f': {queue_repeats}. ' +
+                           T('Всего запусков: ') + str(len(queue[1]) * queue_repeats))
             details.append(T('Останови все управляемые модели. Занятый порт или неподтверждённая остановка прервут очередь.'))
         if long_context_max:
             details.append(T('Длинный контекст · Kotlin') + f': {long_context_max // 1024}K. ' +
@@ -8327,7 +8350,7 @@ class Window(QMainWindow):
         for alias in selected:
             args.extend(['--profile', alias])
         if queue is not None:
-            args.extend(['--experiment-queue', encoded_queue])
+            args.extend(['--experiment-queue', encoded_queue, '--queue-repeats', str(queue_repeats)])
         elif entries:
             args.extend(['--experimental-overrides', encoded_experiments])
         args += [
@@ -8395,7 +8418,8 @@ class Window(QMainWindow):
                 continue
             kind = event.get('event')
             if kind == 'queue_item':
-                self.benchmark_queue_position = (int(event['index']), int(event['total']), str(event['name']))
+                label = str(event['name']) + f" · {T('Раунд')} {event.get('round', 1)}/{event.get('repeats', 1)}"
+                self.benchmark_queue_position = (int(event['index']), int(event['total']), label)
                 self.bench_v2_output.appendPlainText(T('Очередь вариантов: ') + f"{event['index']}/{event['total']} · {event['name']}")
             elif kind == 'progress':
                 percent = max(0, min(100, int(event.get('percent', 0))))
