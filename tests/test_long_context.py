@@ -79,6 +79,17 @@ class LongContextTests(unittest.TestCase):
         self.assertEqual(result['tiers'][0]['quality_status'], 'PASS')
         self.assertIsNone(result['verified_context_tokens'])
 
+    def test_under_target_blocks_larger_requests(self):
+        def chat(*args):
+            run = self.fake_chat(*args)
+            if run['input_tokens'] > 6400:
+                run['input_tokens'] = 1000
+            return run
+        result, count = self.suite(side_effect=chat)
+        self.assertEqual(count, 2)
+        self.assertEqual([c['status'] for c in result['tiers']],
+                         ['UNDER_TARGET', 'NOT_RUN', 'NOT_RUN', 'NOT_RUN'])
+
     def test_over_target_blocks_larger_requests(self):
         def chat(*args):
             run = self.fake_chat(*args)
