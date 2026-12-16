@@ -278,6 +278,100 @@ class Sparkline(QWidget):
         p.drawEllipse(int(points[-1][0])-2, int(points[-1][1])-2, 5, 5)
 
 
+def cpu_summary(cpu):
+    if not cpu:
+        return 'CPU: —'
+    def fmt(value, unit):
+        return f'{value:.1f}{unit}' if value is not None else '—'
+    return (f"CPU {fmt(cpu.get('util'), '%')} · {cpu.get('logical_count', '—')} " +
+            T('логических процессоров') + '\n' +
+            fmt(cpu.get('frequency_avg_mhz'), ' MHz') + ' · ' +
+            fmt(cpu.get('temperature_max_c'), ' °C'))
+
+
+class CpuMonitorDialog(QDialog):
+    """Read-only view of the existing single-flight resource snapshots."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle(T('Мониторинг CPU'))
+        self.resize(850, 650)
+        self.history = []
+        layout = QVBoxLayout(self)
+        self.summary = QLabel('—')
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        charts = QGridLayout()
+        self.util_plot = Sparkline('CPU', '%', 100)
+        self.freq_plot = Sparkline(T('Частота CPU'), 'GHz')
+        self.temp_plot = Sparkline(T('Температура CPU'), '°C', 100)
+        self.thread_plot = Sparkline(T('Выбранный поток'), '%', 100)
+        for i, graph in enumerate((self.util_plot, self.freq_plot, self.temp_plot, self.thread_plot)):
+            charts.addWidget(graph, i // 2, i % 2)
+        layout.addLayout(charts)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(T('Логический процессор')))
+        self.selector = QComboBox()
+        self.selector.currentIndexChanged.connect(self.refresh_selected)
+        row.addWidget(self.selector, 1)
+        row.addWidget(QLabel(T('Последние 60 замеров')))
+        layout.addLayout(row)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(['CPU', T('Загрузка, %'), T('Частота, MHz'), T('Источник')])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 1)
+        self.sensors = QLabel()
+        self.sensors.setWordWrap(True)
+        layout.addWidget(self.sensors)
+        layout.addWidget(btn(T('Закрыть'), self.close))
+
+    @staticmethod
+    def fill(graph, values):
+        graph.samples.clear()
+        graph.samples.extend(v for v in values if type(v) in (int, float) and math.isfinite(v) and v >= 0)
+        graph.update()
+
+    def refresh_selected(self, *_):
+        selected = self.selector.currentData()
+        self.fill(self.thread_plot, [next((c.get('util') for c in sample.get('cores', [])
+                  if c['index'] == selected), None) for sample in self.history])
+
+    def refresh(self, cpu, history, error=None):
+        self.history = history
+        self.summary.setText(cpu_summary(cpu if not error else None) +
+                             ('\n' + T('Данные не обновлены') + ': ' + str(error) if error else ''))
+        self.fill(self.util_plot, [s.get('util') for s in history])
+        self.fill(self.freq_plot, [s['frequency_avg_mhz'] / 1000 if s.get('frequency_avg_mhz') is not None else None for s in history])
+        self.fill(self.temp_plot, [s.get('temperature_max_c') for s in history])
+        cores = cpu.get('cores', [])
+        indices = [c['index'] for c in cores]
+        if indices != [self.selector.itemData(i) for i in range(self.selector.count())]:
+            selected = self.selector.currentData()
+            old = self.selector.blockSignals(True)
+            self.selector.clear()
+            for i in indices:
+                self.selector.addItem(f'CPU {i}', i)
+            self.selector.setCurrentIndex(max(0, self.selector.findData(selected)))
+            self.selector.blockSignals(old)
+        self.refresh_selected()
+        self.table.setRowCount(len(cores))
+        for i, c in enumerate(cores):
+            values = (str(c['index']), '—' if error or c.get('util') is None else f"{c['util']:.1f}",
+                      '—' if error or c.get('mhz') is None else f"{c['mhz']:.1f}",
+                      '—' if error else c.get('frequency_source') or '—')
+            for j, value in enumerate(values):
+                item = self.table.item(i, j)
+                if item is None:
+                    self.table.setItem(i, j, QTableWidgetItem(value))
+                elif item.text() != value:
+                    item.setText(value)
+        sensors = [] if error else cpu.get('temperatures', [])
+        self.sensors.setText(T('Датчики CPU') + ': ' +
+            (' · '.join(f"{x['driver']} / {x['device']} / {x['label']}: {x['celsius']:.1f} °C"
+                        for x in sensors[:32]) or '—'))
+
+
 class TelemetryPlot(QWidget):
     """Lightweight Qt painter chart for a selected benchmark telemetry series."""
     METRICS = {
@@ -4072,7 +4166,10 @@ class Window(QMainWindow):
         self._resource_channels = {
             'gpus': ui_monitor.MonitorChannel(core.all_gpu_metrics),
             'ram': ui_monitor.MonitorChannel(core.ram_metrics),
+            'cpu': ui_monitor.MonitorChannel(ui_monitor.CpuSampler(), interval=3),
         }
+        self._cpu_history = deque(maxlen=60)
+        self._cpu_dialog = None
         self._resource_errors = {key: T('Ожидается проверка') for key in self._resource_channels}
         self._service_monitor = ui_monitor.MonitorChannel(
             lambda: ui_monitor.collect_service_snapshot(Window.builtin_state), interval=5)
@@ -4179,22 +4276,28 @@ class Window(QMainWindow):
         self.metrics_scroll.setMinimumHeight(162)
         self.metrics_scroll.setMaximumHeight(180)
         metrics_widget = QWidget()
-        metrics_widget.setMinimumWidth(1520)
+        metrics_widget.setMinimumWidth(1740)
         metrics = QHBoxLayout(metrics_widget)
         metrics.setContentsMargins(1, 1, 1, 1)
         metrics.setSpacing(8)
+        self.graph_cpu = Sparkline('CPU', '%', 100)
         self.graph_gpu = Sparkline('GPU', '%', 100)
         self.graph_vram = Sparkline('VRAM', 'GiB', 22)
         self.graph_ram = Sparkline('RAM', 'GiB', 64)
         self.graph_speed = Sparkline(T('Скорость · история'), 'tok/s')
         self.graph_temp = Sparkline('GPU °C', '°C', 100)
         self.graph_power = Sparkline('GPU W', 'W')
-        for g in (self.graph_gpu, self.graph_vram, self.graph_ram, self.graph_temp, self.graph_power, self.graph_speed):
+        for g in (self.graph_cpu, self.graph_gpu, self.graph_vram, self.graph_ram, self.graph_temp, self.graph_power, self.graph_speed):
             metrics.addWidget(g, 1)
         self.metrics_label = QLabel(T('Нет данных GPU'))
         self.metrics_label.setWordWrap(True)
         self.metrics_label.setMinimumWidth(240)
-        metrics.addWidget(self.metrics_label, 1)
+        resource_summary = QWidget()
+        summary_layout = QVBoxLayout(resource_summary)
+        summary_layout.setContentsMargins(0, 0, 0, 0)
+        summary_layout.addWidget(self.metrics_label, 1)
+        summary_layout.addWidget(btn(T('CPU · ядра'), self.show_cpu_monitor))
+        metrics.addWidget(resource_summary, 1)
         self.metrics_scroll.setWidget(metrics_widget)
         layout.addWidget(self.metrics_scroll)
 
@@ -4394,7 +4497,8 @@ class Window(QMainWindow):
                 ('running', T('Готовые управляемые модели')),
                 ('ram', T('Оперативная память')),
                 ('gpus', T('Видеокарты и VRAM')),
-                ('services', T('Основные сервисы')))):
+                ('services', T('Основные сервисы')),
+                ('cpu', T('Процессор')))):
             card = QGroupBox(name)
             body = QVBoxLayout(card)
             value = QLabel('—')
@@ -4402,9 +4506,11 @@ class Window(QMainWindow):
             value.setWordWrap(True)
             value.setAccessibleName(name)
             body.addWidget(value)
+            if key == 'cpu':
+                body.addWidget(btn(T('CPU · ядра'), self.show_cpu_monitor))
             body.addStretch()
             self.overview_labels[key] = value
-            cards.addWidget(card, index // 2, index % 2)
+            cards.addWidget(card, index // 2, index % 2, 1, 2 if key == 'cpu' else 1)
         cards.setColumnStretch(0, 1)
         cards.setColumnStretch(1, 1)
         layout.addLayout(cards)
@@ -4468,7 +4574,8 @@ class Window(QMainWindow):
                              for sid, name in (('webui', 'Open WebUI'), ('office', 'Agent Office'),
                                                ('dreamteam', 'DreamTeam'), ('comfy', 'ComfyUI')))
         for key, value in (('running', model_text), ('ram', ram_text),
-                           ('gpus', '\n'.join(gpu_lines) or '—'), ('services', services)):
+                           ('gpus', '\n'.join(gpu_lines) or '—'), ('services', services),
+                           ('cpu', cpu_summary(self._monitor_snapshot.get('cpu') if 'cpu' not in self._resource_errors else None))):
             label = self.overview_labels[key]
             if label.text() != value:
                 label.setText(value)
@@ -11377,7 +11484,10 @@ class Window(QMainWindow):
                 self.graph_power.add(gpu.get('power'))
                 self.graph_vram.maximum = max(0.1, float(gpu.get('vram_total') or 22528) / 1024)
                 self.graph_vram.add(gpu.get('vram', 0) / 1024)
-            else:
+            elif key == 'cpu':
+                self._cpu_history.append(result['data'])
+                self.graph_cpu.add(result['data'].get('util'))
+            elif key == 'ram':
                 ram = result['data']
                 self.graph_ram.maximum = max(1, ram.get('ram_total', 64))
                 self.graph_ram.add(ram.get('ram'))
@@ -11385,6 +11495,20 @@ class Window(QMainWindow):
         if changed:
             self._gui_diagnostics.measure('gui.resources.render', self.render_resource_snapshot)
             self.render_overview()
+            if self._cpu_dialog is not None and self._cpu_dialog.isVisible():
+                self.refresh_cpu_dialog()
+
+    def show_cpu_monitor(self):
+        if self._cpu_dialog is None:
+            self._cpu_dialog = CpuMonitorDialog(self)
+        self.refresh_cpu_dialog()
+        self._cpu_dialog.show()
+        self._cpu_dialog.raise_()
+        self._cpu_dialog.activateWindow()
+
+    def refresh_cpu_dialog(self):
+        self._cpu_dialog.refresh(self._monitor_snapshot.get('cpu', {}),
+                                 list(self._cpu_history), self._resource_errors.get('cpu'))
 
     def render_resource_snapshot(self):
         snapshot = self._monitor_snapshot
@@ -11398,7 +11522,9 @@ class Window(QMainWindow):
             details.append(f"RAM {ram.get('ram',0):.1f}/{ram.get('ram_total',0):.1f} GiB · Swap {ram.get('swap',0):.1f} GiB")
         else:
             details.append('RAM: —')
-        labels = {'gpus': 'GPU', 'ram': 'RAM'}
+        cpu = snapshot.get('cpu') if 'cpu' not in self._resource_errors else None
+        details.append(cpu_summary(cpu))
+        labels = {'gpus': 'GPU', 'ram': 'RAM', 'cpu': 'CPU'}
         for key in self._resource_errors:
             details.append(labels[key] + ': ' + T('Данные не обновлены'))
         text = '\n'.join(details)
