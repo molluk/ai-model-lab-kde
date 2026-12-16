@@ -459,3 +459,114 @@ class ProcessUsageSampler:
                 percent = round((cpu - old_cpu) / (now - old_now) * 100, 2)
         self.previous = (now, cpu)
         return dict(cpu_percent_one_core=percent, rss_mib=rss, peak_rss_mib=peak, threads=threads)
+
+
+def cpu_counters(text):
+    """Linux jiffies; guest/guest_nice are already included in user/nice."""
+    counters = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields or not (fields[0] == 'cpu' or
+                              fields[0].startswith('cpu') and fields[0][3:].isdecimal()):
+            continue
+        try:
+            ticks = tuple(int(v) for v in fields[1:9])
+            if len(ticks) < 4 or any(v < 0 for v in ticks):
+                continue
+            idle = ticks[3] + (ticks[4] if len(ticks) > 4 else 0)
+            counters[fields[0]] = (sum(ticks), idle)
+        except ValueError:
+            continue
+    return counters
+
+
+def cpu_percent(previous, current):
+    if previous is None or current is None:
+        return None
+    total, idle = (b - a for a, b in zip(previous, current))
+    if total <= 0 or not 0 <= idle <= total:
+        return None
+    return round(100 * (total - idle) / total, 1)
+
+
+def cpuinfo_frequencies(text):
+    values = {}
+    for section in text.split('\n\n'):
+        fields = dict((k.strip(), v.strip()) for line in section.splitlines()
+                      if ':' in line for k, v in [line.split(':', 1)])
+        try:
+            mhz = float(fields['cpu MHz'])
+            if 0 < mhz < 100000:
+                values[int(fields['processor'])] = round(mhz, 1)
+        except (KeyError, ValueError):
+            continue
+    return values
+
+
+class CpuSampler:
+    """Single-flight Linux CPU sampler. No subprocesses, no Qt, no GPU polling."""
+    HWMON_CPU = {'coretemp', 'k10temp', 'zenpower', 'cpu_thermal'}
+
+    def __init__(self, *, proc=None, sysfs=None, clock=time.monotonic):
+        from pathlib import Path
+        self.proc = Path(proc or '/proc')
+        self.sysfs = Path(sysfs or '/sys')
+        self.clock = clock
+        self.previous = {}
+        self.previous_at = None
+
+    @staticmethod
+    def _read(path):
+        try:
+            return path.read_text(encoding='utf-8').strip()
+        except (OSError, UnicodeError):
+            return ''
+
+    def temperatures(self):
+        sensors = []
+        for device in sorted((self.sysfs / 'class/hwmon').glob('hwmon*')):
+            driver = self._read(device / 'name')
+            if driver not in self.HWMON_CPU:
+                continue
+            for entry in sorted(device.glob('temp[0-9]*_input')):
+                try:
+                    temp = int(self._read(entry)) / 1000
+                except ValueError:
+                    continue
+                if not -50 <= temp <= 150:
+                    continue
+                label = self._read(entry.with_name(entry.name.replace('_input', '_label'))) or entry.stem
+                sensors.append({'driver': driver, 'device': device.name, 'label': label, 'celsius': temp})
+        return sensors
+
+    def __call__(self):
+        now = self.clock()
+        current = cpu_counters(self._read(self.proc / 'stat'))
+        if 'cpu' not in current:
+            self.previous = {}
+            self.previous_at = None
+            raise ValueError('CPU counters unavailable')
+        fallback = cpuinfo_frequencies(self._read(self.proc / 'cpuinfo'))
+        cores = []
+        for name in sorted((k for k in current if k != 'cpu'), key=lambda k: int(k[3:])):
+            index = int(name[3:])
+            mhz, source = fallback.get(index), 'proc_cpuinfo'
+            raw = self._read(self.sysfs / f'devices/system/cpu/cpu{index}/cpufreq/scaling_cur_freq')
+            try:
+                khz = int(raw)
+                if 0 < khz < 100000000:
+                    mhz, source = round(khz / 1000, 1), 'cpufreq'
+            except ValueError:
+                pass
+            cores.append({'index': index, 'util': cpu_percent(self.previous.get(name), current[name]),
+                          'mhz': mhz, 'frequency_source': source if mhz is not None else None})
+        temps = self.temperatures()
+        freqs = [c['mhz'] for c in cores if c['mhz'] is not None]
+        data = {'util': cpu_percent(self.previous.get('cpu'), current['cpu']),
+                'cores': cores, 'logical_count': len(cores),
+                'frequency_avg_mhz': round(sum(freqs) / len(freqs), 1) if freqs else None,
+                'temperature_max_c': max((t['celsius'] for t in temps), default=None),
+                'temperatures': temps,
+                'interval_s': round(now - self.previous_at, 3) if self.previous_at is not None else None}
+        self.previous, self.previous_at = current, now
+        return data
