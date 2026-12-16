@@ -8331,7 +8331,7 @@ class Window(QMainWindow):
         self.benchmark_v2_buffer = ''
         self.benchmark_v2_decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.benchmark_v2_cancel_requested = False
-        self.benchmark_v2_native_run = native_run
+        self.benchmark_v2_native_run = native_run or queue is not None
         self.benchmark_queue_position = None
         self.bench_v2_progress.setValue(0)
         self.bench_v2_models_progress.setValue(0)
@@ -8472,7 +8472,7 @@ class Window(QMainWindow):
                 self.benchmark_v2_cancel_requested = True
                 self.bench_v2_status.setText(T('Отмена… завершаем текущий этап и очищаем процесс'))
                 self.proc.terminate()
-                # A detached STRATA runtime needs the runner alive for lease cleanup.
+                # A native runtime or queue needs the runner alive for cleanup and final reports.
                 if not getattr(self, 'benchmark_v2_native_run', False):
                     QTimer.singleShot(10000, self.force_cancel_benchmark_v2)
 
