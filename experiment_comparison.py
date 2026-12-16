@@ -72,6 +72,34 @@ def compare(first, second):
         # Prefer strict PASS to a malformed full-score response.
         directions.append(((y['status'] == 'PASS', y['passed']) > (x['status'] == 'PASS', x['passed']))
                           - ((y['status'] == 'PASS', y['passed']) < (x['status'] == 'PASS', x['passed'])))
+    la, lb = (_dict(s.get('long_context')) for s in (sa, sb))
+    if any(c.get('status') not in (None, 'NOT_REQUESTED') for c in (la, lb)):
+        ta, tb = (c.get('tiers') for c in (la, lb))
+        if not isinstance(ta, list) or not isinstance(tb, list) or not ta or len(ta) != len(tb):
+            reasons.append('incomplete_long_context')
+        else:
+            for x, y in zip(ta, tb):
+                x, y = _dict(x), _dict(y)
+                tier = x.get('target_context')
+                rows.append((f'long_context_{tier}', x.get('status'), y.get('status')))
+                def verified(z):
+                    p, t = z.get('passed'), z.get('total')
+                    actual = z.get('actual_input_tokens')
+                    low, high = z.get('minimum_input_tokens'), z.get('target_input_tokens')
+                    return (z.get('status') in ('PASS', 'FAIL') and type(p) is int
+                            and type(t) is int and 0 <= p <= t and t > 0
+                            and (z['status'] != 'PASS' or p == t)
+                            and all(type(v) is int for v in (actual, low, high))
+                            and 0 < low <= actual <= high)
+                if (tier != y.get('target_context') or not verified(x) or not verified(y)
+                        or x['total'] != y['total'] or x['target_input_tokens'] != y['target_input_tokens']
+                        or abs(x['actual_input_tokens'] - y['actual_input_tokens']) > .05 * x['target_input_tokens']
+                        or x.get('prompt_sha256') != y.get('prompt_sha256')
+                        or not x.get('prompt_sha256')):
+                    reasons.append('incomplete_long_context')
+                    continue
+                directions.append(((y['status'] == 'PASS', y['passed']) > (x['status'] == 'PASS', x['passed']))
+                                  - ((y['status'] == 'PASS', y['passed']) < (x['status'] == 'PASS', x['passed'])))
     if reasons:
         verdict = 'not_comparable'
     elif any(d > 0 for d in directions) and any(d < 0 for d in directions):
