@@ -1323,6 +1323,18 @@
     "Полных прогонов каждого варианта": "Full runs per variant",
     "Всего запусков: ": "Total runs: ",
     "Каждый прогон получает отдельный бюджет. Порядок вариантов меняется между раундами.": "Each run has its own budget. Variant order rotates between rounds.",
-    "Раунд": "Round"
+    "Раунд": "Round",
+    "CPU · ядра": "CPU · logical processors",
+    "логических процессоров": "logical processors",
+    "Мониторинг CPU": "CPU monitoring",
+    "Процессор": "Processor",
+    "Частота CPU": "CPU frequency",
+    "Температура CPU": "CPU temperature",
+    "Выбранный поток": "Selected thread",
+    "Логический процессор": "Logical processor",
+    "Последние 60 замеров": "Last 60 samples",
+    "Загрузка, %": "Utilization, %",
+    "Частота, MHz": "Frequency, MHz",
+    "Датчики CPU": "CPU sensors"
   }
 }
