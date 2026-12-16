@@ -132,11 +132,13 @@ def qt_child(mode):
                 assert window.experiment_fields['context'].text() == '65536'
                 advanced = window.bench_v2_advanced_group.isChecked()
                 timeout = window.bench_v2_request_timeout.value()
+                window.bench_v2_long_context.setCurrentIndex(window.bench_v2_long_context.findData(131072))
                 for value in ('expert', 'simple'):
                     window.view_mode_combo.setCurrentIndex(window.view_mode_combo.findData(value))
                     assert window._model_expert == (value == 'expert')
                     assert window.bench_v2_advanced_group.isChecked() == advanced
                     assert window.bench_v2_request_timeout.value() == timeout
+                    assert window.bench_v2_long_context.currentData() == 131072
                     assert window.experiment_fields['context'].text() == '65536'
                 assert window._applied_theme == mode
                 assert prefs.value(ui_view_mode.SETTINGS_KEY) == 'simple'
