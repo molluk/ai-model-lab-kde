@@ -7,6 +7,7 @@ loader variables from the GUI process.
 from __future__ import annotations
 
 import os
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -372,6 +373,95 @@ def strata_model_path(profile: dict) -> Path:
         return path.resolve(strict=True)
     except OSError as exc:
         raise FileNotFoundError(f"STRATA model path недоступен: {path} ({exc})") from None
+
+
+def _proc_identity(proc, pid):
+    fields = (proc / str(pid) / "stat").read_text().rsplit(") ", 1)[1].split()
+    if fields[0] in ("Z", "X", "x"):
+        raise ValueError("process exited")
+    return int(fields[1]), int(fields[19])
+
+
+def _descendants(proc, root):
+    records = {}
+    for entry in proc.iterdir():
+        if entry.name.isdecimal():
+            pid = int(entry.name)
+            try:
+                records[pid] = _proc_identity(proc, pid)
+            except (OSError, ValueError, IndexError):
+                continue
+    if root not in records:
+        raise ValueError("Control child process missing")
+    found = {root}
+    while True:
+        children = {pid for pid, (parent, _) in records.items() if parent in found}
+        if children <= found:
+            break
+        found.update(children)
+    return {pid: records[pid] for pid in found}
+
+
+def strata_engine_evidence(profile, root_pid, *, proc=Path("/proc")):
+    """Hash only the verified native engine in the Control child's process tree.
+
+    A CLI/host wrapper, an ambiguous engine, or an unknown layout is not evidence.
+    This is executable identity, not a signature of all libraries or model weights.
+    """
+    if type(root_pid) is not int or root_pid <= 1:
+        raise ValueError("Control child PID missing")
+    model = strata_model_path(profile)
+    tree = _descendants(proc, root_pid)
+    matches = []
+    for pid in tree:
+        folder = proc / str(pid)
+        try:
+            executable = Path(os.readlink(folder / "exe"))
+            if (not executable.is_absolute() or executable.name != "strata-q4-lite"
+                    or executable.parent.parent.name != "engine"):
+                continue
+            argv = [os.fsdecode(x) for x in (folder / "cmdline").read_bytes().split(b"\0") if x]
+            if "--serve" not in argv or argv.count("--model") != 1 or argv.count("--max-ctx") != 1:
+                continue
+            if Path(argv[argv.index("--model") + 1]).resolve(strict=True) != model:
+                continue
+            if int(argv[argv.index("--max-ctx") + 1]) != int(profile["context"]):
+                continue
+            matches.append((pid, executable))
+        except (OSError, ValueError, IndexError):
+            continue
+    if len(matches) != 1:
+        raise ValueError("Native STRATA engine not uniquely identified")
+    pid, executable = matches[0]
+    path = proc / str(pid) / "exe"
+    def stamp(st):
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not 4 <= before.st_size <= 512 * 1024 * 1024:
+            raise ValueError("Unexpected native engine executable size")
+        magic = stream.read(4)
+        if magic != b"\x7fELF":
+            raise ValueError("Native engine is not an ELF executable")
+        digest.update(magic)
+        remaining = before.st_size - 4
+        while remaining:
+            chunk = stream.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise ValueError("Native engine changed while hashing")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if stamp(before) != stamp(os.fstat(stream.fileno())) or stamp(before) != stamp(path.stat()):
+            raise ValueError("Native engine changed while hashing")
+    current = _descendants(proc, root_pid)
+    if (current.get(root_pid) != tree[root_pid] or current.get(pid) != tree[pid]
+            or Path(os.readlink(path)) != executable):
+        raise ValueError("Control child or native engine changed")
+    return {"identity": {"sha256": digest.hexdigest(), "path": str(executable),
+                         "release": executable.parent.name},
+            "pid": pid, "ticks": tree[pid][1], "root_pid": root_pid,
+            "root_ticks": tree[root_pid][1]}
 
 
 def strata_cli_call(backend: dict, args: list[str], *, timeout: float = 15.0, log_path=None, cancel_event=None):
