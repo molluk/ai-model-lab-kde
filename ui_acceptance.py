@@ -107,6 +107,24 @@ def qt_child(mode):
             window.graph_gpu.add(15)
             window.graph_gpu.add(75)
             assert not window.graph_gpu.grab().isNull()
+            window.graph_cpu.add(25)
+            window.graph_cpu.add_gap()
+            window.graph_cpu.add(70)
+            assert not window.graph_cpu.grab().isNull()
+            cpu = {'util': 50, 'logical_count': 2, 'frequency_avg_mhz': 2500,
+                   'temperature_max_c': 55, 'temperatures': [], 'cores': [
+                       {'index': 0, 'util': 80, 'mhz': 3000, 'frequency_source': 'cpufreq'},
+                       {'index': 1, 'util': 20, 'mhz': 2000, 'frequency_source': 'proc_cpuinfo'}]}
+            dialog = gui.CpuMonitorDialog(window)
+            dialog.refresh(cpu, [cpu, {}, cpu])
+            assert dialog.table.rowCount() == 2
+            assert list(dialog.util_plot.samples) == [50, None, 50]
+            dialog.selector.setCurrentIndex(1)
+            assert list(dialog.thread_plot.samples) == [20, None, 20]
+            dialog.refresh(cpu, [cpu, {}], 'fixture failure')
+            assert dialog.table.item(0, 1).text() == '—'
+            assert not dialog.grab().isNull()
+            dialog.close()
             app.processEvents()
             assert ui_routes.navigate(window, 'models')
             items = {item.data(0, gui.Qt.ItemDataRole.UserRole): item for item in window.iter_model_items()}
