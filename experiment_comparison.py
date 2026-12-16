@@ -37,7 +37,30 @@ def compare(first, second):
     elif any(pa.get(k) != pb.get(k) for k in PROFILE_IDENTITY):
         reasons.append('different_profile')
     ba, bb = (_dict(s.get('backend')) for s in (a, b))
-    if any(not x.get(k) for x in (ba, bb) for k in ('id', 'server_bin', 'version')):
+    native = any(x.get('kind') == 'strata-cli' for x in (ba, bb))
+    if native:
+        def verified(backend):
+            engine = _dict(backend.get('engine_identity'))
+            digest = engine.get('sha256')
+            return (backend.get('kind') == 'strata-cli' and backend.get('engine_verified') is True
+                    and all(backend.get(k) for k in ('id', 'server_bin', 'version'))
+                    and isinstance(digest, str) and len(digest) == 64
+                    and all(c in '0123456789abcdef' for c in digest)
+                    and isinstance(engine.get('path'), str) and engine['path'].startswith('/')
+                    and engine.get('release') == backend['version'])
+        if not all(verified(x) for x in (ba, bb)):
+            reasons.append('missing_backend')
+        elif any(ba.get(k) != bb.get(k) for k in ('id', 'server_bin', 'version', 'engine_identity')):
+            reasons.append('different_backend')
+        elif not a.get('api_alias') or a.get('api_alias') != b.get('api_alias'):
+            reasons.append('different_model')
+        else:
+            # STRATA launch parameters (KV, MTP, PLE, etc.) are the experiment,
+            # not backend identity. Model family, quant and data root must match.
+            la, lb = (_dict(x.get('strata_launch')) for x in (ba, bb))
+            if any(not la.get(k) or la.get(k) != lb.get(k) for k in ('family', 'model', 'data_dir')):
+                reasons.append('different_profile')
+    elif any(not x.get(k) for x in (ba, bb) for k in ('id', 'server_bin', 'version')):
         reasons.append('missing_backend')
     elif any(x in str(backend['version']).lower() for backend in (ba, bb)
              for x in ('ошибка', 'не удалось', 'strata', 'unknown')):
