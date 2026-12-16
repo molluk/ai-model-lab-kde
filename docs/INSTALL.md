@@ -4,33 +4,69 @@
 
 ## 1. Prepare the host
 
-Tested target: **CachyOS / Arch Linux, KDE Plasma**. Linux Python 3.11+ and a built `llama-server` are required. NVIDIA GPU management needs compatible drivers and `nvidia-smi`.
+Primary target: **CachyOS / Arch Linux, KDE Plasma**. The GUI needs Linux, Bash, Python 3.11+ and PySide6 (or PyQt6). Git is needed to clone and update the checkout. Model execution needs a separately installed compatible backend; NVIDIA features need working drivers and `nvidia-smi`. This installer does not support Windows.
+
+On CachyOS / Arch:
 
 ```bash
-sudo pacman -Syu pyside6
+sudo pacman -Syu --needed git python pyside6
+python3 --version
 python3 -c 'from PySide6.QtWidgets import QApplication; print("PySide6 OK")'
 ```
 
-Build/install [llama.cpp](https://github.com/ggml-org/llama.cpp) according to its upstream instructions, preferably with CUDA support if you have NVIDIA GPUs. The project does not include or build llama.cpp, nor does it download GGUF weights.
+For NVIDIA, check `nvidia-smi`. Install [llama.cpp](https://github.com/ggml-org/llama.cpp) with the required compute backend or [STRATA](https://github.com/Niko1221/Strata) separately. The installer does not download model weights, drivers, engines or external clients. The GUI can open without a model.
 
-## 2. Install AI Model Lab
+## 2. Fresh installation from GitHub
 
-In the directory cloned from GitHub (or extracted source):
+Keep the source checkout separate from the installed application. The following example uses the current integration branch `dev` (Alpha, not a stable release). Commands work in Bash and Fish:
 
 ```bash
+mkdir -p ~/Projects
+cd ~/Projects
+git clone --branch dev https://github.com/molluk/ai-model-lab-kde.git
+cd ai-model-lab-kde
 python3 release_preflight.py
-python3 -m unittest discover -s tests -v
 bash ./install.sh
 ~/.local/bin/ai-model-lab
 ```
 
-Default destination: `~/AI/AI-Model-Lab`. Use `AI_MODEL_LAB_HOME=/your/directory bash ./install.sh` to change it. The installer creates local configs from `*.example.json` only if they do not already exist, and preserves installed profiles, reports and logs during upgrades.
+**Never run `install.sh` with sudo.** It installs for the current user without changing system packages. For a complete extracted source archive, run the last three commands from its root. The installer already runs the Python/CSS preflight; the full developer test suite is optional for end users.
 
-The installation directory contains code only. The shared state root is `$XDG_DATA_HOME/ai-model-lab` (default `~/.local/share/ai-model-lab`); existing installed data takes priority during the one-time migration. Stop all managed runtimes and close both GUI copies before upgrading. See [migration and recovery](SHARED_STATE.md). The new UI is the default; `AI_LAB_UI_PREVIEW=0` selects classic mode.
+| Purpose | Default path |
+|---|---|
+| Installed code | `~/AI/AI-Model-Lab` |
+| Launcher | `~/.local/bin/ai-model-lab` |
+| KDE application entry | `~/.local/share/applications/ai-model-lab-kde.desktop` |
+| Profiles and settings | `~/.local/share/ai-model-lab` |
+| Logs, reports and backups | `~/.local/share/ai-model-lab/data/` |
+
+State respects `XDG_DATA_HOME`. The installer prints the actual paths. A desktop shortcut is also copied if a separate desktop directory exists; KDE may ask you to trust that shortcut. The absolute launcher path works without changing PATH.
+
+To use a different installation directory (separate from source and state):
+
+```bash
+env AI_MODEL_LAB_HOME="$HOME/AI/AI-Model-Lab-custom" bash ./install.sh
+```
+
+Use the same destination on future updates. Leave `AI_LAB_STATE_DIR` unset for normal use; it is intended for isolated tests. Migration happens before code replacement; existing data takes priority and old copies are preserved. See [migration and recovery](SHARED_STATE.md).
+
+## 2.1. First launch and verification
+
+1. Open AI Model Lab from the KDE menu or the launcher above. Check the build SHA in the footer and the data path on Overview.
+2. Open Settings → compute backends; verify the installed llama-server or STRATA CLI path. See [backend guide](BACKENDS_RU.md).
+3. Add a model profile or import an existing GGUF with preview. See [model import](MODEL_IMPORT_RU.md). Set weights, backend, context, GPU and an unused local API port.
+4. Launch one model and wait for readiness. Verify its actual API port (8080 is an example):
+
+```bash
+curl --fail --silent --show-error http://127.0.0.1:8080/health
+curl --fail --silent --show-error http://127.0.0.1:8080/v1/models
+```
+
+These commands require curl; the model list should match the running runtime. Run a short GUI test and check that a report appears. Do not start several large models without checking VRAM/RAM. See [STRATA guide](STRATA_BENCHMARK.md) for STRATA-specific setup.
 
 ## 3. Set real paths
 
-Open the installed application's **Models / Settings** tabs and set the actual location of your `.gguf` file, model context and API port. The example catalog is intentionally generic: paths such as `~/AI/models` may not exist. Point the application's `server_bin` setting in **`~/AI/AI-Model-Lab/models.json`** to your executable `llama-server` (or the corresponding path under your custom installation directory).
+Open the installed application's **Models / Settings** tabs and set the actual location of your `.gguf` file, model context and API port. The example catalog is intentionally generic: paths such as `~/AI/models` may not exist. Point the application's `server_bin` setting in **`~/.local/share/ai-model-lab/models.json`** (or the actual XDG state directory) to your executable `llama-server`. The installed code directory is not the active configuration directory.
 
 You may edit `models.json` as text while the GUI is fully closed. Before editing, make a backup; do not modify running profile settings without understanding the effect on the next launch.
 
@@ -71,9 +107,45 @@ The old project-specific benchmark prompts are deliberately **not** included in 
 - **Pi/OpenCode will not start**: install the chosen client, then verify its command is available in the GUI user's PATH. The model must be running first.
 - **Something fails to launch**: run `~/.local/bin/ai-model-lab` from a terminal and inspect the app log directory. Share error text without credentials or local private files.
 
-## 8. Upgrading / uninstalling
+## 8. Upgrade, backup and uninstall
 
-Re-run `bash ./install.sh` from a newer release. App sources and the existing desktop launcher are updated; the shared state is preserved. Subsequent installations report already_initialized. The installer backs up selected program files during upgrades. To uninstall, stop managed services first, then remove the installed app folder and its desktop launcher manually **after backing up any profiles/reports you want to keep**.
+Finish tests, pause active agent sessions, stop managed runtimes and services normally, and exit the GUI completely (including the tray). From the example checkout:
+
+```bash
+cd ~/Projects/ai-model-lab-kde
+git fetch origin
+git switch dev
+git pull --ff-only origin dev
+python3 release_preflight.py
+bash ./install.sh
+~/.local/bin/ai-model-lab
+```
+
+For an existing checkout, use its actual path. If fast-forward fails, inspect local changes rather than resetting them. Reuse the same `AI_MODEL_LAB_HOME` if customized. A repeat installation should report `already_initialized`. Code and shortcuts update; shared profiles, favorites and reports are preserved. Verify the build SHA. If migration reports a conflict or uninitialized state, do not delete the marker or legacy files; see [SHARED_STATE.md](SHARED_STATE.md).
+
+For an independent backup, copy the actual XDG state directory into a new private directory after stopping the processes. Example for the default path (Bash):
+
+```bash
+mkdir -p -m 700 ~/AI/backups
+cp -a ~/.local/share/ai-model-lab "$(mktemp -d "$HOME/AI/backups/state-XXXXXXXX")/"
+```
+
+Backups can contain private configuration and logs; never commit them. The installer also saves selected code and configuration files under `data/backups/release-*`; these are not full state backups.
+
+To uninstall, stop managed processes and exit the GUI. Manually remove only the installed application directory, `~/.local/bin/ai-model-lab`, `~/.local/share/applications/ai-model-lab-kde.desktop` and its desktop copy if present. Keep the separate XDG state for reinstalls; deleting it destroys profiles and reports. External engines, model weights and clients are not installed by this application. There is currently no automatic uninstall script.
+
+## 9. Developer checks (optional for installation)
+
+From the source checkout:
+
+```bash
+python3 release_preflight.py
+python3 -m unittest discover -s tests -p test_installer_modules.py -v
+python3 -m unittest discover -s tests -p test_state_migration.py -v
+python3 ui_acceptance.py --qt
+```
+
+Manual acceptance: clean install under a separate user/isolated HOME, menu and terminal launch, first launch without a backend, upgrade preserving profiles/reports, correct SHA and no root-owned files. Check GPU and external clients separately. See the [roadmap](ROADMAP_RU.md) for status.
 
 ## Opening WebUI and Agent Office with one click
 

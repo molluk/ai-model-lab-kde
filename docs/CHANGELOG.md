@@ -2,6 +2,8 @@
 
 ## Unreleased — integrated development, December 2026
 
+- Installation documentation (RU/EN): complete Git clone, dependencies, user-local install, first launch, XDG storage, upgrade, backup and uninstall; corrected active configuration path and updated installer regression for shared state.
+
 - EXP-10e follow-up: bound recommendation import to 12 variants / 5 rounds and 64 MiB combined report input; reject symlink traversal, round-trip inconsistencies, missing GPU telemetry and fractional VRAM demand rounded up. Added the model-configuration selection Skill for researcher, tester, AI and performance specialists.
 
 - EXP-10e: transfer a recomputed queue recommendation into a guarded Tests draft; revalidate all source reports, profile fingerprint, GPU UUID and VRAM headroom, with a second resource check before explicit profile save. Context verification status is retained; no automatic runtime restart.

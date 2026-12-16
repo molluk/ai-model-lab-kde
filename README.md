@@ -32,20 +32,24 @@ Separate models can share a GPU **only if sufficient VRAM/RAM is available**. GP
 ## Requirements and quick start
 
 - Linux with **Python 3.11+** and Qt6 Python bindings (Arch/CachyOS package: `pyside6`).
-- A separately installed [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` and GGUF model(s).
+- For inference: a separately installed [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` with GGUF model(s), or a compatible installed STRATA runtime.
 - For NVIDIA-specific features: working drivers, CUDA-compatible setup and `nvidia-smi`.
 - Optional tools such as Pi, OpenCode, Open WebUI, Agent Office and ComfyUI must be installed separately.
 
-On CachyOS / Arch Linux, from the **repository root**:
+Fresh installation on CachyOS / Arch Linux (development branch):
 
 ```bash
-sudo pacman -Syu pyside6
+sudo pacman -Syu --needed git python pyside6
+mkdir -p ~/Projects
+cd ~/Projects
+git clone --branch dev https://github.com/molluk/ai-model-lab-kde.git
+cd ai-model-lab-kde
 python3 release_preflight.py
 bash ./install.sh
 ~/.local/bin/ai-model-lab
 ```
 
-The installer uses `~/AI/AI-Model-Lab` by default and preserves existing profiles and reports during upgrades. Set GGUF and `llama-server` paths in the application before first use.
+Run the installer without sudo. The installer uses `~/AI/AI-Model-Lab` by default and preserves existing profiles and reports during upgrades. Set GGUF and `llama-server` paths in the application before first use.
 
 **Installation guides:** [English](docs/INSTALL.md) · [Русский](docs/INSTALL_RU.md)
 

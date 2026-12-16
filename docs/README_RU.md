@@ -25,20 +25,24 @@
 ## Требования
 
 - Linux, Python 3.11+, Python-библиотека Qt6 (`pyside6` для CachyOS / Arch Linux).
-- Собранный [llama.cpp](https://github.com/ggml-org/llama.cpp) с `llama-server` и хотя бы один совместимый GGUF-файл.
+- Для инференса: отдельно собранный [llama.cpp](https://github.com/ggml-org/llama.cpp) с GGUF либо совместимый установленный STRATA runtime.
 - Для NVIDIA-мониторинга и привязки GPU: рабочие драйверы/CUDA и `nvidia-smi`.
 - Необязательные внешние инструменты: [Pi](https://github.com/badlogic/pi-mono), [OpenCode](https://opencode.ai/), [Open WebUI](https://github.com/open-webui/open-webui), Agent Office и ComfyUI. Устанавливаются отдельно.
 
 ## Быстрая установка (CachyOS / Arch)
 
 ```bash
-sudo pacman -Syu pyside6
+sudo pacman -Syu --needed git python pyside6
+mkdir -p ~/Projects
+cd ~/Projects
+git clone --branch dev https://github.com/molluk/ai-model-lab-kde.git
+cd ai-model-lab-kde
 python3 release_preflight.py
 bash ./install.sh
 ~/.local/bin/ai-model-lab
 ```
 
-Установщик по умолчанию копирует приложение в `~/AI/AI-Model-Lab` (можно изменить через `AI_MODEL_LAB_HOME`) и создаёт ярлык KDE. GGUF-файлы не копируются. После установки укажи реальные пути в профилях моделей.
+Выполняй установщик без sudo. Установщик по умолчанию копирует приложение в `~/AI/AI-Model-Lab` (можно изменить через `AI_MODEL_LAB_HOME`) и создаёт ярлык KDE. GGUF-файлы не копируются. После установки укажи реальные пути в профилях моделей.
 
 Полная инструкция: **[INSTALL_RU.md](INSTALL_RU.md)**. Английская версия: **[INSTALL.md](INSTALL.md)**.
 
