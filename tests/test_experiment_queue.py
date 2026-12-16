@@ -57,9 +57,9 @@ class QueueTests(unittest.TestCase):
         with patch.object(bench.core, 'port_open', return_value=True):
             self.assertFalse(bench.queue_release_confirmed(good, 19099))
 
-    def run_queue(self, folder, shutdown='stopped', cancel=False, stale=False):
+    def run_queue(self, folder, shutdown='stopped', cancel=False, stale=False, repeats=1):
         args = bench.parse_args(['--profile', 'test-model', '--experiment-queue',
-                                 json.dumps(self.entries)])
+                                 json.dumps(self.entries), '--queue-repeats', str(repeats)])
         prepared = ex.prepare_queue(self.profile, self.entries)
         def fake_run(profile, index, total, root, progress, args, *, experiment):
             target = root / 'models' / 'fixture'
@@ -95,6 +95,29 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(report['status'], 'completed')
             self.assertEqual(len({i['report_dir'] for i in report['items']}), 2)
             self.assertEqual([i['name'] for i in report['items']], ['Baseline', '32K'])
+
+    def test_repeated_rounds_rotate_and_keep_unique_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            status, report, calls = self.run_queue(Path(directory), repeats=3)
+            self.assertEqual((status, calls), (0, 6))
+            self.assertEqual(report['repeats'], 3)
+            self.assertEqual([(i['name'], i['round']) for i in report['items']],
+                [('Baseline', 1), ('32K', 1), ('32K', 2), ('Baseline', 2),
+                 ('Baseline', 3), ('32K', 3)])
+            self.assertEqual(len({i['report_dir'] for i in report['items']}), 6)
+            self.assertEqual(report['ranking']['variants']['Baseline']['runs'], 3)
+
+    def test_repeated_cancel_blocks_all_later_rounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            status, report, calls = self.run_queue(Path(directory), cancel=True, repeats=3)
+            self.assertEqual((status, calls), (130, 1))
+            self.assertEqual([i['status'] for i in report['items']], ['cancelled'] + ['not_run'] * 5)
+            self.assertIsNone(report['ranking']['candidate'])
+
+    def test_cli_repeats_requires_queue(self):
+        for flags in (['--queue-repeats', '3'], ['--queue-repeats', '6']):
+            with self.assertRaises(SystemExit):
+                bench.parse_args(['--profile', 'test-model', *flags])
 
     def test_unconfirmed_stop_blocks_next(self):
         with tempfile.TemporaryDirectory() as directory:
