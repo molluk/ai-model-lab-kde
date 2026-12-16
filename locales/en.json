@@ -1335,6 +1335,17 @@
     "Последние 60 замеров": "Last 60 samples",
     "Загрузка, %": "Utilization, %",
     "Частота, MHz": "Frequency, MHz",
-    "Датчики CPU": "CPU sensors"
+    "Датчики CPU": "CPU sensors",
+    "История ресурсов": "Resource history",
+    "Ресурсы за время отчёта": "Resources during report",
+    "Время отчёта": "Report interval",
+    "Выбери один отчёт.": "Select one report.",
+    "Экспорт CSV": "Export CSV",
+    "Чтение истории…": "Reading history…",
+    "Экспорт истории…": "Exporting history…",
+    "Экспортировано записей: ": "Exported rows: ",
+    "История загружена.": "History loaded.",
+    "Выбери параметры и обнови историю.": "Choose parameters and refresh history.",
+    "Средние значения по временным корзинам. Пропуски не заполняются. CSV содержит исходные замеры всех ресурсов за выбранный период.": "Time-bucket averages. Gaps are not filled. CSV includes raw resource samples for the selected interval."
   }
 }
