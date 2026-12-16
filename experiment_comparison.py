@@ -39,10 +39,11 @@ def compare(first, second):
     ba, bb = (_dict(s.get('backend')) for s in (a, b))
     if any(not x.get(k) for x in (ba, bb) for k in ('id', 'server_bin', 'version')):
         reasons.append('missing_backend')
+    elif any(x in str(backend['version']).lower() for backend in (ba, bb)
+             for x in ('ошибка', 'не удалось', 'strata', 'unknown')):
+        reasons.append('missing_backend')
     elif ba != bb:
         reasons.append('different_backend')
-    elif any(x in str(ba['version']).lower() for x in ('ошибка', 'не удалось', 'strata', 'unknown')):
-        reasons.append('missing_backend')
     sa, sb = (_dict(s.get('suites')) for s in (a, b))
     rows = []
     ka, kb = (_dict(s.get('kotlin_di')) for s in (sa, sb))
@@ -58,7 +59,9 @@ def compare(first, second):
     directions = []
     if left in CONCLUSIVE_KOTLIN and right in CONCLUSIVE_KOTLIN:
         directions.append(int(right == 'PASS') - int(left == 'PASS'))
-    for key in SCORED:
+    optional_vision = any(_dict(s.get('vision')).get('status') not in (None, 'NA', 'NOT_REQUESTED')
+                          for s in (sa, sb))
+    for key in (SCORED + ('vision',) if optional_vision else SCORED):
         x, y = (_dict(s.get(key)) for s in (sa, sb))
         rows.append((key, x.get('status'), y.get('status')))
         def valid(z):
@@ -73,7 +76,8 @@ def compare(first, second):
         directions.append(((y['status'] == 'PASS', y['passed']) > (x['status'] == 'PASS', x['passed']))
                           - ((y['status'] == 'PASS', y['passed']) < (x['status'] == 'PASS', x['passed'])))
     la, lb = (_dict(s.get('long_context')) for s in (sa, sb))
-    if any(c.get('status') not in (None, 'NOT_REQUESTED') for c in (la, lb)):
+    requested_long = any(_dict(c.get('arguments')).get('long_context_max', 0) for c in (ca, cb))
+    if requested_long or any(c.get('status') not in (None, 'NOT_REQUESTED') for c in (la, lb)):
         ta, tb = (c.get('tiers') for c in (la, lb))
         if not isinstance(ta, list) or not isinstance(tb, list) or not ta or len(ta) != len(tb):
             reasons.append('incomplete_long_context')
@@ -166,6 +170,7 @@ def rank_queue(items, *, completed):
     winner = result['fronts'][0][0]
     suites = _dict(items[names.index(winner)][1].get('suites'))
     if (any(_dict(suites.get(k)).get('status') != 'PASS' for k in ('kotlin_di', *SCORED))
+            or _dict(suites.get('vision')).get('status') not in (None, 'NA', 'NOT_REQUESTED', 'PASS')
             or _dict(suites.get('long_context')).get('status') not in (None, 'NOT_REQUESTED', 'PASS')):
         result['status'] = 'quality_leader_with_failures'
         return result
