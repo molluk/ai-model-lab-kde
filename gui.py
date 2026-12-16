@@ -7636,6 +7636,7 @@ class Window(QMainWindow):
         variants.addWidget(btn(T('Загрузить вариант'), self.load_experiment_variant))
         variants.addWidget(btn(T('Удалить вариант'), self.delete_experiment_variant))
         layout.addLayout(variants)
+        layout.addWidget(btn(T('Очередь экспериментов'), self.open_experiment_queue))
         v2_layout.addWidget(self.experiment_group)
         self.bench_v2_models.currentItemChanged.connect(self.show_benchmark_experiment)
         self.experiment_group.setEnabled(False)
@@ -8171,7 +8172,67 @@ class Window(QMainWindow):
     def clear_benchmark_v2_selection(self):
         self.set_benchmark_selection(Qt.CheckState.Unchecked)
 
-    def launch_benchmark_v2(self):
+    def open_experiment_queue(self, *, alias=None, candidates=None):
+        if self.experiment_busy():
+            return
+        alias = alias or self.benchmark_experiment_alias()
+        profile = self.profile_lookup(alias) if alias else None
+        if not profile:
+            return
+        try:
+            base = experiments.fingerprint(profile)
+            if candidates is None:
+                candidates = [{'name': 'Baseline', 'base': base, 'changes': {}}]
+                draft = self.benchmark_experiment_entries([alias]).get(alias)
+                if draft:
+                    candidates.append({'name': 'Current draft', **draft})
+                for record in experiment_library.list_records(core.DATA / 'experiment-variants.json', alias):
+                    candidates.append({k: record[k] for k in ('name', 'base', 'changes')})
+            dialog = QDialog(self)
+            dialog.setWindowTitle(T('Очередь экспериментов') + ' · ' + alias)
+            dialog.resize(640, 440)
+            layout = QVBoxLayout(dialog)
+            note = QLabel(T('Выбери 2–12 различных конфигураций. Все пройдут одинаковые тесты последовательно. Основная модель не изменится.'))
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            listing = QListWidget()
+            layout.addWidget(listing, 1)
+            usable = []
+            signatures = set()
+            names = set()
+            for entry in candidates:
+                label = entry['name'] + ' · ' + (', '.join(f'{k}={v}' for k, v in entry['changes'].items()) or T('Сохранённый профиль'))
+                item = QListWidgetItem(label)
+                listing.addItem(item)
+                try:
+                    if entry['base'] != base:
+                        raise ValueError(T('Устаревший профиль'))
+                    candidate = experiments.apply(profile, entry['changes']) if entry['changes'] else profile
+                    signature = experiments.fingerprint(experiments.field_values(candidate))
+                    if signature in signatures or entry['name'].casefold() in names:
+                        raise ValueError(T('Повтор конфигурации или имени'))
+                    signatures.add(signature)
+                    names.add(entry['name'].casefold())
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    item.setCheckState(Qt.CheckState.Checked if len(usable) < experiments.MAX_QUEUE else Qt.CheckState.Unchecked)
+                    usable.append((item, entry))
+                except (ValueError, TypeError, KeyError) as exc:
+                    item.setText(label + ' · ' + str(exc))
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            controls.accepted.connect(dialog.accept)
+            controls.rejected.connect(dialog.reject)
+            layout.addWidget(controls)
+            if dialog.exec() != QDialog.DialogCode.Accepted or self.experiment_busy():
+                return
+            entries = [entry for item, entry in usable if item.checkState() == Qt.CheckState.Checked]
+            current = self.profile_lookup(alias)
+            experiments.prepare_queue(current, entries)
+            self.launch_benchmark_v2(queue=(alias, entries))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
+    def launch_benchmark_v2(self, *, queue=None):
         if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
             return
         if self._benchmark_profiles_error:
@@ -8180,12 +8241,17 @@ class Window(QMainWindow):
             self._benchmark_profiles_poller.invalidate()
             self.refresh_benchmark_v2_profiles()
             return
-        selected = self.selected_benchmark_aliases()
+        selected = [queue[0]] if queue is not None else self.selected_benchmark_aliases()
         if not selected:
             QMessageBox.warning(self, T('Benchmark v2'), T('Отметь хотя бы одну модель для испытания.'))
             return
         try:
-            entries = self.benchmark_experiment_entries(selected)
+            entries = {} if queue is not None else self.benchmark_experiment_entries(selected)
+            if queue is not None:
+                experiments.prepare_queue(self.profile_lookup(queue[0]), queue[1])
+                encoded_queue = json.dumps(queue[1], ensure_ascii=True, separators=(',', ':'))
+                if len(encoded_queue) > 65536:
+                    raise ValueError('Experiment queue too large')
             native_run = any(backend_manager.resolve(profile=self.profile_lookup(alias))['kind'] == 'strata-cli'
                              for alias in selected)
             encoded_experiments = json.dumps(entries, ensure_ascii=True, separators=(',', ':'))
@@ -8204,6 +8270,9 @@ class Window(QMainWindow):
             T(f'Будет проверено моделей: {len(selected)}. Испытания выполняются последовательно.'),
             T('Уже работающие серверы останутся запущенными; будут остановлены только серверы, запущенные самим Benchmark v2.'),
         ]
+        if queue is not None:
+            details.append(T('Очередь вариантов: ') + str(len(queue[1])) + '\n' + '\n'.join(x['name'] for x in queue[1]))
+            details.append(T('Останови все управляемые модели. Занятый порт или неподтверждённая остановка прервут очередь.'))
         if native_run:
             details.append(T('STRATA: перед тестом останови управляемые модели. При неподтверждённом завершении проверь Runtime Recovery.'))
         if entries:
@@ -8241,7 +8310,9 @@ class Window(QMainWindow):
         args = []
         for alias in selected:
             args.extend(['--profile', alias])
-        if entries:
+        if queue is not None:
+            args.extend(['--experiment-queue', encoded_queue])
+        elif entries:
             args.extend(['--experimental-overrides', encoded_experiments])
         args += [
             '--profile-budget', str(self.bench_v2_profile_budget.value()),
@@ -8261,6 +8332,7 @@ class Window(QMainWindow):
         self.benchmark_v2_decoder = codecs.getincrementaldecoder('utf-8')('replace')
         self.benchmark_v2_cancel_requested = False
         self.benchmark_v2_native_run = native_run
+        self.benchmark_queue_position = None
         self.bench_v2_progress.setValue(0)
         self.bench_v2_models_progress.setValue(0)
         self.bench_v2_model_progress.setValue(0)
@@ -8305,15 +8377,26 @@ class Window(QMainWindow):
                 self.bench_v2_output.appendPlainText(line)
                 continue
             kind = event.get('event')
-            if kind == 'progress':
-                self.bench_v2_progress.setValue(max(0, min(100, int(event.get('percent', 0)))))
+            if kind == 'queue_item':
+                self.benchmark_queue_position = (int(event['index']), int(event['total']), str(event['name']))
+                self.bench_v2_output.appendPlainText(T('Очередь вариантов: ') + f"{event['index']}/{event['total']} · {event['name']}")
+            elif kind == 'progress':
+                percent = max(0, min(100, int(event.get('percent', 0))))
+                queue_position = getattr(self, 'benchmark_queue_position', None)
+                if queue_position:
+                    qindex, qtotal, _ = queue_position
+                    percent = int(((qindex - 1) * 100 + percent) / max(1, qtotal))
+                self.bench_v2_progress.setValue(percent)
                 model_total = max(1, int(event.get('model_total') or event.get('models_total') or 1))
                 model_index = max(0, int(event.get('model_index') or 0))
                 model_done = max(0, int(event.get('models_done') or 0))
                 stage_done = max(0, int(event.get('model_stage_done') or 0))
                 stage_total = max(1, int(event.get('model_stage_total') or 1))
-                self.bench_v2_models_progress.setValue(
-                    max(0, min(100, int(model_done * 100 / model_total))))
+                if queue_position:
+                    self.bench_v2_models_progress.setValue(int((qindex - 1 + min(1, model_done)) * 100 / max(1, qtotal)))
+                else:
+                    self.bench_v2_models_progress.setValue(
+                        max(0, min(100, int(model_done * 100 / model_total))))
                 model_percent = int(event.get('model_percent', stage_done * 100 / stage_total))
                 if not event.get('model') and model_done > 0:
                     model_percent = 100
@@ -8340,6 +8423,8 @@ class Window(QMainWindow):
                     )
                 else:
                     details = f"{T('Завершено моделей')}: {model_done}/{model_total} · "
+                if queue_position:
+                    details = f"{qindex}/{qtotal} · {queue_position[2]} · " + details
                 self.bench_v2_live_details.setText(
                     details + f"{T('Затрачено')}: {elapsed} с · ETA: {eta} с ({eta_source_label}) · ETA модели: {model_eta} с"
                 )
@@ -8564,6 +8649,11 @@ class Window(QMainWindow):
                           'Benchmark v2', model_dashboard.status_ru(info.get('status')),
                           model_dashboard._elapsed(info.get('started_at'), info.get('finished_at')),
                           max(peaks) if peaks else None]
+            elif info.get('kind') == 'experiment_queue':
+                items = info.get('items') or []
+                values = [path.parent.name, info.get('alias'), T('Очередь экспериментов'),
+                          f"{info.get('status')} · {sum(x.get('status') == 'completed' for x in items)}/{len(items)}",
+                          model_dashboard._elapsed(info.get('started_at'), info.get('finished_at')), None]
             else:
                 values = [path.parent.name, info.get('model'), info.get('kind'), result.get('status'), info.get('elapsed_s'), (hw.get('vram_mib') or {}).get('max')]
             for j, value in enumerate(values):
@@ -10843,6 +10933,19 @@ class Window(QMainWindow):
                 except (ValueError, TypeError, KeyError) as exc:
                     QMessageBox.warning(dialog, 'AutoTune', str(exc))
             layout.addWidget(btn(T('Использовать выбранный вариант в тестах'), transfer))
+            def queue_plans():
+                try:
+                    profile = self.profile_lookup(alias)
+                    if not profile or experiments.fingerprint(profile) != result['base']:
+                        raise ValueError(T('Исходный профиль изменился. Повтори AutoTune.'))
+                    entries = [{'name': row['name'], 'base': result['base'],
+                                'changes': experiments.changes_between(profile, row['profile'])}
+                               for row in rows if row['status'] == 'plan_confirmed']
+                    dialog.accept()
+                    self.open_experiment_queue(alias=alias, candidates=entries)
+                except (ValueError, TypeError, KeyError) as exc:
+                    QMessageBox.warning(dialog, 'AutoTune', str(exc))
+            layout.addWidget(btn(T('Испытать подтверждённые варианты'), queue_plans))
             warning = QLabel(T('План не подтверждает фактическую скорость, качество и использование VRAM.'))
             warning.setWordWrap(True)
             layout.addWidget(warning)
