@@ -340,11 +340,32 @@ class ConfigurationSelectionTests(unittest.TestCase):
         for _, summary, _ in rows:
             summary['gpu_process_telemetry'] = {
                 'schema_version': 1, 'status': 'observed', 'inventory_consistent': True,
+                'scope': 'owned_compute_tree_after_readiness', 'truncated': False,
+                'samples': 3, 'valid_samples': 3,
                 'observed_gpu_uuids': [self.gpu['uuid']],
-                'devices': {self.gpu['uuid']: {'total_mib': 22000}}}
+                'devices': {self.gpu['uuid']: {'total_mib': 22000, 'samples': 3,
+                            'process_peak_mib': 15000, 'device_peak_mib': 17000}}}
         self.assertEqual(self.select(rows)['candidate'], 'A')
         rows[0][1]['gpu_process_telemetry']['status'] = 'incomplete'
         self.assertIsNone(self.select(rows)['candidate'])
+
+    def test_process_peak_prevents_background_load_from_hiding_memory(self):
+        rows = [self.trial('A', 40, 19000), self.trial('A', 42, 19000),
+                self.trial('B', 20, 16000), self.trial('B', 21, 16000)]
+        for name, summary, _ in rows:
+            summary['gpu_resource_start']['used_mib'] = 6000
+            summary['gpu_process_telemetry'] = {
+                'schema_version': 1, 'status': 'observed', 'inventory_consistent': True,
+                'scope': 'owned_compute_tree_after_readiness', 'truncated': False,
+                'samples': 3, 'valid_samples': 3,
+                'observed_gpu_uuids': [self.gpu['uuid']],
+                'devices': {self.gpu['uuid']: {'total_mib': 22000, 'samples': 3,
+                            'process_peak_mib': 18000 if name == 'A' else 10000,
+                            'device_peak_mib': 19000 if name == 'A' else 16000}}}
+        result = self.select(rows, gpu=dict(self.gpu, used_mib=4000))
+        self.assertEqual(result['candidate'], 'B')
+        self.assertEqual(result['variants']['A']['required_delta_mib'], 18000)
+        self.assertEqual(result['variants']['A']['status'], 'excluded_vram')
 
     def test_missing_gpu_coverage_blocks(self):
         rows = [self.trial('A'), self.trial('A'), self.trial('B'), self.trial('B')]

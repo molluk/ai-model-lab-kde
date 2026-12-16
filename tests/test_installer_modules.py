@@ -87,6 +87,7 @@ class TestInstallerModules(unittest.TestCase):
             self.assertTrue((dest / "skill_manager.py").is_file())
             self.assertTrue((dest / "image_tools.py").is_file())
             self.assertTrue((dest / "agent_benchmark.py").is_file())
+            self.assertTrue((dest / "gpu_telemetry.py").is_file())
             self.assertTrue((dest / "gui.py").is_file())
             subprocess.run(
                 [sys.executable, "-c", "import backend_manager; import model_catalog; import model_maintenance; import model_dashboard; import agent_tools_mcp; import image_tools; import agent_benchmark"],

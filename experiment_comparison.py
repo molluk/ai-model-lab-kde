@@ -381,14 +381,25 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
         required_deltas = []
         speeds = []
         for summary in runs:
+            process_peak = 0
+            device_peak = 0
             if 'gpu_process_telemetry' in summary:
                 evidence = _dict(summary['gpu_process_telemetry'])
                 devices = _dict(evidence.get('devices'))
+                device = _dict(devices.get(current_gpu['uuid']))
+                count = evidence.get('samples')
+                process_peak, device_peak = device.get('process_peak_mib'), device.get('device_peak_mib')
                 if (evidence.get('status') != 'observed' or evidence.get('schema_version') != 1
+                        or evidence.get('scope') != 'owned_compute_tree_after_readiness'
                         or evidence.get('inventory_consistent') is not True
+                        or evidence.get('truncated') is not False
+                        or type(count) is not int or count < 2
+                        or evidence.get('valid_samples') != count or device.get('samples') != count
                         or evidence.get('observed_gpu_uuids') != [current_gpu['uuid']]
                         or set(devices) != {current_gpu['uuid']}
-                        or _dict(devices.get(current_gpu['uuid'])).get('total_mib') != current_gpu['total_mib']):
+                        or device.get('total_mib') != current_gpu['total_mib']
+                        or not _positive(process_peak) or process_peak > current_gpu['total_mib']
+                        or not _positive(device_peak) or device_peak > current_gpu['total_mib']):
                     row['status'] = 'missing_placement_evidence'
                     unknown = True
                     break
@@ -408,8 +419,12 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
                 break
             # Whole-device samples include background usage. Never subtract a
             # lower current baseline to claim extra memory that wasn't tested.
-            required_deltas.append(peak['max'] - start['used_mib'])
-            projected.append(peak['max'] + max(0, current_gpu['used_mib'] - start['used_mib']))
+            # A falling background load can hide model memory in a device delta.
+            # Include the independently observed compute peak as a lower bound.
+            whole_peak = max(peak['max'], device_peak)
+            demand = max(whole_peak - start['used_mib'], process_peak)
+            required_deltas.append(demand)
+            projected.append(max(whole_peak, current_gpu['used_mib'] + demand))
         if row['status'] in ('missing_resource_evidence', 'missing_placement_evidence'):
             continue
         if not projected:

@@ -2,7 +2,7 @@
 
 ## Unreleased — integrated development, December 2026
 
-- EXP-10f1: sample owned benchmark compute-process VRAM per physical GPU UUID, check PID/start ticks, preserve individual device and process peaks in reports, and block the scalar recommendation for new multi-GPU or incomplete observations. Multi-GPU placement and live acceptance remain pending.
+- EXP-10f1: sample owned benchmark compute-process VRAM per physical GPU UUID, check PID/start ticks, preserve individual device and process peaks in reports, and block the scalar recommendation for new multi-GPU or incomplete observations. The observed compute peak is also a lower bound for additional single-device VRAM demand, preventing a decreasing background load from hiding the allocation. Multi-GPU placement and live acceptance remain pending.
 
 - EXP-10e: resolve the actual batch/model report hierarchy, require consistent copies, recompute queue metrics and reject duplicate trial directories. Added filesystem-level regression fixtures. Installer regression stages public sources separately from local configuration.
 
