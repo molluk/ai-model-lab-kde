@@ -5,6 +5,7 @@
 - UI redesign merged into dev (PR #14): default redesigned shell, classic fallback, persistent splitters, monitoring charts and model passport paint fix.
 - Shared XDG state, one-time migration, archived checkout configuration, stale-write and favorite protections. Owner verified migration and Qt smoke at d45dabe.
 - Native STRATA plan screening, experimental fields and isolated Benchmark v2 runtime.
+- Optional measured Kotlin long-context ladder up to 128K, per-tier quality and API usage checks, passport and queue reports; hardware acceptance pending.
 - Sequential queues of 2–12 distinct variants of a single profile; individual reports and a combined manifest; fail-closed stop on ambiguous release. Live hardware and latest Qt acceptance pending.
 - Windows runtime port remains a separate compatibility task.
 
