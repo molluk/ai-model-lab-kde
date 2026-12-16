@@ -94,6 +94,43 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(compare(self.a, self.b)['verdict'], 'not_comparable')
 
 
+class NativeComparisonTests(unittest.TestCase):
+    def setUp(self):
+        self.a, self.b = record(), record()
+        for r in (self.a, self.b):
+            summary = r['summary']
+            summary['api_alias'] = 'ultra'
+            summary['backend'] = {'id': 'strata-cli', 'kind': 'strata-cli',
+                                  'server_bin': '/bin/strata',
+                                  'version': '0.1.77-linux-x86_64-cuda-cuda13',
+                                  'engine_verified': True,
+                                  'engine_identity': {'sha256': 'a' * 64,
+                                                      'path': '/engine/0.1.77/strata-q4-lite',
+                                                      'release': '0.1.77-linux-x86_64-cuda-cuda13'},
+                                  'strata_launch': {'family': 'qwen4-35b-a3b', 'model': 'ultra',
+                                                    'data_dir': '/models', 'kv': 'fp16', 'mtp': 'off'}}
+
+    def test_verified_native_variants_comparable(self):
+        self.b['summary']['backend']['strata_launch'].update(kv='int8', mtp='on')
+        self.assertEqual(compare(self.a, self.b)['verdict'], 'equal_quality')
+
+    def test_same_release_different_executable_not_comparable(self):
+        self.b['summary']['backend']['engine_identity']['sha256'] = 'b' * 64
+        self.assertIn('different_backend', compare(self.a, self.b)['reasons'])
+
+    def test_unverified_runtime_rejected(self):
+        self.b['summary']['backend']['engine_verified'] = False
+        self.assertIn('missing_backend', compare(self.a, self.b)['reasons'])
+
+    def test_different_quantization_not_comparable(self):
+        self.b['summary']['backend']['strata_launch']['model'] = 'compact'
+        self.assertIn('different_profile', compare(self.a, self.b)['reasons'])
+
+    def test_api_model_change_not_comparable(self):
+        self.b['summary']['api_alias'] = 'other'
+        self.assertIn('different_model', compare(self.a, self.b)['reasons'])
+
+
 class QueueRankingTests(unittest.TestCase):
     def items(self, *records):
         return [(str(i), dict(r['summary'], alias=r['alias']))
