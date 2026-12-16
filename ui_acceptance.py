@@ -125,6 +125,17 @@ def qt_child(mode):
             assert dialog.table.item(0, 1).text() == '—'
             assert not dialog.grab().isNull()
             dialog.close()
+            history = gui.ResourceHistoryDialog(window, window._telemetry_archive)
+            history.set_report(None)
+            history.plot.set_samples([{'seconds': 15, 'cpu_percent': 30},
+                                      {'seconds': 60, 'cpu_percent': 80}],
+                                     'cpu_percent', gap_seconds=22.5)
+            assert not history.plot.grab().isNull()
+            assert history.period.findData(604800) >= 0
+            assert not history.export_button.isEnabled()
+            history.set_report(core.REPORTS / 'fixture' / 'summary.json')
+            assert history.period.currentData() == -1
+            history.close()
             app.processEvents()
             assert ui_routes.navigate(window, 'models')
             items = {item.data(0, gui.Qt.ItemDataRole.UserRole): item for item in window.iter_model_items()}
