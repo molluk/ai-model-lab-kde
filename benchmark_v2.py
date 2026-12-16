@@ -9,6 +9,7 @@ import backend_manager
 import core
 import model_dashboard
 import benchmark_experiments as experiments
+import experiment_comparison
 import uuid
 import multi
 import resource_scheduler
@@ -1414,6 +1415,7 @@ def run_experiment_queue(args, profile, prepared, configured):
                 'items': [{'name': entry['name'], 'base': entry['base'],
                            'changes': entry['changes'], 'status': 'pending'}
                           for entry, _ in prepared]}
+    ranking_inputs = []
     def persist():
         core.atomic_json(root / 'summary.json', manifest)
         lines = ['# Experiment queue — ' + alias, '', 'Status: ' + manifest['status'], '',
@@ -1427,8 +1429,20 @@ def run_experiment_queue(args, profile, prepared, configured):
                 (item['name'], item['status'], item.get('shutdown_status'),
                  metrics.get('generation_tps'), metrics.get('vram_peak_mib'),
                  metrics.get('kotlin_di'), metrics.get('code_16384'), metrics.get('verified_context_tokens'))) + ' |')
-        lines += ['', 'Raw observations only; no automatic quality ranking.', '',
-                  '## Individual reports', '']
+        ranking = manifest.get('ranking')
+        if ranking:
+            lines += ['', '## Quality ranking / Ранжирование качества', '',
+                      'Status: ' + md(ranking['status'])]
+            for i, front in enumerate(ranking['fronts'], 1):
+                lines.append(f'- Rank {i}: ' + ', '.join(md(n) for n in front))
+            if ranking['candidate']:
+                lines.append('- Candidate for retest: ' + md(ranking['candidate']))
+            if ranking['reasons']:
+                lines.append('- Insufficient evidence: ' + ', '.join(md(r) for r in ranking['reasons']))
+            lines += ['', 'Quality only: equal or conflicting evidence stays tied. No automatic profile changes.']
+        else:
+            lines += ['', 'Ranking is calculated after the queue finishes.']
+        lines += ['', '## Individual reports', '']
         for item in manifest['items']:
             if item.get('report_dir'):
                 lines.append('- ' + md(item['name']) + ': ' + item['report_dir'])
@@ -1480,6 +1494,7 @@ def run_experiment_queue(args, profile, prepared, configured):
                             metrics=next(model_dashboard.overview_rows([result])))
                 if result.get('error'):
                     item['error'] = result['error']
+                ranking_inputs.append((entry['name'], result))
                 persist()
                 progress.finish('Variant: ' + entry['name'] + ' · ' + item['status'],
                                 complete=item['status'] == 'completed')
@@ -1499,6 +1514,8 @@ def run_experiment_queue(args, profile, prepared, configured):
                               'completed' if all(i['status'] == 'completed' for i in manifest['items'])
                               else 'stopped_on_error')
         manifest['finished_at'] = dt.datetime.now().astimezone().isoformat()
+        manifest['ranking'] = experiment_comparison.rank_queue(
+            ranking_inputs, completed=manifest['status'] == 'completed')
         persist()
     emit('summary', status=manifest['status'], report_dir=str(root),
          processed=sum(i['status'] == 'completed' for i in manifest['items']), selected=len(prepared))
