@@ -434,7 +434,7 @@ class TelemetryPlot(QWidget):
         if not values:
             painter.setPen(QColor(theme_color('#a1b4cf')))
             painter.setFont(QFont("Sans", 10))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Нет данных телеметрии для выбранного отчёта")
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Нет данных телеметрии для выбранного периода")
             return
         if len(values) == 1:
             painter.setPen(QColor(theme_color('#a1b4cf')))
