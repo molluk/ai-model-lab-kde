@@ -1,5 +1,7 @@
 # AI Model Lab Benchmark v2
 
+Current Linux development uses shared XDG state (`~/.local/share/ai-model-lab` by default). Native STRATA launch plans and sequential experiment queues are documented in [STRATA_BENCHMARK.md](STRATA_BENCHMARK.md). Live queue acceptance is pending.
+
 Benchmark v2 is integrated into the **Tests** tab. It can test one profile, any checked subset, or all configured model profiles.
 
 ## Execution model
