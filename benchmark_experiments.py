@@ -205,3 +205,37 @@ def inspect_draft(profile, draft):
     except (ValueError, TypeError, KeyError) as exc:
         return 'invalid', 0, str(exc)
     return ('modified' if changes else 'saved'), len(changes), ''
+
+
+MAX_QUEUE = 12
+
+
+def prepare_queue(profile, entries):
+    """Validate the entire queue before launching anything; baseline is explicit."""
+    if not isinstance(entries, list) or not 2 <= len(entries) <= MAX_QUEUE:
+        raise ValueError('Select 2–12 distinct experiment configurations')
+    base = fingerprint(profile)
+    names, configs = set(), set()
+    prepared = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {'name', 'base', 'changes'}:
+            raise ValueError('Invalid experiment queue entry')
+        name = entry['name']
+        if (not isinstance(name, str) or not name.strip() or name != name.strip()
+                or len(name) > 80 or any(ord(c) < 32 for c in name)):
+            raise ValueError('Invalid experiment name')
+        if name.casefold() in names or entry['base'] != base:
+            raise ValueError('Duplicate name or stale saved profile: ' + name)
+        changes = entry['changes']
+        if not isinstance(changes, dict):
+            raise ValueError('Invalid experiment overrides')
+        candidate = apply(profile, changes) if changes else copy.deepcopy(profile)
+        # Compare effective values, not the spelling or order of overrides.
+        effective = field_values(candidate)
+        signature = fingerprint(effective)
+        if signature in configs:
+            raise ValueError('Duplicate effective configuration: ' + name)
+        names.add(name.casefold())
+        configs.add(signature)
+        prepared.append((copy.deepcopy(entry), candidate))
+    return prepared
