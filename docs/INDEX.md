@@ -10,6 +10,8 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 |---|---|---|
 | Project overview / Обзор | [Main README](../README.md) | [README_RU.md](README_RU.md) |
 | Installation / Установка | [INSTALL.md](INSTALL.md) | [INSTALL_RU.md](INSTALL_RU.md) |
+| Shared state / Миграция данных | [INSTALL.md](INSTALL.md) | [SHARED_STATE.md](SHARED_STATE.md) |
+| STRATA AutoTune & queues / Очереди | — | [STRATA_BENCHMARK.md](STRATA_BENCHMARK.md) |
 | GGUF catalogue import / Импорт моделей | [Russian guide](MODEL_IMPORT_RU.md) | [MODEL_IMPORT_RU.md](MODEL_IMPORT_RU.md) |
 | Model folders / Папки и фильтры | [Russian guide](MODEL_FOLDERS_RU.md) | [MODEL_FOLDERS_RU.md](MODEL_FOLDERS_RU.md) |
 | Network & cleanup / Сеть и очистка | [Russian guide](NETWORK_AND_STORAGE_RU.md) | [NETWORK_AND_STORAGE_RU.md](NETWORK_AND_STORAGE_RU.md) |
@@ -31,8 +33,9 @@ This directory contains AI Model Lab's user guides, release notes and contributo
 
 - [NATIVE_PLATFORM_RU.md](NATIVE_PLATFORM_RU.md) — roadmap собственного ядра AI-платформы.
 
-- [UX_REDESIGN_RU.md](UX_REDESIGN_RU.md) — запланированный полный редизайн, обязательное согласование концепции.
+- [UX_REDESIGN_RU.md](UX_REDESIGN_RU.md) — спецификация и история реализованного редизайна.
 
+- [UX_ACCEPTANCE_RU.md](UX_ACCEPTANCE_RU.md) — приёмка нового и классического интерфейсов.
 - [BRANCH_AUDIT_RU.md](BRANCH_AUDIT_RU.md) — интеграция feature-веток и статус Windows
 - [CHANGELOG.md](CHANGELOG.md) — version history / история версий
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contributions / участие в разработке
