@@ -750,11 +750,11 @@ def long_context_fixture(blocks):
     facts = [
         "// File: core/PlaybackContract.kt\ninterface PlaybackGateway { fun begin(uri: String); fun release() }\n"
         "const val BUILD_MARKER = \"ARCTIC-573\"\n",
-        "// File: di/PlaybackModule.kt\nfun bindPlayback(): PlaybackGateway = AuroraPlayback()\n",
-        "// File: player/AuroraPlayback.kt\nclass AuroraPlayback : PlaybackGateway { override fun begin(uri: String) { transport.prepare(uri) }; override fun release() { transport.close() } }\n",
-        "// File: transport/TransportFactory.kt\nfun provideTransport(): MediaTransport = QuartzTransport()\n",
-        "// File: ui/WatchScreen.kt\nclass WatchScreen { fun onStart() { gateway.begin(selectedUri) }; fun onStop() { gateway.release() } }\n",
-        "// File: transport/QuartzTransport.kt\nclass QuartzTransport : MediaTransport { override fun prepare(uri: String) { session.open(uri) }; override fun close() { session.finish() } }\n"
+        "// File: di/PlaybackModule.kt\nfun bindPlayback(): PlaybackGateway = AuroraPlayback(provideTransport())\n",
+        "// File: player/AuroraPlayback.kt\nclass AuroraPlayback(private val transport: MediaTransport) : PlaybackGateway { override fun begin(uri: String) { transport.prepare(uri) }; override fun release() { transport.close() } }\n",
+        "// File: transport/TransportFactory.kt\ninterface MediaTransport { fun prepare(uri: String); fun close() }\nfun provideTransport(): MediaTransport = QuartzTransport(createSession())\n",
+        "// File: ui/WatchScreen.kt\nclass WatchScreen(private val gateway: PlaybackGateway, private val selectedUri: String) { fun onStart() { gateway.begin(selectedUri) }; fun onStop() { gateway.release() } }\n",
+        "// File: transport/QuartzTransport.kt\nclass QuartzTransport(private val session: PlaybackSession) : MediaTransport { override fun prepare(uri: String) { session.open(uri) }; override fun close() { session.finish() } }\n"
         "const val SESSION_MARKER = \"CEDAR-918\"\n",
     ]
     expected = {"build_marker": "ARCTIC-573", "gateway_impl": "AuroraPlayback",
@@ -793,6 +793,8 @@ def long_context_slot(profile, server):
     reported = (props.get("default_generation_settings") or {}).get("n_ctx") if isinstance(props.get("default_generation_settings"), dict) else None
     if type(reported) is int and reported > 0:
         limit = min(limit, reported)
+    # Native STRATA confirms max_context during readiness; the configured
+    # per-slot bound is still conservative if parallelism is unknown.
     return limit
 
 
