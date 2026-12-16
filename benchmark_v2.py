@@ -10,6 +10,7 @@ import core
 import model_dashboard
 import benchmark_experiments as experiments
 import experiment_comparison
+import gpu_telemetry
 import uuid
 import multi
 import resource_scheduler
@@ -674,6 +675,7 @@ def ensure_server(profile, timeout, *, experimental=False):
         process = subprocess.Popen(command, cwd=str(core.ROOT), env=env, stdin=subprocess.DEVNULL,
                                    stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
     CHILD_PID = process.pid
+    process_ticks = core.start_ticks(process.pid)
     started = time.monotonic()
     try:
         while time.monotonic()-started < timeout and not STOP.is_set():
@@ -685,7 +687,8 @@ def ensure_server(profile, timeout, *, experimental=False):
                 if process.poll() is not None:
                     raise RuntimeError('Benchmark server exited before readiness')
                 return {"port": port, "props": p, "owned": True, "process": process,
-                        "command": command, "log": str(log_path), "api_alias": runtime_profile['id']}
+                        "command": command, "log": str(log_path), "api_alias": runtime_profile['id'],
+                        "process_ticks": process_ticks}
             time.sleep(1)
         raise TimeoutError(f"Истекло время загрузки {alias}; лог: {log_path}")
     except Exception:
@@ -1309,7 +1312,17 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         gpu_selector = gpu_selector or str(core.settings().get('gpu_index', 0))
         result['gpu_resource_start'] = gpu_resource_snapshot(gpu_selector)
     sample_gpu = (result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector
-    def tick(): sample_hardware(samples, sample_gpu, telemetry_start)
+    process_sampler = gpu_telemetry.Sampler() if experiment else None
+    process_identity = None
+
+    def sample_process(*, force=False):
+        if process_sampler is not None and process_identity is not None:
+            pid, ticks, engine = process_identity
+            process_sampler.sample(pid, ticks, engine=engine, force=force)
+
+    def tick():
+        sample_hardware(samples, sample_gpu, telemetry_start)
+        sample_process()
     try:
         server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
                             lambda:ensure_server(profile,args.startup_timeout,experimental=True) if experiment
@@ -1322,6 +1335,14 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
             result['native_runtime_alias'] = server['native_alias']
             result['native_runtime_identity'] = server['native_identity']
             update_native_engine_evidence(profile, server, result)
+        if process_sampler is not None and server['owned']:
+            native = result.get('native_engine_runtime')
+            if native:
+                process_identity = (native['root_pid'], native['root_ticks'],
+                                    (native['pid'], native['ticks']))
+            elif server['process'] is not None:
+                process_identity = (server['process'].pid, server.get('process_ticks'), None)
+            sample_process(force=True)
         metrics_before=read_server_metrics(port); budget_start=time.monotonic()
         def remaining(): return max(0,args.profile_budget-(time.monotonic()-budget_start))
         def execute(stage,label,limit,fn):
@@ -1389,6 +1410,7 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                 progress.skip(alias,stage,f"{stage}: пропуск после ошибки")
                 result["suites"][stage]={"status":"SKIPPED","reason":result["error"]}
     finally:
+        sample_process(force=True)
         if server and server.get('native_alias') and result.get('native_engine_runtime'):
             update_native_engine_evidence(profile, server, result, final=True)
         metrics_after=read_server_metrics(server["port"]) if server and server.get("port") else None
@@ -1408,6 +1430,10 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         if not samples: tick()
         write_telemetry(folder/"telemetry.csv",samples)
         result["hardware"]=hardware_summary(samples); result["telemetry_samples"]=len(samples)
+        if process_sampler is not None:
+            result["gpu_process_telemetry"] = process_sampler.summary()
+            core.atomic_json(folder / "gpu_process_telemetry.json",
+                             {"summary": result["gpu_process_telemetry"], "samples": process_sampler.samples})
         result["stage_durations_s"]=dict(progress.stage_durations.get(alias,{ }))
         result["finished_at"]=dt.datetime.now().astimezone().isoformat()
         result["elapsed_s"]=round(time.monotonic()-telemetry_start,3)

@@ -2,6 +2,8 @@
 
 ## Unreleased — integrated development, December 2026
 
+- EXP-10f1: sample owned benchmark compute-process VRAM per physical GPU UUID, check PID/start ticks, preserve individual device and process peaks in reports, and block the scalar recommendation for new multi-GPU or incomplete observations. Multi-GPU placement and live acceptance remain pending.
+
 - EXP-10e: resolve the actual batch/model report hierarchy, require consistent copies, recompute queue metrics and reject duplicate trial directories. Added filesystem-level regression fixtures. Installer regression stages public sources separately from local configuration.
 
 - Installation documentation (RU/EN): complete Git clone, dependencies, user-local install, first launch, XDG storage, upgrade, backup and uninstall; corrected active configuration path and updated installer regression for shared state.

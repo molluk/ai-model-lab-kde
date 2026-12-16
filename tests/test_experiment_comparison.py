@@ -321,6 +321,31 @@ class ConfigurationSelectionTests(unittest.TestCase):
                 self.trial('B', 20), self.trial('B', 21)]
         self.assertEqual(self.select(rows)['candidate'], 'B')
 
+    def test_new_multi_gpu_evidence_cannot_use_single_gpu_budget(self):
+        rows = [self.trial('A', 40), self.trial('A', 42),
+                self.trial('B', 20), self.trial('B', 21)]
+        for _, summary, _ in rows:
+            summary['gpu_process_telemetry'] = {
+                'schema_version': 1, 'status': 'observed', 'inventory_consistent': True,
+                'observed_gpu_uuids': [self.gpu['uuid'], 'GPU-other'],
+                'devices': {self.gpu['uuid']: {'total_mib': 22000},
+                            'GPU-other': {'total_mib': 12000}}}
+        result = self.select(rows)
+        self.assertIsNone(result['candidate'])
+        self.assertEqual(result['variants']['A']['status'], 'missing_placement_evidence')
+
+    def test_new_single_gpu_evidence_preserves_quality_first_selection(self):
+        rows = [self.trial('A', 40), self.trial('A', 42),
+                self.trial('B', 20), self.trial('B', 21)]
+        for _, summary, _ in rows:
+            summary['gpu_process_telemetry'] = {
+                'schema_version': 1, 'status': 'observed', 'inventory_consistent': True,
+                'observed_gpu_uuids': [self.gpu['uuid']],
+                'devices': {self.gpu['uuid']: {'total_mib': 22000}}}
+        self.assertEqual(self.select(rows)['candidate'], 'A')
+        rows[0][1]['gpu_process_telemetry']['status'] = 'incomplete'
+        self.assertIsNone(self.select(rows)['candidate'])
+
     def test_missing_gpu_coverage_blocks(self):
         rows = [self.trial('A'), self.trial('A'), self.trial('B'), self.trial('B')]
         rows[0][1]['hardware']['vram_mib']['n'] = 2

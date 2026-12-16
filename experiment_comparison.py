@@ -381,6 +381,17 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
         required_deltas = []
         speeds = []
         for summary in runs:
+            if 'gpu_process_telemetry' in summary:
+                evidence = _dict(summary['gpu_process_telemetry'])
+                devices = _dict(evidence.get('devices'))
+                if (evidence.get('status') != 'observed' or evidence.get('schema_version') != 1
+                        or evidence.get('inventory_consistent') is not True
+                        or evidence.get('observed_gpu_uuids') != [current_gpu['uuid']]
+                        or set(devices) != {current_gpu['uuid']}
+                        or _dict(devices.get(current_gpu['uuid'])).get('total_mib') != current_gpu['total_mib']):
+                    row['status'] = 'missing_placement_evidence'
+                    unknown = True
+                    break
             start = summary.get('gpu_resource_start')
             hw = _dict(summary.get('hardware'))
             peak = _dict(hw.get('vram_mib'))
@@ -399,7 +410,7 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
             # lower current baseline to claim extra memory that wasn't tested.
             required_deltas.append(peak['max'] - start['used_mib'])
             projected.append(peak['max'] + max(0, current_gpu['used_mib'] - start['used_mib']))
-        if row['status'] == 'missing_resource_evidence':
+        if row['status'] in ('missing_resource_evidence', 'missing_placement_evidence'):
             continue
         if not projected:
             return stop('missing_trials')

@@ -467,8 +467,22 @@ def render_model_report(model):
         ("Число аппаратных замеров", hardware.get("samples"), 0),
     ):
         lines.append(f"| {label} | {_fmt(value, digits)} |")
-    lines.extend(["", "— означает отсутствие измерения. Токены учитываются только по сохранённым ответам; расход неуспешных запросов может быть неизвестен. Телеметрия отражает весь выбранный GPU / систему, не только процесс модели.",
-                  "", "## Результаты этапов", "",
+    lines.extend(["", "— означает отсутствие измерения. Токены учитываются только по сохранённым ответам; расход неуспешных запросов может быть неизвестен. Основная телеметрия отражает весь выбранный GPU / систему."])
+    process_gpu = model.get("gpu_process_telemetry")
+    if isinstance(process_gpu, dict):
+        lines.extend(["", "## VRAM процессов по физическим GPU (EXP-10f1)", "",
+                      "Статус наблюдения: " + _md(process_gpu.get("status")),
+                      "Валидные замеры: " + _md(process_gpu.get("valid_samples")) + " / " + _md(process_gpu.get("samples")),
+                      "", "| GPU UUID | Объём, MiB | Пик устройства, MiB | Пик compute-процессов, MiB | Замеры |",
+                      "|---|---:|---:|---:|---:|"])
+        for uuid, row in sorted((process_gpu.get("devices") or {}).items()):
+            lines.append("| " + " | ".join(_md(value) for value in
+                         (uuid, row.get("total_mib"), row.get("device_peak_mib"),
+                          row.get("process_peak_mib"), row.get("samples"))) + " |")
+        lines.extend(["", "Только наблюдаемые compute-аллокации дерева принадлежащего тесту runtime после готовности. "
+                      "Нулевое наблюдение не доказывает отсутствие иных аллокаций; пиковые значения разных GPU нельзя складывать. "
+                      "Подробности: gpu_process_telemetry.json."])
+    lines.extend(["", "## Результаты этапов", "",
                   "| Этап | Результат | Проверки | Секунды | Входные токены | Выходные токены |",
                   "|---|---|---:|---:|---:|---:|"])
     for stage, title in STAGE_TITLES.items():
