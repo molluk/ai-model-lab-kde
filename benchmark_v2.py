@@ -436,7 +436,7 @@ def safe_name(value):
 
 def report_root():
     core.prepare()
-    path = core.REPORTS / f"benchmark_v2_{dt.datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+    path = core.REPORTS / f"benchmark_v2_{dt.datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
     path.mkdir(parents=True, mode=0o700, exist_ok=False)
     (path / "models").mkdir(mode=0o700)
     return path
@@ -1189,6 +1189,8 @@ def parse_args(argv=None):
     p=argparse.ArgumentParser(description="AI Model Lab Benchmark v2")
     p.add_argument("--profile",action="append",default=[]); p.add_argument("--all",action="store_true")
     p.add_argument('--experimental-overrides', default='{}', help='JSON map of reviewed per-profile overrides')
+    p.add_argument('--experiment-queue', default=None,
+                   help='JSON list of 2–12 named variants of one --profile, including optional baseline')
     for name,default in DEFAULTS.items():
         typ=float if name=="sample_interval" else int
         p.add_argument("--"+name.replace("_","-"),type=typ,default=default)
@@ -1196,11 +1198,132 @@ def parse_args(argv=None):
     p.add_argument("--run-generated-code",action="store_true")
     a=p.parse_args(argv)
     if not a.all and not a.profile: p.error("Укажи --profile или --all")
+    if a.experiment_queue is not None and (a.all or len(a.profile) != 1 or a.experimental_overrides != "{}"):
+        p.error("--experiment-queue requires exactly one --profile and no --experimental-overrides")
     for n in ("profile_budget","startup_timeout","request_timeout","speed_timeout","context_timeout","di_timeout","compile_timeout","tool_timeout"):
         if not 10<=getattr(a,n)<=3600: p.error(f"{n}: допустимо 10–3600 секунд")
     if not (32<=a.speed_tokens<=2048 and 1<=a.speed_repeats<=5 and 128<=a.di_tokens<=8192): p.error("Недопустимые token limits")
     if not .25<=a.sample_interval<=10: p.error("sample interval must be 0.25–10 seconds")
     return a
+
+def write_batch_report(root, started, args, results, selected, configured, status, **metadata):
+    summary = {"schema_version": 3, "benchmark": "AI Model Lab Benchmark v2", "status": status,
+               "started_at": started.isoformat(), "finished_at": dt.datetime.now().astimezone().isoformat(),
+               "host": socket.gethostname(), "configured_profiles": configured,
+               "selected_profiles": selected, "processed_profiles": len(results),
+               "arguments": vars(args), "models": results, **metadata}
+    core.atomic_json(root / "summary.json", summary)
+    with (root / "overview.csv").open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.DictWriter(stream, fieldnames=model_dashboard.OVERVIEW_FIELDS)
+        writer.writeheader()
+        writer.writerows(model_dashboard.overview_rows(results))
+    (root / "summary.md").write_text(model_dashboard.render_run_report(summary), encoding="utf-8")
+
+
+def queue_release_confirmed(result, port):
+    """Never advance on a failed start, reused server, uncertain stop or occupied port."""
+    return (result.get('started_by_benchmark') is True
+            and result.get('shutdown_status') in ('stopped', 'already_stopped', 'already_exited')
+            and not UNCONFIRMED_RUNTIME.is_set() and not core.port_open(port))
+
+
+def run_experiment_queue(args, profile, prepared, configured):
+    alias = profile['id']
+    root = core.REPORTS / ('experiment_queue_' + dt.datetime.now().strftime('%Y%m%d_%H%M%S')
+                           + '_' + uuid.uuid4().hex[:12])
+    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    manifest = {'schema_version': 1, 'kind': 'experiment_queue', 'alias': alias,
+                'status': 'running', 'arguments': vars(args),
+                'started_at': dt.datetime.now().astimezone().isoformat(),
+                'items': [{'name': entry['name'], 'base': entry['base'],
+                           'changes': entry['changes'], 'status': 'pending'}
+                          for entry, _ in prepared]}
+    def persist():
+        core.atomic_json(root / 'summary.json', manifest)
+        lines = ['# Experiment queue — ' + alias, '', 'Status: ' + manifest['status'], '',
+                 '| Variant | Run | Shutdown | Generation tok/s | VRAM MiB | Kotlin | Code 16K |',
+                 '|---|---|---|---:|---:|---|---|']
+        def md(value):
+            return str('—' if value is None else value).replace('|', ' / ').replace('\n', ' ')
+        for item in manifest['items']:
+            metrics = item.get('metrics', {})
+            lines.append('| ' + ' | '.join(md(v) for v in
+                (item['name'], item['status'], item.get('shutdown_status'),
+                 metrics.get('generation_tps'), metrics.get('vram_peak_mib'),
+                 metrics.get('kotlin_di'), metrics.get('code_16384'))) + ' |')
+        lines += ['', 'Raw observations only; no automatic quality ranking.', '',
+                  '## Individual reports', '']
+        for item in manifest['items']:
+            if item.get('report_dir'):
+                lines.append('- ' + md(item['name']) + ': ' + item['report_dir'])
+            if item.get('error'):
+                lines.append('  Error: ' + md(item['error']))
+        (root / 'summary.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    persist()
+    history = load_stage_history()
+    try:
+        for index, ((entry, candidate), item) in enumerate(zip(prepared, manifest['items']), 1):
+            if STOP.is_set() or UNCONFIRMED_RUNTIME.is_set():
+                break
+            emit('queue_item', name=entry['name'], index=index, total=len(prepared))
+            item['status'] = 'running'
+            persist()
+            try:
+                current = [p for p in core.config().get('models', []) if p.get('id') == alias]
+                if len(current) != 1 or experiments.fingerprint(current[0]) != entry['base']:
+                    raise RuntimeError('Saved profile changed during queue')
+                port = multi.port_of(candidate) if experiments.native(candidate) else int(candidate.get('port', 8080))
+                if core.port_open(port):
+                    raise RuntimeError('Queue requires a free port; existing server untouched')
+                if any(st.get('alive') or multi.launch_reserved(st) or st.get('validation_pending')
+                       for st in multi.all_states().values()):
+                    raise RuntimeError('Stop managed model runtimes before queue')
+                if STOP.is_set():
+                    item['status'] = 'cancelled'
+                    break
+                run_root = report_root()
+                item['report_dir'] = str(run_root)
+                persist()
+                started = dt.datetime.now().astimezone()
+                progress = Progress(1, profiles=[candidate], history=history)
+                progress.begin_model(alias, candidate.get('name') or alias, index=1, total=1)
+                result = run_model(candidate, 1, 1, run_root, progress, args,
+                                   experiment={'base': entry['base'], 'changes': entry['changes']})
+                result['queue_variant'] = entry['name']
+                result['queue_report'] = str(root)
+                core.atomic_json(Path(result['report_dir']) / 'summary.json', result)
+                write_batch_report(run_root, started, args, [result], 1, configured, result['status'],
+                                   queue_variant=entry['name'], queue_report=str(root))
+                item.update(status=result['status'], shutdown_status=result.get('shutdown_status'),
+                            metrics=next(model_dashboard.overview_rows([result])))
+                released = queue_release_confirmed(result, port)
+                if not released:
+                    item['error'] = result.get('error') or 'Runtime release not confirmed'
+                    item['status'] = 'error' if not STOP.is_set() else 'cancelled'
+                persist()
+                progress.finish('Variant: ' + entry['name'] + ' · ' + item['status'],
+                                complete=item['status'] == 'completed')
+                if item['status'] != 'completed' or not released:
+                    break
+            except Exception as exc:
+                item.update(status='error', error=str(exc))
+                persist()
+                break
+    finally:
+        for item in manifest['items']:
+            if item['status'] == 'pending':
+                item['status'] = 'not_run'
+            elif item['status'] == 'running':
+                item['status'] = 'error'
+        manifest['status'] = ('cancelled' if STOP.is_set() else
+                              'completed' if all(i['status'] == 'completed' for i in manifest['items'])
+                              else 'stopped_on_error')
+        manifest['finished_at'] = dt.datetime.now().astimezone().isoformat()
+        persist()
+    emit('summary', status=manifest['status'], report_dir=str(root),
+         processed=sum(i['status'] == 'completed' for i in manifest['items']), selected=len(prepared))
+    return 130 if STOP.is_set() else (0 if manifest['status'] == 'completed' else 1)
+
 
 def main(argv=None):
     args=parse_args(argv); core.prepare()
@@ -1216,6 +1339,19 @@ def main(argv=None):
         if missing: print("Не найдены профили: "+", ".join(missing),file=sys.stderr); return 2
         seen=set(); profiles=[by_id[x] for x in args.profile if not (x in seen or seen.add(x))]
     if not profiles: print("Нет профилей моделей в models.json.",file=sys.stderr); return 2
+    if args.experiment_queue is not None:
+        try:
+            if len(args.experiment_queue) > 65536:
+                raise ValueError('Experiment queue too large')
+            profile = profiles[0]
+            kind = backend_manager.resolve(profile=profile)['kind']
+            if kind != 'llama' and not (kind == 'strata-cli' and experiments.native(profile)):
+                raise ValueError('Queue requires llama.cpp or native STRATA launch')
+            prepared = experiments.prepare_queue(profile, json.loads(args.experiment_queue))
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            print('Experiment queue: ' + str(exc), file=sys.stderr)
+            return 2
+        return run_experiment_queue(args, profile, prepared, len(configured))
     try:
         if len(args.experimental_overrides) > 65536:
             raise ValueError('Experiment data too large')
@@ -1243,17 +1379,7 @@ def main(argv=None):
         results.append(run_model(profile,i,len(profiles),root,progress,args,experiment=experiment)
                        if experiment else run_model(profile,i,len(profiles),root,progress,args))
     status="cancelled" if STOP.is_set() else ("completed" if len(results)==len(profiles) and all(x["status"]=="completed" for x in results) else "completed_with_errors")
-    summary={"schema_version":3,"benchmark":"AI Model Lab Benchmark v2","status":status,
-             "started_at":started.isoformat(),"finished_at":dt.datetime.now().astimezone().isoformat(),
-             "host":socket.gethostname(),"configured_profiles":len(configured),
-             "selected_profiles":len(profiles),"processed_profiles":len(results),
-             "arguments":vars(args),"models":results}
-    core.atomic_json(root/"summary.json",summary)
-    with (root/"overview.csv").open("w",newline="",encoding="utf-8-sig") as f:
-        writer=csv.DictWriter(f,fieldnames=model_dashboard.OVERVIEW_FIELDS)
-        writer.writeheader()
-        writer.writerows(model_dashboard.overview_rows(results))
-    (root/"summary.md").write_text(model_dashboard.render_run_report(summary),encoding="utf-8")
+    write_batch_report(root, started, args, results, len(profiles), len(configured), status)
     progress.finish(f"Benchmark v2 завершён: {status} · отчёт {root}",
                     complete=not STOP.is_set() and len(results)==len(profiles))
     log(f"Отчёт: {root}")
