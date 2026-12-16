@@ -293,6 +293,13 @@ def extract_metrics(record):
             actual = _number(capacity.get("actual_input_tokens"))
             if actual is not None and actual > 0:
                 verified_context.append(actual)
+        for case in (suites.get("long_context") or {}).get("tiers", []):
+            if not isinstance(case, dict) or case.get("status") != "PASS":
+                continue
+            actual = _number(case.get("actual_input_tokens"))
+            low, high = _number(case.get("minimum_input_tokens")), _number(case.get("target_input_tokens"))
+            if actual is not None and low is not None and high is not None and 0 < low <= actual <= high:
+                verified_context.append(actual)
         context_verified = max(verified_context) if verified_context else None
     else:
         cases = result.get("cases") if isinstance(result.get("cases"), list) else []
@@ -335,6 +342,7 @@ STAGE_TITLES = {
     "kotlin_di": "Kotlin + DI", "text_4096": "Текстовый контекст 4K",
     "code_16384": "Анализ кода 16K", "logs": "Диагностика логов",
     "tool_calling": "Вызов инструментов", "vision": "Распознавание изображения",
+    "long_context": "Длинный контекст Kotlin 32–128K",
     "shutdown": "Остановка собственного сервера",
 }
 STATUS_TITLES = {
@@ -350,6 +358,8 @@ STATUS_TITLES = {
     "UNAVAILABLE": "Недоступно", "NOT_RUN": "Не запускалось", "NOT_REQUESTED": "Не запрошено",
     "NA": "Неприменимо", "NA_CONTEXT_LIMIT": "Недостаточный настроенный контекст",
     "SKIPPED_BUDGET": "Пропущен: исчерпан бюджет", "SKIPPED": "Пропущен",
+    "UNDER_TARGET": "Меньше целевого объёма", "OVER_TARGET": "Превышен целевой объём",
+    "UNVERIFIED_USAGE": "API не подтвердил токены", "UNVERIFIED_COMPLETION": "Завершение не подтверждено",
     "CANCELLED": "Отменён", "cancelled": "Отменён", "running": "Выполняется",
 }
 
@@ -498,6 +508,18 @@ def render_model_report(model):
                 details.append("Статус компиляции: " + status_ru(suite["compile_status"]))
         if details:
             lines.append("- " + STAGE_TITLES.get(stage, stage) + ": " + _md("; ".join(details)))
+    long_context = suites.get("long_context") or {}
+    if long_context.get("tiers"):
+        lines.extend(["", "## Длинный контекст — синтетический Kotlin", "",
+                      "Резерв ответа и шаблона: " + str(long_context.get("reserve_tokens", "—")),
+                      "", "| Уровень | Цель входа | Фактически по API | Проверки | Статус | Секунды |",
+                      "|---|---:|---:|---:|---|---:|"])
+        for case in long_context["tiers"]:
+            lines.append(f"| {case.get('target_context', 0) // 1024}K | {_fmt(case.get('target_input_tokens'), 0)} | "
+                         f"{_fmt(case.get('actual_input_tokens'), 0)} | "
+                         f"{case.get('passed', '—')}/{case.get('total', '—')} | "
+                         f"{_md(status_ru(case.get('status')))} | {_fmt(case.get('elapsed_s'))} |")
+        lines.append("Успех означает правильный ответ на синтетическом проекте в измеренном диапазоне входных токенов; не подтверждает весь физический контекст или качество на реальном репозитории.")
     lines.extend(["", "## MTP / speculative decoding", ""])
     mtp = model.get("mtp") or {}
     lines.append("- Признаки настройки MTP: " + _md(", ".join(mtp.get("configuration_sources") or []) or "не обнаружены"))
