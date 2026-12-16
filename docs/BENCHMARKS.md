@@ -72,3 +72,7 @@ Reports are stored locally under:
 - `models/<profile>/kotlin_di/` — generated answer, parsed files, Gradle log and optional runtime log
 
 The original single-instance tests remain available for quick manual checks. Benchmark v2 does not replace or delete existing reports.
+
+## Measured long-context ladder
+
+Optional Benchmark v2 flag `--long-context-max` accepts 0, 32768, 65536, 98304 or 131072. The synthetic Kotlin workload checks seven facts and call-chain relationships. A passing tier requires API-reported input usage within 90–100% of the target (tier minus 2048 tokens), a completed answer and correct strict JSON. Unverified usage or completion stops escalation. This does not prove full physical context capacity or real repository quality. Hardware acceptance is pending.
