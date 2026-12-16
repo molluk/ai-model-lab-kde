@@ -126,3 +126,5 @@ features/changes in the corresponding ZIP, not claims about original commit date
 - Include simple state/stop actions, startup scripts and an installation README.
 
 - EXP-10b: native STRATA executable identity from Control-owned process tree, SHA-256 before/after benchmark and conservative comparison of native experimental settings. Live acceptance pending.
+
+- EXP-10c: rotating full experiment rounds (1–5), completed-sample median/min/max/sample SD, conservative cross-run quality dominance and GUI round progress. Unit/Qt/GPU acceptance pending.
