@@ -112,7 +112,7 @@ def load_records(reports_root, limit=300):
             finished = detail.get("finished_at") or model.get("finished_at") or global_data.get("finished_at")
             records.append({
                 "alias": alias,
-                "name": str(detail.get("name") or model.get("name") or alias) + (" · Эксперимент" if detail.get("experiment") else ""),
+                "name": str(detail.get("name") or model.get("name") or alias) + (" · " + str(detail["queue_variant"]) if detail.get("queue_variant") else " · Эксперимент" if detail.get("experiment") else ""),
                 "experimental": bool(detail.get("experiment")),
                 "kind": "benchmark_v2",
                 "status": str(detail.get("status") or model.get("status") or "unknown"),
@@ -534,8 +534,8 @@ def overview_rows(models):
         suites = model.get("suites") or {}
         row = model_report_values(model)
         row.update({k: model.get(k) for k in ("alias", "name", "status", "startup_s")})
-        if model.get("experiment"):
-            row["name"] = str(row.get("name") or row.get("alias")) + " · Эксперимент"
+        if model.get("queue_variant") or model.get("experiment"):
+            row["name"] = str(row.get("name") or row.get("alias")) + " · " + str(model.get("queue_variant") or "Эксперимент")
         row.update({k: (suites.get(k) or {}).get("status") for k in STAGE_TITLES
                     if k in OVERVIEW_FIELDS})
         yield {k: row.get(k) for k in OVERVIEW_FIELDS}
