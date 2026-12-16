@@ -1,5 +1,8 @@
 """Conservative, read-only comparison of Benchmark v2 quality evidence."""
 
+import math
+import statistics
+
 SCORED = ('code_16384', 'logs', 'qa_logic_instructions', 'text_4096', 'tool_calling')
 CONCLUSIVE_KOTLIN = {'PASS', 'RUNTIME_FAILED'}
 PROFILE_IDENTITY = ('path', 'match', 'mmproj', 'gpu', 'backend', 'sampling',
@@ -200,3 +203,94 @@ def rank_queue(items, *, completed):
     result['status'] = 'candidate_for_retest'
     result['candidate'] = winner
     return result
+
+
+def repeated_metrics(rows):
+    """Describe measured samples, not confidence intervals or extrapolations."""
+    output = {}
+    for key in ('generation_tps', 'prompt_tps', 'vram_peak_mib', 'ram_peak_gib',
+                'temperature_peak_c', 'power_avg_w', 'verified_context_tokens'):
+        values = [row.get(key) for row in rows]
+        values = [v for v in values if type(v) in (int, float) and math.isfinite(v) and v >= 0]
+        output[key] = {'n': len(values), 'expected': len(rows),
+                       'median': statistics.median(values) if values else None,
+                       'min': min(values) if values else None,
+                       'max': max(values) if values else None,
+                       'stdev': statistics.stdev(values) if len(values) > 1 else None}
+    return output
+
+
+def rank_repeated(items, *, completed, repeats, names):
+    """Conservative cross-run dominance. All comparisons must be conclusive."""
+    groups = {name: [] for name in names}
+    output = {'schema_version': 1, 'policy': 'repeated_quality_pareto_v1',
+              'status': 'insufficient_evidence', 'fronts': [], 'candidate': None,
+              'pairs': [], 'reasons': [], 'variants': {}}
+    for name, summary, metrics in items:
+        if name not in groups:
+            output['reasons'].append('unknown_variant')
+            continue
+        groups[name].append((summary, metrics))
+    def record(summary):
+        return {'kind': 'benchmark_v2', 'alias': summary.get('alias'),
+                'status': summary.get('status'), 'summary': summary}
+    def all_pass(summary):
+        suites = _dict(summary.get('suites'))
+        return (all(_dict(suites.get(k)).get('status') == 'PASS' for k in ('kotlin_di', *SCORED))
+                and _dict(suites.get('vision')).get('status') in (None, 'NA', 'NOT_REQUESTED', 'PASS')
+                and _dict(suites.get('long_context')).get('status') in (None, 'NOT_REQUESTED', 'PASS'))
+    for name, runs in groups.items():
+        records = [record(s) for s, _ in runs]
+        verdicts = [compare(a, b) for i, a in enumerate(records) for b in records[i+1:]]
+        for verdict in verdicts:
+            if verdict['verdict'] == 'not_comparable':
+                output['reasons'].extend(verdict['reasons'])
+        output['variants'][name] = {
+            'runs': len(runs), 'expected': repeats,
+            'quality_passes': sum(all_pass(s) for s, _ in runs),
+            'quality_consistent': (len(runs) == repeats and all(v['verdict'] == 'equal_quality' for v in verdicts)),
+            'metrics': repeated_metrics([m for _, m in runs])}
+    if not completed or repeats < 2 or len(groups) < 2 or any(len(g) != repeats for g in groups.values()):
+        output['reasons'].append('incomplete_repetitions')
+    if output['reasons']:
+        output['reasons'] = list(dict.fromkeys(output['reasons']))
+        return output
+    dominates = {name: set() for name in groups}
+    for i, a in enumerate(names):
+        for b in names[i+1:]:
+            verdicts = [compare(record(x), record(y)) for x, _ in groups[a] for y, _ in groups[b]]
+            values = [v['verdict'] for v in verdicts]
+            for v in verdicts:
+                if v['verdict'] == 'not_comparable':
+                    output['reasons'].extend(v['reasons'])
+            counts = {v: values.count(v) for v in sorted(set(values))}
+            output['pairs'].append({'a': a, 'b': b, 'verdict_counts': counts})
+            # Strict in every cross-pair; a single lucky run cannot dominate.
+            if all(v == 'a_quality' for v in values):
+                dominates[a].add(b)
+            elif all(v == 'b_quality' for v in values):
+                dominates[b].add(a)
+    if output['reasons']:
+        output['reasons'] = list(dict.fromkeys(output['reasons']))
+        return output
+    remaining = set(names)
+    while remaining:
+        dominated = set().union(*(dominates[n] & remaining for n in remaining))
+        front = [n for n in names if n in remaining and n not in dominated]
+        if not front:
+            output['fronts'] = []
+            output['reasons'] = ['inconsistent_comparison']
+            return output
+        output['fronts'].append(front)
+        remaining.difference_update(front)
+    if len(output['fronts'][0]) != 1:
+        output['status'] = 'tied_or_tradeoff'
+        return output
+    winner = output['fronts'][0][0]
+    evidence = output['variants'][winner]
+    if evidence['quality_passes'] != repeats or not evidence['quality_consistent']:
+        output['status'] = 'quality_leader_with_failures'
+        return output
+    output['status'] = 'stable_quality_candidate'
+    output['candidate'] = winner
+    return output
