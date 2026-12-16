@@ -1,11 +1,15 @@
 # Аудит feature-веток
 
-Состояние перед интеграцией: dev 6c0d2e6.
+Аудит 16.12.2026 после PR #14: редизайн в dev, остальные ранее интегрированные ветки не имеют уникальных коммитов. Windows-порт остаётся отдельной задачей.
 
 | Ветка | Уникальные коммиты до интеграции | Решение |
 |---|---:|---|
 | feature/strata-backend | 0 | Уже в dev |
-| feature/unlimited-svg-tool | 1 | Перенос поверх актуального dev, сохранение истории через merge-parent |
+| feature/unlimited-svg-tool | 0 | Уже в dev; история сохранена |
+| feature/experiment-comparison | 0 | Уже в dev |
+| feature/experiment-editor-feedback | 0 | Уже в dev |
+| feature/named-experiment-library | 0 | Уже в dev |
+| feature/ui-redesign | 134 до PR #14 | Влита, сейчас 0 уникальных |
 | feature/windows-10-11-support | 4 | Сохранена для отдельной актуализации |
 | main | 0 | Стабильная ветка не изменяется |
 
@@ -13,6 +17,6 @@ Unlimited-SVG: оригинал 2bb596f, адаптация 538802e, локал�
 
 ## Windows
 
-Ветка 49f775b содержит инфраструктуру PyInstaller/PowerShell, platform_paths (LocalAppData), platform_lock (flock/msvcrt), platform_process (psutil-проверка PID, времени создания, exe и argv), базовые тесты и отдельный workflow. Это не готовый Windows-релиз. До аудита отставала на 128 коммитов от dev. Не заменять актуальные core.py/multi.py старыми версиями: в dev появились STRATA runtime, менеджеры backend, Skills/agents, процессы, изоляция и другие изменения. 
+Ветка 49f775b содержит инфраструктуру PyInstaller/PowerShell, platform_paths (LocalAppData), platform_lock (flock/msvcrt), platform_process (psutil-проверка PID, времени создания, exe и argv), базовые тесты и отдельный workflow. Это не готовый Windows-релиз. По сравнению с dev после PR #14 отставала на 407 коммитов. Старая схема путей несовместима с XDG-миграцией. Не заменять актуальные core.py/multi.py старыми версиями: в dev появились STRATA runtime, менеджеры backend, Skills/agents, процессы, изоляция и другие изменения. 
 
 Порядок актуализации: перенести независимые platform-модули и тесты на свежую базу dev; адаптировать пути ресурсов/пользовательских данных и процессные блокировки; перенести ownership для Windows без ослабления Linux-проверок; отдельно проверить shell/MCP/Skills и переносимые пакеты (POSIX-флаги, chmod, flock); собрать GUI на Windows 10/11 и проверить реальный llama-server, GPU, запуск/остановку, отчеты. Windows CI не переносить/не запускать автоматически. До проверки ветку не удалять. Не объявлять полноценную поддержку Windows по факту создания exe.
