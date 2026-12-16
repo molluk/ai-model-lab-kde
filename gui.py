@@ -2,6 +2,7 @@
 """AI Model Lab KDE — Qt6 frontend for standalone local AI laboratory."""
 from __future__ import annotations
 import json
+import copy
 import math
 import os
 import codecs
@@ -8194,7 +8195,7 @@ class Window(QMainWindow):
         item = self.experiment_model_item(alias)
         if (not profile or draft['base'] != experiments.fingerprint(profile) or item is None
                 or self._experiment_drafts.get(alias) != existing
-                or self.experiment_busy()
+                or self.experiment_busy() or self._experiment_save_pending or self._selection_transfer_pending
                 or (not mark_for_run and self.benchmark_experiment_alias() != alias)):
             QMessageBox.warning(self, 'Benchmark v2', T('Состояние изменилось. Повтори перенос.'))
             return False
@@ -8270,14 +8271,15 @@ class Window(QMainWindow):
             'invalid': T('Проверь экспериментальные параметры'),
         }
         message = labels[status] + (' · ' + reason if reason else '')
+        if guard and status == 'modified':
+            changes = experiments.parse_fields(profile, draft['fields'])
+            candidate = experiments.apply(profile, changes) if changes else copy.deepcopy(profile)
+            context = candidate.get('context')
+            if type(guard.get('context_tier')) is not int or guard['context_tier'] < context:
+                message += ' · ' + T('Контекст не подтверждён EXP-09')
         self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' + message)
         self.experiment_label.setToolTip(reason)
         self.experiment_clear_button.setEnabled(draft is not None)
-        if guard and status == 'modified':
-            context = (experiments.apply(profile, experiments.parse_fields(profile, draft['fields']))
-                       if experiments.parse_fields(profile, draft['fields']) else profile).get('context')
-            if type(guard.get('context_tier')) is not int or guard['context_tier'] < context:
-                message += ' · ' + T('Контекст не подтверждён EXP-09')
         self.experiment_save_button.setEnabled(status == 'modified' and not self._experiment_save_pending)
         self.experiment_variant_save.setEnabled(status == 'modified' and not self._experiment_save_pending)
 
@@ -9092,7 +9094,8 @@ class Window(QMainWindow):
         is_queue = (len(files) == 1 and files[0].name == 'summary.json'
                     and files[0].parent.name.startswith('experiment_queue_'))
         self.restore_recommendation_button.setEnabled(
-            is_queue and not self._selection_transfer_pending and not self.experiment_busy())
+            is_queue and not self._selection_transfer_pending and not self._experiment_save_pending
+            and not self.experiment_busy())
 
     def refresh_reports(self):
         if not hasattr(self, 'reports'):
@@ -9173,7 +9176,9 @@ class Window(QMainWindow):
                                      ', '.join(check.get('reasons') or []) +
                                      '. ' + T('Черновик можно перенести, но сохранение будет заблокировано до повторной успешной проверки.'))
                 if check.get('context_status') == 'verified':
-                    context_note = T('Контекст подтверждён EXP-09: ') + str(check['context_tier']) + ' tokens.'
+                    context_note = (T('Контекст подтверждён EXP-09: ') + str(check['context_tier']) +
+                                    T(' токенов; фактический вход: ') +
+                                    str(check.get('verified_context_tokens') or '—') + T(' токенов.'))
                 else:
                     context_note = T('Контекст не подтверждён EXP-09; перед сохранением будет показано предупреждение.')
                 message = (T('Модель: ') + alias + '\n' + T('Рекомендованный вариант: ') +

@@ -5,7 +5,8 @@ import benchmark_experiments as ex
 
 class TransferTests(unittest.TestCase):
     def setUp(self):
-        self.profile = {'id': 'bonsai', 'context': 65536, 'batch': 1024, 'ubatch': 256}
+        self.profile = {'id': 'bonsai', 'path': '/models/bonsai.gguf',
+                        'context': 65536, 'batch': 1024, 'ubatch': 256}
         self.base = ex.fingerprint(self.profile)
         self.changes = {'context': 32768, 'ngl': 0}
         self.record = {'kind': 'benchmark_v2', 'alias': 'bonsai', 'summary': {
@@ -57,7 +58,6 @@ class TransferTests(unittest.TestCase):
 
 
     def _queue_fixture(self, context_tested=False):
-        import copy
         import experiment_comparison as comparison
         gpu = {'uuid': 'GPU-0123456789abcdef', 'used_mib': 1000, 'total_mib': 22000}
         names = ['Fast', 'Baseline']
@@ -93,8 +93,9 @@ class TransferTests(unittest.TestCase):
                 }
                 if context_tested:
                     summary['suites']['long_context'] = {'status': 'PASS', 'tiers': [{
-                        'target_context': 32768, 'actual_input_tokens': 30000,
-                        'minimum_input_tokens': 27648, 'status': 'PASS', 'passed': 7,
+                        'target_context': 32768, 'target_input_tokens': 30720,
+                        'actual_input_tokens': 30000, 'minimum_input_tokens': 27648,
+                        'status': 'PASS', 'passed': 7,
                         'total': 7, 'prompt_sha256': 'fixture'}]}
                 item = {'name': name, 'base': self.base, 'changes': changes,
                         'round': round_number, 'status': 'completed',

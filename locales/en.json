@@ -1377,6 +1377,8 @@
     "Модель: ": "Model: ",
     "Рекомендованный вариант: ": "Recommended variant: ",
     "Контекст: ": "Context: ",
-    "Перенести параметры в экспериментальные настройки? Основной профиль не изменится.": "Transfer parameters to experimental settings? The main profile will not change."
+    "Перенести параметры в экспериментальные настройки? Основной профиль не изменится.": "Transfer parameters to experimental settings? The main profile will not change.",
+    "Недостаточно VRAM или невозможно подтвердить устройство: ": "Insufficient VRAM or unable to verify the device: ",
+    " токенов; фактический вход: ": " tokens; measured input: "
   }
 }

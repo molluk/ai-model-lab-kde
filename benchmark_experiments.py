@@ -2,7 +2,6 @@
 import copy
 import hashlib
 import json
-import math
 import os
 import re
 import shlex
@@ -228,7 +227,7 @@ def selection_resource_preflight(profile, draft, snapshot):
               'context_status': 'not_tested', 'context_tier': None,
               'configured_context': None, 'verified_context_tokens': None}
     guard = draft.get('selection_guard') if isinstance(draft, dict) else None
-    if not isinstance(guard, dict):
+    if not isinstance(guard, dict) or guard.get('kind') != 'exp10d':
         result['reasons'].append('missing_selection_guard')
         return result
     try:
@@ -274,7 +273,7 @@ def selection_resource_preflight(profile, draft, snapshot):
             return result
         result['status'] = 'ready'
         return result
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, AttributeError):
         result['reasons'].append('invalid_selection_draft')
         return result
 
@@ -283,10 +282,22 @@ def _safe_report_path(value, root, *, directory=False):
     target = Path(value).expanduser()
     if not target.is_absolute():
         target = root / target
-    if target.is_symlink():
-        raise ValueError('Report path must not be a symlink')
+    absolute = target.absolute()
+    try:
+        relative = absolute.relative_to(root)
+    except ValueError as exc:
+        raise ValueError('Report path is outside the reports directory') from exc
+    cursor = root
+    for part in relative.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError('Report path must not traverse symlinks')
     resolved = target.resolve(strict=True)
-    if os.path.commonpath((str(root), str(resolved))) != str(root):
+    try:
+        common = os.path.commonpath((str(root), str(resolved)))
+    except ValueError as exc:
+        raise ValueError('Report path is outside the reports directory') from exc
+    if common != str(root):
         raise ValueError('Report path is outside the reports directory')
     if directory and not resolved.is_dir():
         raise ValueError('Expected a report directory')
@@ -326,7 +337,11 @@ def queue_selection_draft(profile, manifest, run_summaries):
             or ranking_saved.get('policy') != 'repeated_quality_pareto_v1'
             or ranking_saved.get('reasons')):
         raise ValueError('Queue has no verified EXP-10d recommendation')
-    names = list((ranking_saved.get('variants') or {}).keys())
+    saved_variants = ranking_saved.get('variants')
+    saved_selection_variants = selection.get('variants')
+    if not isinstance(saved_variants, dict) or not isinstance(saved_selection_variants, dict):
+        raise ValueError('Queue ranking is malformed')
+    names = list(saved_variants)
     items = manifest.get('items')
     if (len(names) < 2 or not isinstance(items, list)
             or len(items) != len(names) * repeats
@@ -393,7 +408,8 @@ def queue_selection_draft(profile, manifest, run_summaries):
             actual = field_value(snapshot, key)
             if type(actual) is not type(value) or actual != value:
                 raise ValueError('Recommended run parameters do not match its overrides')
-        long_context = _dict(summary.get('suites')).get('long_context')
+        suites = summary.get('suites') if isinstance(summary.get('suites'), dict) else {}
+        long_context = suites.get('long_context')
         tiers = long_context.get('tiers') if isinstance(long_context, dict) else None
         if not isinstance(tiers, list) or not tiers:
             context_tiers.append(None)
@@ -441,6 +457,8 @@ def load_queue_recommendation(report_path, reports_root, profiles):
     """Load a queue and all its individual reports without following symlinks."""
     root = Path(reports_root).expanduser().resolve(strict=True)
     selected = Path(report_path).expanduser()
+    if selected.is_symlink():
+        raise ValueError('Report path must not be a symlink')
     if selected.is_dir():
         selected = selected / 'summary.json'
     queue_summary = _safe_report_path(selected, root)
@@ -465,7 +483,7 @@ def load_queue_recommendation(report_path, reports_root, profiles):
         queue_reference = summary.get('queue_report')
         if not isinstance(queue_reference, str):
             raise ValueError('Individual report is not linked to this queue')
-        referenced = Path(queue_reference).expanduser().resolve(strict=True)
+        referenced = _safe_report_path(queue_reference, root, directory=True)
         if referenced != queue_dir:
             raise ValueError('Individual report belongs to another queue')
         summaries.append(summary)
