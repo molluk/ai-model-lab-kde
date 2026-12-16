@@ -381,6 +381,29 @@ Ask before running binaries or modifying devices; do not disclose proprietary ma
 """),
 }
 
+STUDIO_SKILLS["studio-model-config-selection"] = (
+    "Evaluate local model configurations by programming quality, repeatability, VRAM headroom and measured speed.",
+    """Use Benchmark v2 queues for one saved model at a time. Include the unchanged baseline and
+distinct, named variants; keep backend, weights, quantization, prompts, sampling and host fixed.
+Use at least two complete rounds (prefer three), rotating variant order. Stop if a runtime cannot
+be positively released. Inspect individual reports, backend identity, all quality suites and raw
+telemetry; do not trust a queue label or aggregate alone.
+
+Quality is the hard gate: require stable PASS across every repetition before considering speed.
+Treat equal or conflicting quality as a tie until the documented EXP-10d selection rules resolve
+it. Compare like-for-like wall throughput only. Check the exact GPU UUID, measured additional
+VRAM demand and configured reserve; missing telemetry means no safe recommendation. Verify
+context only to the largest successful EXP-09 tier, not the profile's advertised context.
+
+Transfer a verified queue recommendation through Reports → Transfer recommendation to Tests.
+Do not edit its parameters after transfer: the guarded draft must match the tested fingerprint.
+Never write models.json directly, bypass a failed resource preflight, stop unrelated workloads,
+or start/restart a runtime on the user's behalf. Saving requires explicit user confirmation and
+a fresh resource check. If headroom is insufficient, stop competing workloads or rerun the queue.
+Record unverified context, failed runs and manual acceptance separately; never invent measurements.
+"""),
+)
+
 HR_CONTRIBUTION_RULE = (
     "Правило оценки инженерного вклада (AI-assisted engineering): использование ИИ не обнуляет опыт пользователя. "
     "Учитывай постановку задач, декомпозицию, технические решения, проектирование, анализ ошибок, code review, "
@@ -677,18 +700,22 @@ STUDIO_ROLES = (
 BUILTIN_STUDIO_ASSIGNMENTS = {
     "generalist": ("studio-context-budget", "studio-implementation"),
     "developer": ("studio-implementation", "studio-context-budget", "studio-architecture"),
-    "tester": ("studio-test-design", "studio-log-diagnostics", "studio-performance"),
+    "tester": ("studio-test-design", "studio-log-diagnostics", "studio-performance",
+               "studio-model-config-selection"),
     "reviewer": ("studio-code-review", "studio-security-review", "studio-test-design"),
     "analyst": ("studio-requirements", "studio-research-evidence"),
     "architect": ("studio-architecture", "studio-planning", "studio-context-budget"),
     "writer": ("studio-documentation", "studio-knowledge"),
-    "researcher": ("studio-research-evidence", "studio-context-budget"),
+    "researcher": ("studio-research-evidence", "studio-context-budget",
+                   "studio-model-config-selection"),
 }
 STUDIO_EXTRA_ASSIGNMENTS = {
     "Инженер диагностики": ("studio-test-design", "studio-gradle-build", "studio-media-playback"),
-    "Инженер производительности": ("studio-agent-eval", "studio-media-playback"),
+    "Инженер производительности": ("studio-agent-eval", "studio-media-playback",
+                                     "studio-model-config-selection"),
     "Инженер знаний": ("studio-documentation", "studio-context-budget"),
-    "Инженер ИИ": ("studio-context-budget", "studio-research-evidence"),
+    "Инженер ИИ": ("studio-context-budget", "studio-research-evidence",
+                    "studio-model-config-selection"),
 }
 STUDIO_ROLES = tuple((name, desc, instructions, tuple(dict.fromkeys(
     (*skills, *STUDIO_EXTRA_ASSIGNMENTS.get(name, ())))))

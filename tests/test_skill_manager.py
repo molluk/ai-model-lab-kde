@@ -98,6 +98,16 @@ class SkillManagerTests(unittest.TestCase):
         sources[0]["repo"] = "changed"
         self.assertNotEqual(sm.curated_sources()[0]["repo"], "changed")
 
+    def test_model_config_selection_skill_is_assigned_and_quality_first(self):
+        skill = sm.studio_skill_text("studio-model-config-selection")
+        self.assertIn("Quality is the hard gate", skill)
+        self.assertIn("Never write models.json directly", skill)
+        self.assertIn("EXP-09", skill)
+        self.assertIn("studio-model-config-selection", sm.STUDIO_EXTRA_ASSIGNMENTS["Инженер производительности"])
+        self.assertIn("studio-model-config-selection", sm.STUDIO_EXTRA_ASSIGNMENTS["Инженер ИИ"])
+        self.assertIn("studio-model-config-selection", sm.BUILTIN_STUDIO_ASSIGNMENTS["tester"])
+        self.assertIn("studio-model-config-selection", sm.BUILTIN_STUDIO_ASSIGNMENTS["researcher"])
+
     def test_studio_bundle_has_only_markdown(self):
         import base64
         import io
