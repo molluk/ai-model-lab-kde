@@ -1,6 +1,6 @@
 import copy
 import unittest
-from experiment_comparison import compare, SCORED
+from experiment_comparison import compare, rank_queue, SCORED
 
 
 def record():
@@ -92,6 +92,65 @@ class ComparisonTests(unittest.TestCase):
     def test_missing_suite(self):
         del self.b['summary']['suites']['code_16384']
         self.assertEqual(compare(self.a, self.b)['verdict'], 'not_comparable')
+
+
+class QueueRankingTests(unittest.TestCase):
+    def items(self, *records):
+        return [(str(i), dict(r['summary'], alias=r['alias']))
+                for i, r in enumerate(records)]
+
+    def test_quality_dominates_even_if_slower(self):
+        a, b = record(), record()
+        a['summary']['suites']['logs'].update(status='FAIL', passed=2)
+        a['summary']['suites']['speed'] = {'generation_tps': 100}
+        b['summary']['suites']['speed'] = {'generation_tps': 1}
+        ranking = rank_queue(self.items(a, b), completed=True)
+        self.assertEqual(ranking['fronts'], [['1'], ['0']])
+        self.assertEqual(ranking['candidate'], '1')
+        self.assertEqual(ranking['status'], 'candidate_for_retest')
+
+    def test_tradeoff_and_equal_quality_stay_tied(self):
+        a, b = record(), record()
+        self.assertEqual(rank_queue(self.items(a, b), completed=True)['fronts'], [['0', '1']])
+        a['summary']['suites']['logs'].update(status='FAIL', passed=2)
+        b['summary']['suites']['code_16384'].update(status='FAIL', passed=2)
+        ranking = rank_queue(self.items(a, b), completed=True)
+        self.assertEqual(ranking['status'], 'tied_or_tradeoff')
+        self.assertIsNone(ranking['candidate'])
+
+    def test_partial_queue_and_unknown_backend_never_rank(self):
+        a, b = record(), record()
+        self.assertEqual(rank_queue(self.items(a, b), completed=False)['fronts'], [])
+        for r in (a, b):
+            r['summary']['backend']['version'] = 'STRATA CLI (see runtime log)'
+        ranking = rank_queue(self.items(a, b), completed=True)
+        self.assertIn('missing_backend', ranking['reasons'])
+        self.assertEqual(ranking['fronts'], [])
+        self.assertIsNone(ranking['candidate'])
+
+    def test_unique_leader_with_failures_is_not_candidate(self):
+        a, b = record(), record()
+        a['summary']['suites']['logs'].update(status='FAIL', passed=1)
+        b['summary']['suites']['logs'].update(status='FAIL', passed=2)
+        ranking = rank_queue(self.items(a, b), completed=True)
+        self.assertEqual(ranking['fronts'], [['1'], ['0']])
+        self.assertEqual(ranking['status'], 'quality_leader_with_failures')
+        self.assertIsNone(ranking['candidate'])
+
+    def test_multiple_quality_fronts(self):
+        a, b, c = record(), record(), record()
+        a['summary']['suites']['logs'].update(status='FAIL', passed=1)
+        b['summary']['suites']['logs'].update(status='FAIL', passed=2)
+        ranking = rank_queue(self.items(a, b, c), completed=True)
+        self.assertEqual(ranking['fronts'], [['2'], ['1'], ['0']])
+        self.assertEqual(ranking['candidate'], '2')
+
+    def test_one_incomparable_pair_blocks_whole_queue(self):
+        a, b, c = record(), record(), record()
+        c['summary']['comparison_conditions']['host'] = 'other'
+        ranking = rank_queue(self.items(a, b, c), completed=True)
+        self.assertIn('different_conditions', ranking['reasons'])
+        self.assertEqual(ranking['fronts'], [])
 
 
 if __name__ == '__main__':
