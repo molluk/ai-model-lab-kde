@@ -153,6 +153,13 @@ class TransferTests(unittest.TestCase):
                       ex.selection_resource_preflight(self.profile, draft,
                           dict(gpu, used_mib=21000))['reasons'])
 
+    def test_missing_gpu_telemetry_blocks_resource_preflight(self):
+        manifest, summaries, _ = self._queue_fixture()
+        draft = ex.queue_selection_draft(self.profile, manifest, summaries)
+        result = ex.selection_resource_preflight(self.profile, draft, None)
+        self.assertEqual(result['status'], 'blocked')
+        self.assertIn('gpu_telemetry_unavailable', result['reasons'])
+
     def test_edited_candidate_blocks_resource_preflight(self):
         manifest, summaries, gpu = self._queue_fixture()
         draft = ex.queue_selection_draft(self.profile, manifest, summaries)

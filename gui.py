@@ -8254,7 +8254,8 @@ class Window(QMainWindow):
 
     def update_experiment_feedback(self, alias, profile, draft):
         status, count, reason = experiments.inspect_draft(profile, draft)
-        guard = draft.get('selection_guard') if isinstance(draft, dict) else None
+        guard = (draft.get('selection_guard') if isinstance(draft, dict)
+                 and isinstance(draft.get('selection_guard'), dict) else None)
         if guard and status == 'modified':
             try:
                 changes = experiments.parse_fields(profile, draft['fields'])

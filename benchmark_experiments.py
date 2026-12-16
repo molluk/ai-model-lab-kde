@@ -343,7 +343,7 @@ def queue_selection_draft(profile, manifest, run_summaries):
         raise ValueError('Queue ranking is malformed')
     names = list(saved_variants)
     items = manifest.get('items')
-    if (len(names) < 2 or not isinstance(items, list)
+    if (len(names) < 2 or len(names) > MAX_QUEUE or not isinstance(items, list)
             or len(items) != len(names) * repeats
             or not isinstance(run_summaries, list) or len(run_summaries) != len(items)
             or any(not isinstance(item, dict) or item.get('status') != 'completed' for item in items)):
@@ -467,18 +467,24 @@ def load_queue_recommendation(report_path, reports_root, profiles):
     queue_dir = queue_summary.parent
     manifest = _read_report_json(queue_summary)
     alias = manifest.get('alias')
+    if not isinstance(profiles, list):
+        raise ValueError('Model profile list is unavailable')
     profile = next((row for row in profiles if isinstance(row, dict) and row.get('id') == alias), None)
     if not profile:
         raise ValueError('Model profile is no longer available')
     items = manifest.get('items')
     if not isinstance(items, list):
         raise ValueError('Queue report has no run list')
+    total_bytes = queue_summary.stat().st_size
     summaries = []
     for item in items:
         if not isinstance(item, dict) or not item.get('report_dir'):
             raise ValueError('Queue entry has no individual report')
         report_dir = _safe_report_path(item['report_dir'], root, directory=True)
         summary_path = _safe_report_path(report_dir / 'summary.json', root)
+        total_bytes += summary_path.stat().st_size
+        if total_bytes > 64 * 1024 * 1024:
+            raise ValueError('Combined queue reports exceed the 64 MiB inspection limit')
         summary = _read_report_json(summary_path)
         queue_reference = summary.get('queue_report')
         if not isinstance(queue_reference, str):
