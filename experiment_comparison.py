@@ -205,14 +205,14 @@ def rank_queue(items, *, completed):
     return result
 
 
-def repeated_metrics(rows):
+def repeated_metrics(rows, *, expected=None):
     """Describe measured samples, not confidence intervals or extrapolations."""
     output = {}
     for key in ('generation_tps', 'prompt_tps', 'vram_peak_mib', 'ram_peak_gib',
                 'temperature_peak_c', 'power_avg_w', 'verified_context_tokens'):
         values = [row.get(key) for row in rows]
         values = [v for v in values if type(v) in (int, float) and math.isfinite(v) and v >= 0]
-        output[key] = {'n': len(values), 'expected': len(rows),
+        output[key] = {'n': len(values), 'expected': len(rows) if expected is None else expected,
                        'median': statistics.median(values) if values else None,
                        'min': min(values) if values else None,
                        'max': max(values) if values else None,
@@ -239,18 +239,26 @@ def rank_repeated(items, *, completed, repeats, names):
         return (all(_dict(suites.get(k)).get('status') == 'PASS' for k in ('kotlin_di', *SCORED))
                 and _dict(suites.get('vision')).get('status') in (None, 'NA', 'NOT_REQUESTED', 'PASS')
                 and _dict(suites.get('long_context')).get('status') in (None, 'NOT_REQUESTED', 'PASS'))
+    if len(groups) != len(names):
+        output['reasons'].append('duplicate_variant')
     for name, runs in groups.items():
-        records = [record(s) for s, _ in runs]
+        successful = [(s, m) for s, m in runs if s.get('status') == 'completed']
+        records = [record(s) for s, _ in successful]
+        if runs and any(s.get('profile') != runs[0][0].get('profile') for s, _ in runs):
+            output['reasons'].append('variant_changed_between_rounds')
+        rounds = [s.get('queue_round') for s, _ in runs]
+        if any(x is not None for x in rounds) and (any(type(x) is not int or not 1 <= x <= repeats for x in rounds) or len(set(rounds)) != len(rounds)):
+            output['reasons'].append('invalid_round_identity')
         verdicts = [compare(a, b) for i, a in enumerate(records) for b in records[i+1:]]
         for verdict in verdicts:
             if verdict['verdict'] == 'not_comparable':
                 output['reasons'].extend(verdict['reasons'])
         output['variants'][name] = {
-            'runs': len(runs), 'expected': repeats,
-            'quality_passes': sum(all_pass(s) for s, _ in runs),
-            'quality_consistent': (len(runs) == repeats and all(v['verdict'] == 'equal_quality' for v in verdicts)),
-            'metrics': repeated_metrics([m for _, m in runs])}
-    if not completed or repeats < 2 or len(groups) < 2 or any(len(g) != repeats for g in groups.values()):
+            'runs': len(successful), 'attempted': len(runs), 'expected': repeats,
+            'quality_passes': sum(all_pass(s) for s, _ in successful),
+            'quality_consistent': (len(successful) == repeats and all(v['verdict'] == 'equal_quality' for v in verdicts)),
+            'metrics': repeated_metrics([m for _, m in successful], expected=repeats)}
+    if not completed or repeats < 2 or len(groups) < 2 or any(len(g) != repeats for g in groups.values()) or any(v['runs'] != repeats for v in output['variants'].values()):
         output['reasons'].append('incomplete_repetitions')
     if output['reasons']:
         output['reasons'] = list(dict.fromkeys(output['reasons']))
