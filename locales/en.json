@@ -1315,6 +1315,10 @@
     "Повтор конфигурации или имени": "Duplicate configuration or name",
     "Очередь вариантов: ": "Variant queue: ",
     "Останови все управляемые модели. Занятый порт или неподтверждённая остановка прервут очередь.": "Stop all managed models. An occupied port or unconfirmed shutdown will interrupt the queue.",
-    "Испытать подтверждённые варианты": "Benchmark confirmed variants"
+    "Испытать подтверждённые варианты": "Benchmark confirmed variants",
+    "Длинный контекст · Kotlin": "Long context · Kotlin",
+    "Не проверять": "Do not test",
+    "Проверяет все уровни до выбранного, с резервом 2048 токенов и измерением фактических токенов API. Учитывай общий бюджет профиля.": "Tests all tiers up to the selected level, reserves 2048 tokens and checks API-reported input usage. Consider the profile budget.",
+    "Проверяются все уровни до выбранного. При нехватке бюджета этапы будут пропущены.": "All tiers up to the selected level will be tested. Insufficient budget causes stages to be skipped."
   }
 }
