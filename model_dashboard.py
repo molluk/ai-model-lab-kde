@@ -418,6 +418,7 @@ def render_model_report(model):
     metrics = model_report_values(model)
     profile = model.get("profile") or {}
     backend = model.get("backend") or {}
+    engine = backend.get("engine_identity") or {}
     suites = model.get("suites") or {}
     durations = model.get("stage_durations_s") or {}
     hardware = model.get("hardware") or {}
@@ -432,6 +433,10 @@ def render_model_report(model):
         "- Backend (профиль): " + _md(backend.get("name") or profile.get("backend")),
         "- Версия бинарника профиля: " + _md(backend.get("version")),
         "- Бинарник профиля: " + _md(backend.get("server_bin")),
+        "- STRATA Engine SHA-256: " + _md(engine.get("sha256")),
+        "- STRATA Engine: " + _md(engine.get("path")),
+        "- STRATA Engine verification: " + _md(backend.get("engine_verified")),
+        "- STRATA Engine diagnostic: " + _md(backend.get("engine_identity_error")),
         "- GGUF: " + _md(profile.get("path") or profile.get("match")),
         "- GPU: " + _md(profile.get("gpu")),
     ]
