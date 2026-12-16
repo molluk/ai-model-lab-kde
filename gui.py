@@ -41,6 +41,7 @@ except ImportError:
 
 import core
 import ui_monitor
+import telemetry_history
 import ui_routes
 import ui_overview
 import ui_model_view
@@ -396,16 +397,21 @@ class TelemetryPlot(QWidget):
         "ram_gib": ("RAM", "GiB"),
         "power_w": ("Мощность", "W"),
         "temperature_c": ("Температура", "°C"),
+        "cpu_percent": ("CPU", "%"), "cpu_mhz": ("CPU", "MHz"),
+        "cpu_temp": ("CPU", "°C"), "swap_gib": ("Swap", "GiB"),
+        "gpu_temp": ("GPU", "°C"),
     }
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.samples = []
         self._selected_metric = "gpu_percent"
+        self.gap_seconds = None
         self.setMinimumSize(420, 210)
 
-    def set_samples(self, samples, metric=None):
+    def set_samples(self, samples, metric=None, *, gap_seconds=None):
         self.samples = list(samples or [])
+        self.gap_seconds = gap_seconds
         if metric in self.METRICS:
             self._selected_metric = metric
         self.update()
@@ -466,8 +472,9 @@ class TelemetryPlot(QWidget):
             y = bottom - (value - low) / (high - low) * (bottom - top)
             points.append((int(x), int(y)))
         painter.setPen(QPen(QColor(theme_color('#69b6ff')), 2))
-        for first, second in zip(points, points[1:]):
-            painter.drawLine(first[0], first[1], second[0], second[1])
+        for i, (first, second) in enumerate(zip(points, points[1:])):
+            if self.gap_seconds is None or values[i+1][0] - values[i][0] <= self.gap_seconds:
+                painter.drawLine(first[0], first[1], second[0], second[1])
         painter.setBrush(QColor(theme_color('#69b6ff')))
         for x, y in (points[0], points[-1]):
             painter.drawEllipse(x - 3, y - 3, 6, 6)
@@ -477,6 +484,168 @@ class TelemetryPlot(QWidget):
         painter.setPen(QColor(theme_color('#e9f0fb')))
         painter.drawText(right - 145, 23, f"последнее: {values[-1][1]:.2f} {unit}")
 
+
+
+class ResourceHistoryDialog(QDialog):
+    """Archive queries and exports run in a single-flight worker, never in Qt."""
+    def __init__(self, parent, archive):
+        super().__init__(parent)
+        self.archive = archive
+        self.report = None
+        self.bounds = None
+        self.operation = None
+        self.poller = ui_monitor.SnapshotPoller(lambda fn, *args: fn(*args))
+        self.setWindowTitle(T('История ресурсов'))
+        self.resize(820, 520)
+        layout = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        self.period = QComboBox()
+        for label, seconds in (('1 h',3600), ('6 h',21600), ('24 h',86400), ('7 d',604800)):
+            self.period.addItem(label, seconds)
+        controls.addWidget(self.period)
+        self.metric_select = QComboBox()
+        for key, label in (('cpu_percent','CPU %'), ('cpu_mhz','CPU MHz'), ('cpu_temp','CPU °C'),
+                           ('ram_gib','RAM GiB'), ('swap_gib','Swap GiB'), ('gpu_percent','GPU %'),
+                           ('vram_mib','VRAM MiB'), ('gpu_temp','GPU °C'), ('power_w','GPU W')):
+            self.metric_select.addItem(label, key)
+        controls.addWidget(self.metric_select, 1)
+        self.device = QComboBox()
+        self.device.addItem('GPU 0', 0)
+        controls.addWidget(self.device)
+        self.reload = btn(T('↻ Обновить'), self.load_series)
+        controls.addWidget(self.reload)
+        layout.addLayout(controls)
+        self.plot = TelemetryPlot()
+        layout.addWidget(self.plot, 1)
+        self.details = QLabel('—')
+        self.details.setWordWrap(True)
+        self.details.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.details)
+        self.note = QLabel(T('Средние значения по временным корзинам. Пропуски не заполняются. CSV содержит исходные замеры всех ресурсов за выбранный период.'))
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        buttons = QHBoxLayout()
+        self.export_button = btn(T('Экспорт CSV'), self.export_csv)
+        self.export_button.setEnabled(False)
+        buttons.addWidget(self.export_button)
+        buttons.addStretch()
+        buttons.addWidget(btn(T('Закрыть'), self.close))
+        layout.addLayout(buttons)
+        self.metric_select.currentIndexChanged.connect(self.selection_changed)
+        self.period.currentIndexChanged.connect(self.selection_changed)
+        self.device.currentIndexChanged.connect(self.selection_changed)
+        self.timer = QTimer(self)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self.take_result)
+        self.selection_changed()
+
+    def set_report(self, path):
+        self.report = path
+        old = self.period.blockSignals(True)
+        report_index = self.period.findData(-1)
+        if report_index >= 0:
+            self.period.removeItem(report_index)
+        if path is not None:
+            self.period.addItem(T('Время отчёта'), -1)
+            self.period.setCurrentIndex(self.period.findData(-1))
+        self.period.blockSignals(old)
+        self.bounds = None
+        self.export_button.setEnabled(False)
+
+    def selection_changed(self, *_):
+        self.bounds = None
+        self.export_button.setEnabled(False)
+        self.device.setEnabled(not self.poller.pending and telemetry_history.METRICS[self.metric_select.currentData()][0] == 'gpu')
+        if not self.poller.pending:
+            self.plot.set_samples([], self.metric_select.currentData())
+            self.details.setText(T('Выбери параметры и обнови историю.'))
+
+    def busy(self, value):
+        self.period.setEnabled(not value)
+        self.metric_select.setEnabled(not value)
+        self.device.setEnabled(not value and telemetry_history.METRICS[self.metric_select.currentData()][0] == 'gpu')
+        self.reload.setEnabled(not value)
+        self.export_button.setEnabled(not value and self.bounds is not None)
+
+    def load_series(self):
+        if self.poller.pending:
+            return
+        metric = self.metric_select.currentData()
+        device = self.device.currentData()
+        period = self.period.currentData()
+        report = self.report
+        self.bounds = None
+        def query():
+            if period == -1:
+                start, end = telemetry_history.report_range(report)
+            else:
+                end = int(time.time()) + 1
+                start = end - period
+            return self.archive.series(metric, device, start, end)
+        if self.poller.request(query):
+            self.operation = 'read'
+            self.busy(True)
+            self.status.setText(T('Чтение истории…'))
+            self.timer.start()
+
+    def export_csv(self):
+        if self.bounds is None or self.poller.pending:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, T('Экспорт CSV'),
+                    str(Path.home() / ('ai-lab-telemetry-' + time.strftime('%Y%m%d-%H%M%S') + '.csv')), 'CSV (*.csv)')
+        if not path:
+            return
+        if not path.lower().endswith('.csv'):
+            path += '.csv'
+        if self.poller.request(self.archive.export_csv, path, *self.bounds):
+            self.operation = 'export'
+            self.busy(True)
+            self.status.setText(T('Экспорт истории…'))
+            self.timer.start()
+
+    def take_result(self):
+        outcome = self.poller.take()
+        if outcome is None:
+            return
+        self.timer.stop()
+        operation, self.operation = self.operation, None
+        if outcome['error']:
+            self.status.setText(outcome['error'])
+            self.busy(False)
+            return
+        data = outcome['data']
+        if operation == 'export':
+            self.status.setText(T('Экспортировано записей: ') + str(data))
+        else:
+            selected = self.device.currentData()
+            devices = sorted(set(data['devices']) | {selected})
+            old = self.device.blockSignals(True)
+            self.device.clear()
+            for index in devices:
+                self.device.addItem(f'GPU {index}', index)
+            self.device.setCurrentIndex(self.device.findData(selected))
+            self.device.blockSignals(old)
+            self.bounds = (data['start'], data['end'])
+            self.plot.set_samples(data['samples'], data['metric'], gap_seconds=data['width'] * 1.5)
+            def fmt(value):
+                return '—' if value is None else f'{value:.2f}'
+            period = ' — '.join(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t)) for t in self.bounds)
+            self.details.setText(period + '\\n' + f"n={data['count']} · min={fmt(data['min'])} · mean={fmt(data['mean'])} · max={fmt(data['max'])}")
+            self.status.setText('; '.join(f'{k}: {v}' for k,v in data['errors'].items()) or
+                                T('История загружена.'))
+        self.busy(False)
+
+    def closeEvent(self, event):
+        if self.poller.pending:
+            # Do not discard an export result or allow a second concurrent query.
+            event.ignore()
+            return
+        self.timer.stop()
+        event.accept()
 
 
 FOLDER_ROLE = int(Qt.ItemDataRole.UserRole) + 1
@@ -4179,10 +4348,12 @@ class Window(QMainWindow):
         self._process_usage_error = None
         self._process_sample_at = None
         self._monitor = ui_monitor.SnapshotPoller(ui_monitor.collect_runtime_snapshot)
+        self._telemetry_archive = telemetry_history.Archive(core.DATA / 'telemetry' / 'history.sqlite3')
+        self._history_dialog = None
         self._resource_channels = {
-            'gpus': ui_monitor.MonitorChannel(core.all_gpu_metrics),
-            'ram': ui_monitor.MonitorChannel(core.ram_metrics),
-            'cpu': ui_monitor.MonitorChannel(ui_monitor.CpuSampler(), interval=3),
+            'gpus': ui_monitor.MonitorChannel(self._telemetry_archive.wrap('gpus', core.all_gpu_metrics)),
+            'ram': ui_monitor.MonitorChannel(self._telemetry_archive.wrap('ram', core.ram_metrics)),
+            'cpu': ui_monitor.MonitorChannel(self._telemetry_archive.wrap('cpu', ui_monitor.CpuSampler()), interval=3),
         }
         self._cpu_history = deque(maxlen=60)
         self._cpu_dialog = None
@@ -4312,7 +4483,10 @@ class Window(QMainWindow):
         summary_layout = QVBoxLayout(resource_summary)
         summary_layout.setContentsMargins(0, 0, 0, 0)
         summary_layout.addWidget(self.metrics_label, 1)
-        summary_layout.addWidget(btn(T('CPU · ядра'), self.show_cpu_monitor))
+        resource_buttons = QHBoxLayout()
+        resource_buttons.addWidget(btn(T('CPU · ядра'), self.show_cpu_monitor))
+        resource_buttons.addWidget(btn(T('История ресурсов'), self.show_telemetry_history))
+        summary_layout.addLayout(resource_buttons)
         metrics.addWidget(resource_summary, 1)
         self.metrics_scroll.setWidget(metrics_widget)
         layout.addWidget(self.metrics_scroll)
@@ -4524,6 +4698,7 @@ class Window(QMainWindow):
             body.addWidget(value)
             if key == 'cpu':
                 body.addWidget(btn(T('CPU · ядра'), self.show_cpu_monitor))
+                body.addWidget(btn(T('История ресурсов'), self.show_telemetry_history))
             body.addStretch()
             self.overview_labels[key] = value
             cards.addWidget(card, index // 2, index % 2, 1, 2 if key == 'cpu' else 1)
@@ -8768,6 +8943,7 @@ class Window(QMainWindow):
         row2.addWidget(btn(T('Показать отчёт'), self.show_readable_report))
         row2.addWidget(btn(T('Показать summary.json'), self.show_report))
         row2.addWidget(btn(T('Открыть папку отчёта'), self.open_report_dir))
+        row2.addWidget(btn(T('Ресурсы за время отчёта'), self.show_report_telemetry))
         row2.addStretch()
         reports_layout.addLayout(row2)
         self.report_text = QTextEdit()
@@ -11519,6 +11695,24 @@ class Window(QMainWindow):
             self.render_overview()
             if self._cpu_dialog is not None and self._cpu_dialog.isVisible():
                 self.refresh_cpu_dialog()
+
+    def show_report_telemetry(self):
+        files = self.selected_reports()
+        if len(files) != 1:
+            QMessageBox.information(self, T('История ресурсов'), T('Выбери один отчёт.'))
+            return
+        self.show_telemetry_history(report=files[0])
+
+    def show_telemetry_history(self, *, report=None):
+        if self._history_dialog is None:
+            self._history_dialog = ResourceHistoryDialog(self, self._telemetry_archive)
+        dialog = self._history_dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        if not dialog.poller.pending:
+            dialog.set_report(report)
+            dialog.load_series()
 
     def show_cpu_monitor(self):
         if self._cpu_dialog is None:
