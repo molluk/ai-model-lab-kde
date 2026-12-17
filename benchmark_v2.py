@@ -1387,7 +1387,18 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
             scoped = stage if process_sampler is not None and stage in gpu_telemetry.WORKLOAD_STAGES else None
             if scoped:
                 sample_process(force=True, stage=scoped, phase='before')
-            try: value=progress.run(alias,stage,label,timeout,lambda:fn(timeout),lambda:tick(scoped))
+            try:
+                # Boundary probes are part of the profile budget. Recheck
+                # cancellation and remaining time before starting the request.
+                timeout=min(timeout,remaining())
+                if STOP.is_set():
+                    progress.skip(alias,stage,f"{label}: отменено")
+                    value={"status":"CANCELLED"}
+                elif timeout<=0:
+                    progress.skip(alias,stage,f"{label}: SKIPPED_BUDGET")
+                    value={"status":"SKIPPED_BUDGET"}
+                else:
+                    value=progress.run(alias,stage,label,timeout,lambda:fn(timeout),lambda:tick(scoped))
             except (TimeoutError,socket.timeout,urllib.error.URLError,OSError) as exc:
                 value={"status":"TIMEOUT" if isinstance(exc,(TimeoutError,socket.timeout)) else "ERROR","error":str(exc)}
             except Exception as exc:

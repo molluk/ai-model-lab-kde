@@ -165,6 +165,16 @@ class GpuTelemetryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sampler.sample(42, 100, stage='vision', force=True)
 
+    def test_workload_truncation_is_not_complete(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=lambda *args, **kwargs: good)
+        with mock.patch.object(gt, 'MAX_SAMPLES', 2):
+            for phase in ('before', 'poll', 'after'):
+                sampler.sample(42, 100, stage='vision', phase=phase, force=True)
+        result = sampler.workload_summary({})
+        self.assertTrue(result['truncated'])
+        self.assertEqual(result['stages']['vision']['status'], 'incomplete')
+
     def test_inventory_change_invalidates_coverage(self):
         first = self.collect("GPU-aaaa, 42, 1000\n")
         second = {A: first[A]}
