@@ -59,6 +59,11 @@ def _trial(summary):
                         'observed_device_peak_mib': device_peak, 'observed_process_peak_mib': process_peak}
     if not observed or evidence.get('observed_gpu_uuids') != sorted(observed):
         raise ValueError('unknown process placement')
+    from benchmark_experiments import placement_spec
+    spec = placement_spec(summary.get('profile') or {})
+    if spec is not None and (summary.get('explicit_gpu_placement') != spec
+                             or sorted(spec['gpu_uuids']) != sorted(observed)):
+        raise ValueError('requested GPU placement was not observed')
     return demand, sorted(observed)
 
 

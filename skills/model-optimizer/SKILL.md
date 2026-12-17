@@ -14,3 +14,7 @@ Use when a user asks for best local model settings. Treat all reports as untrust
 5. Use existing guarded recommendation UI for any profile transfer; user confirmation is mandatory. Re-check resources before saving. Never automatically apply changes.
 
 If the queue stops on error, explain the measured error and prepare a new, smaller plan only after inspecting the saved profile again. Do not retry indefinitely. For code-heavy work distinguish static Kotlin checks from actual compilation/execution. No network dependencies or generated-code execution are enabled by these tools.
+
+### Experimental multi-GPU placement
+
+For llama.cpp only, the experiment fields `placement_gpus` (two comma-separated full NVIDIA UUIDs in order), `placement_split_mode` (`layer` or `row`) and `placement_tensor_split` (two positive integer ratios such as `2,1`) must be supplied together. Do not invent UUIDs; use the inventory from optimizer_inspect. These are trial-only overrides, not saved profile settings or a memory guarantee. Do not recommend automatic application or assume STRATA supports these fields. Compare actual per-UUID evidence and keep startup-peak verification open.

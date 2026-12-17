@@ -1,4 +1,6 @@
 import unittest
+from unittest.mock import Mock
+from types import SimpleNamespace
 import benchmark_experiments as ex
 
 
@@ -42,6 +44,58 @@ class ExperimentTests(unittest.TestCase):
             ex.prepare([dict(self.base, context=131072)], {'bonsai': entry})
         with self.assertRaises(ValueError):
             ex.prepare([other], {'bonsai': entry})
+
+    def test_placement_validation_and_launch(self):
+        a, b = 'GPU-0123456789abcdef', 'GPU-fedcba9876543210'
+        fields = {'placement_gpus': a + ',' + b, 'placement_split_mode': 'layer',
+                  'placement_tensor_split': '2,1'}
+        candidate = ex.apply(self.base, ex.parse_fields(self.base, fields))
+        self.assertFalse(ex.placement_requested(self.base))
+        self.assertEqual(ex.placement_spec(candidate)['gpu_uuids'], [a, b])
+        help_text = '--device --split-mode --tensor-split --list-devices --fit'
+        run = Mock(side_effect=[SimpleNamespace(returncode=0, stdout=help_text, stderr=''),
+                               SimpleNamespace(returncode=0, stdout='CUDA0: GPU A\\nCUDA1: GPU B'.replace('\\n', '\n'), stderr='')])
+        env, args, spec = ex.placement_launch(candidate, {'kind': 'llama', 'server_bin': '/bin/llama'},
+                                               {'CUDA_VISIBLE_DEVICES': '0'}, {a: {}, b: {}}, run=run)
+        self.assertEqual(env['CUDA_VISIBLE_DEVICES'], a + ',' + b)
+        self.assertEqual(args, ['--device', 'CUDA0,CUDA1', '--split-mode', 'layer',
+                                '--tensor-split', '2,1', '--fit', 'off'])
+        self.assertEqual(spec, ex.placement_spec(candidate))
+        self.assertEqual(run.call_count, 2)
+
+    def test_placement_invalid_and_conflicting_parameters(self):
+        a, b = 'GPU-0123456789abcdef', 'GPU-fedcba9876543210'
+        good = {'placement_gpus': a + ',' + b, 'placement_split_mode': 'row',
+                'placement_tensor_split': '1,1'}
+        for changes in ({'placement_gpus': a + ',' + b},
+                        dict(good, placement_gpus=a + ',' + a),
+                        dict(good, placement_tensor_split='0,1'),
+                        dict(good, placement_tensor_split='1,1,1'),
+                        dict(good, placement_split_mode='none'), dict(good, ngl=0)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                ex.apply(self.base, changes)
+        with self.assertRaisesRegex(ValueError, 'extra_args'):
+            ex.apply(dict(self.base, extra_args=['--device=CUDA0']), good)
+
+    def test_placement_fails_closed_before_launch(self):
+        a, b = 'GPU-0123456789abcdef', 'GPU-fedcba9876543210'
+        candidate = ex.apply(self.base, {'placement_gpus': a + ',' + b,
+                                        'placement_split_mode': 'row', 'placement_tensor_split': '1,1'})
+        backend = {'kind': 'llama', 'server_bin': '/bin/llama'}
+        run = Mock()
+        with self.assertRaisesRegex(ValueError, 'UUID'):
+            ex.placement_launch(candidate, backend, {}, {a: {}}, run=run)
+        run.assert_not_called()
+        run.return_value = SimpleNamespace(returncode=0,
+            stdout='--device --split-mode --tensor-split --list-devices', stderr='')
+        with self.assertRaisesRegex(ValueError, 'flags'):
+            ex.placement_launch(candidate, backend, {}, {a: {}, b: {}}, run=run)
+        run.reset_mock()
+        run.side_effect = [SimpleNamespace(returncode=0,
+            stdout='--device --split-mode --tensor-split --list-devices --main-gpu', stderr=''),
+            SimpleNamespace(returncode=0, stdout='CUDA0: GPU A', stderr='')]
+        with self.assertRaisesRegex(ValueError, 'two visible'):
+            ex.placement_launch(candidate, backend, {}, {a: {}, b: {}}, run=run)
 
     def test_bad_draft_text(self):
         for value in ('32K', '-1', '3.2', '1e5'):

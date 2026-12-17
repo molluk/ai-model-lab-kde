@@ -12,7 +12,10 @@ from pathlib import Path
 INTS = {'context': (4096, 524288), 'ngl': (0, 999), 'parallel': (1, 64),
         'batch': (1, 65536), 'ubatch': (1, 65536), 'n_cpu_moe': (0, 999)}
 CACHE = {'f16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl'}
-FIELDS = (*INTS, 'cache_type_k', 'cache_type_v', 'no_kv_offload')
+PLACEMENT_FIELDS = ('placement_gpus', 'placement_split_mode', 'placement_tensor_split')
+PLACEMENT_FLAGS = {'--device', '-dev', '--split-mode', '-sm', '--tensor-split', '-ts',
+                   '--main-gpu', '-mg', '--fit', '-fit', '--fit-target', '--fit-ctx'}
+FIELDS = (*INTS, 'cache_type_k', 'cache_type_v', 'no_kv_offload', *PLACEMENT_FIELDS)
 STRATA_FIELDS = ('context', 'parallel', 'strata_kv', 'strata_ple', 'strata_mtp',
                  'strata_effort', 'strata_vision', 'strata_loop', 'strata_vram_reserve',
                  'strata_deterministic')
@@ -22,7 +25,7 @@ PROFILE_SNAPSHOT_FIELDS = ("context", "port", "gpu", "backend", "path", "match",
                            "ngl", "n_cpu_moe", "parallel", "batch", "ubatch", "flash_attn",
                            "no_kv_offload", "cache_type_k", "cache_type_v", "jinja",
                            "reasoning_off", "thinking_off", "image_min_tokens", "sampling",
-                           "extra_args", "strata_launch", "strata_api_model")
+                           "extra_args", "strata_launch", "strata_api_model", *PLACEMENT_FIELDS)
 
 
 def report_profile_snapshot(profile):
@@ -95,6 +98,78 @@ def parse_fields(profile, fields):
     return changes
 
 
+def placement_requested(profile):
+    return any(profile.get(key) is not None for key in PLACEMENT_FIELDS)
+
+
+def placement_spec(profile):
+    """An explicit experimental two-CUDA-device plan, not a memory estimate."""
+    if not placement_requested(profile):
+        return None
+    if native(profile):
+        raise ValueError('Explicit split is not supported for STRATA')
+    gpus, mode, ratios = (profile.get(key) for key in PLACEMENT_FIELDS)
+    if not isinstance(gpus, str) or not isinstance(ratios, str) or mode not in ('layer', 'row'):
+        raise ValueError('Placement requires GPU UUIDs, split mode and tensor ratios')
+    devices = gpus.split(',')
+    if (len(devices) != 2 or len(set(devices)) != 2
+            or any(not re.fullmatch(r'GPU-[A-Za-z0-9-]{10,80}', uuid) for uuid in devices)):
+        raise ValueError('Placement requires two distinct full GPU UUIDs, comma-separated')
+    weights = ratios.split(',')
+    if len(weights) != 2 or any(not re.fullmatch(r'[1-9][0-9]{0,3}', part) for part in weights):
+        raise ValueError('Tensor split requires two positive integer weights (1–9999)')
+    if type(profile.get('ngl', 99)) is not int or profile.get('ngl', 99) <= 0:
+        raise ValueError('GPU layers must be positive for explicit split')
+    extra = profile.get('extra_args') or []
+    if isinstance(extra, str):
+        extra = shlex.split(extra)
+    if (not isinstance(extra, list) or any(not isinstance(arg, str) for arg in extra)
+            or any(arg.split('=', 1)[0] in PLACEMENT_FLAGS for arg in extra)):
+        raise ValueError('Placement conflicts with extra_args')
+    return {'gpu_uuids': devices, 'split_mode': mode, 'tensor_split': weights}
+
+
+def placement_launch(profile, backend, env, inventory, *, run=subprocess.run):
+    """Validate current UUIDs and the actual backend CLI before spawning the model."""
+    spec = placement_spec(profile)
+    if spec is None:
+        return env, [], None
+    if backend.get('kind') != 'llama':
+        raise ValueError('Explicit split requires llama.cpp CUDA backend')
+    if not isinstance(inventory, dict) or not all(uuid in inventory for uuid in spec['gpu_uuids']):
+        raise ValueError('Requested GPU UUID is missing from current NVIDIA inventory')
+    if any(key.startswith('LLAMA_ARG_') for key in env):
+        raise ValueError('LLAMA_ARG_* overrides prevent reproducible placement')
+    child = dict(env, CUDA_DEVICE_ORDER='PCI_BUS_ID',
+                 CUDA_VISIBLE_DEVICES=','.join(spec['gpu_uuids']))
+
+    def probe(flag):
+        result = run([backend['server_bin'], flag], env=child, stdin=subprocess.DEVNULL,
+                     capture_output=True, text=True, errors='replace', timeout=10, check=False)
+        if result.returncode:
+            raise ValueError('Placement backend probe failed: ' + flag)
+        return (result.stdout or '') + '\n' + (result.stderr or '')
+
+    help_text = probe('--help')
+    def supports(flag):
+        return re.search(r'(?<![\w-])' + re.escape(flag) + r'(?![\w-])', help_text) is not None
+    required = ['--device', '--split-mode', '--tensor-split', '--list-devices']
+    if spec['split_mode'] == 'row':
+        required.append('--main-gpu')
+    if not all(supports(flag) for flag in required):
+        raise ValueError('Backend does not advertise all requested placement flags')
+    listed = probe('--list-devices')
+    if set(re.findall(r'(?m)^\s*(CUDA[0-9]+):', listed)) != {'CUDA0', 'CUDA1'}:
+        raise ValueError('Backend did not confirm exactly two visible CUDA devices')
+    args = ['--device', 'CUDA0,CUDA1', '--split-mode', spec['split_mode'],
+            '--tensor-split', ','.join(spec['tensor_split'])]
+    if spec['split_mode'] == 'row':
+        args += ['--main-gpu', '0']
+    if supports('--fit'):
+        args += ['--fit', 'off']
+    return child, args, spec
+
+
 def apply(profile, changes):
     if not isinstance(changes, dict) or set(changes) - set(fields_for(profile)):
         raise ValueError('Unsupported experiment fields')
@@ -119,6 +194,8 @@ def apply(profile, changes):
             valid = type(value) is int and low <= value <= high
         elif key == 'no_kv_offload':
             valid = type(value) is bool
+        elif key in PLACEMENT_FIELDS:
+            valid = isinstance(value, str) and 0 < len(value) <= 128
         else:
             valid = isinstance(value, str) and value in CACHE
         if not valid:
@@ -135,8 +212,9 @@ def apply(profile, changes):
     if not isinstance(extra, list) or any(not isinstance(x, str) for x in extra):
         raise ValueError('Invalid extra_args')
     used = {x.split('=', 1)[0] for x in extra}
-    if any(used & FLAGS[key] for key in changes):
+    if any(used & FLAGS.get(key, set()) for key in changes):
         raise ValueError('Experiment conflicts with extra_args; review the profile first')
+    placement_spec(candidate)
     return candidate
 
 

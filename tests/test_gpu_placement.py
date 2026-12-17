@@ -80,6 +80,14 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(check_vector(vector, now)['status'], 'insufficient_vram')
         self.assertEqual(vector[B]['current_used_mib'], 1000)
 
+    def test_explicit_placement_requires_observed_uuids(self):
+        first = trial()
+        first['profile'] = {'placement_gpus': 'GPU-0123456789abcdef,GPU-fedcba9876543210',
+                            'placement_split_mode': 'layer', 'placement_tensor_split': '2,1'}
+        first['explicit_gpu_placement'] = {'gpu_uuids': first['profile']['placement_gpus'].split(','),
+                                           'split_mode': 'layer', 'tensor_split': ['2', '1']}
+        self.assertEqual(self.assess(first=first)['status'], 'insufficient_evidence')
+
     def test_invalid_vector(self):
         vector = self.assess()['devices']
         vector[B]['required_delta_mib'] = 1

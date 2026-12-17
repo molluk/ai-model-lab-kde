@@ -630,6 +630,9 @@ def ensure_server(profile, timeout, *, experimental=False):
     global CHILD_PID
     alias, port = str(profile["id"]), int(profile.get("port", 8080))
     backend = backend_manager.resolve(profile=profile)
+    explicit_placement = experiments.placement_requested(profile)
+    if explicit_placement and (not experimental or backend.get('kind') != 'llama'):
+        raise ValueError('Explicit GPU placement is allowed only in llama.cpp experiments')
     if backend.get('kind') == 'strata-cli':
         if not experiments.native(profile):
             raise ValueError('STRATA benchmark requires a native launch profile')
@@ -645,8 +648,19 @@ def ensure_server(profile, timeout, *, experimental=False):
                 return {"port": port, "props": p, "owned": False, "process": None, "command": None, "log": None}
             time.sleep(1)
         raise RuntimeError(f"Порт {port} занят, но сервер не подтвердил alias {alias}; процесс не затронут.")
-    command = core.server_command(profile, backend=backend)
+    command_profile = {k: v for k, v in profile.items() if k not in experiments.PLACEMENT_FIELDS}
+    command = core.server_command(command_profile, backend=backend)
     env = backend_manager.build_environment(backend, gpu=str(profile.get("gpu") or ""))
+    placement = None
+    if explicit_placement:
+        env, placement_args, placement = experiments.placement_launch(
+            profile, backend, env, gpu_telemetry.inventory_snapshot())
+        command[-2:-2] = placement_args
+        if STOP.is_set():
+            raise InterruptedError('Benchmark cancelled before placement launch')
+        if any(st.get('alive') or multi.launch_reserved(st) or st.get('validation_pending')
+               for st in multi.all_states().values()):
+            raise RuntimeError('Stop managed model runtimes before split experiment')
     runtime_profile = profile
     if experimental:
         if backend.get('kind') != 'llama':
@@ -689,7 +703,7 @@ def ensure_server(profile, timeout, *, experimental=False):
                     raise RuntimeError('Benchmark server exited before readiness')
                 return {"port": port, "props": p, "owned": True, "process": process,
                         "command": command, "log": str(log_path), "api_alias": runtime_profile['id'],
-                        "process_ticks": process_ticks}
+                        "process_ticks": process_ticks, "placement": placement}
             time.sleep(1)
         raise TimeoutError(f"Истекло время загрузки {alias}; лог: {log_path}")
     except Exception:
@@ -1313,7 +1327,9 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         gpu_selector = gpu_selector or str(core.settings().get('gpu_index', 0))
         result['gpu_resource_start'] = gpu_resource_snapshot(gpu_selector)
         result['gpu_inventory_start'] = gpu_telemetry.inventory_snapshot()
-    sample_gpu = (result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector
+    # The classic scalar chart remains one device; placement evidence is separate.
+    spec = experiments.placement_spec(profile) if experiments.placement_requested(profile) else None
+    sample_gpu = spec['gpu_uuids'][0] if spec else ((result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector)
     process_sampler = gpu_telemetry.Sampler() if experiment else None
     process_identity = None
 
@@ -1333,6 +1349,8 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                       port=server["port"],startup_s=round(time.monotonic()-telemetry_start,2),
                       actual_command=server["command"],server_log=server["log"])
         port=server["port"]; api_alias=server.get('api_alias',alias); result['api_alias']=api_alias
+        if server.get('placement') is not None:
+            result['explicit_gpu_placement'] = server['placement']
         if server.get('native_alias'):
             result['native_runtime_alias'] = server['native_alias']
             result['native_runtime_identity'] = server['native_identity']

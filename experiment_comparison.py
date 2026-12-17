@@ -381,6 +381,11 @@ def select_configuration(items, ranking, *, current_gpu, reserve_mib=1024):
         required_deltas = []
         speeds = []
         for summary in runs:
+            if any(_dict(summary.get('profile')).get(key) is not None for key in
+                   ('placement_gpus', 'placement_split_mode', 'placement_tensor_split')):
+                row['status'] = 'missing_placement_evidence'
+                unknown = True
+                break
             process_peak = 0
             device_peak = 0
             if 'gpu_process_telemetry' in summary:

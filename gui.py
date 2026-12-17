@@ -7903,6 +7903,9 @@ class Window(QMainWindow):
                 ('cache_type_k', 'KV K', 'f16 / q8_0 / q4_0'),
                 ('cache_type_v', 'KV V', 'f16 / q8_0 / q4_0'),
                 ('no_kv_offload', 'No KV offload', 'true / false'),
+                ('placement_gpus', T('GPU UUID (эксперимент)'), 'GPU-…,GPU-…'),
+                ('placement_split_mode', 'Split mode', 'layer / row'),
+                ('placement_tensor_split', 'Tensor split', '2,1'),
                 ('strata_kv', 'STRATA KV', 'fp16 / int8 / q4_0 / k8v4'),
                 ('strata_ple', 'STRATA PLE', 'q4 / q8'),
                 ('strata_mtp', 'STRATA MTP', 'off / on / auto'),
@@ -8278,10 +8281,14 @@ class Window(QMainWindow):
             context = candidate.get('context')
             if type(guard.get('context_tier')) is not int or guard['context_tier'] < context:
                 message += ' · ' + T('Контекст не подтверждён EXP-09')
+        explicit = bool(draft and any(draft.get('fields', {}).get(key, '').strip()
+                                     for key in experiments.PLACEMENT_FIELDS))
+        if explicit:
+            message += ' · ' + T('GPU split: только вариант эксперимента, не сохранение модели')
         self.experiment_label.setText(str(profile.get('name') or alias) + ' · ' + message)
         self.experiment_label.setToolTip(reason)
         self.experiment_clear_button.setEnabled(draft is not None)
-        self.experiment_save_button.setEnabled(status == 'modified' and not self._experiment_save_pending)
+        self.experiment_save_button.setEnabled(status == 'modified' and not explicit and not self._experiment_save_pending)
         self.experiment_variant_save.setEnabled(status == 'modified' and not self._experiment_save_pending)
 
     def edit_benchmark_experiment(self, key, value):
@@ -8400,6 +8407,8 @@ class Window(QMainWindow):
                 or (self.proc and self.proc.state() != QProcess.ProcessState.NotRunning)):
             raise ValueError(T('Состояние изменилось. Повтори сохранение.'))
         updated = experiments.apply(current, entry['changes']) if entry['changes'] else copy.deepcopy(current)
+        if experiments.placement_requested(updated):
+            raise ValueError(T('GPU split доступен только в экспериментах.'))
         guard = original_draft.get('selection_guard') if isinstance(original_draft, dict) else None
         if guard and experiments.fingerprint(updated) != guard.get('candidate_fingerprint'):
             raise ValueError(T('Рекомендованная конфигурация изменена. Повтори эксперимент.'))
@@ -8427,6 +8436,8 @@ class Window(QMainWindow):
             profile = self.profile_lookup(alias)
             original_draft = copy.deepcopy(self._experiment_drafts.get(alias))
             updated = experiments.apply(profile, entry['changes']) if entry['changes'] else copy.deepcopy(profile)
+            if experiments.placement_requested(updated):
+                raise ValueError(T('GPU split доступен только в экспериментах.'))
             guard = original_draft.get('selection_guard') if isinstance(original_draft, dict) else None
             diff = '\n'.join(f"{key}: {experiments.display(experiments.field_value(profile, key)) or '—'} → {value}"
                              for key, value in entry['changes'].items())

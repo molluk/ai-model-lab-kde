@@ -565,7 +565,8 @@ GUI: 1–5 полных прогонов каждого варианта, по �
 - [x] EXP-10f1: измерения compute-аллокаций по UUID/PID/start ticks подтверждённого дерева runtime после readiness, отдельные пики GPU/процессов, JSON и паспорт; старый single-GPU selection для новых отчётов блокируется при нескольких GPU или неполном наблюдении. 9/9 unit-тестов gpu_telemetry.py пройдены в изолированной среде по точным Git blob; comparison/installer/Qt/live-приёмка открыта.
 - [x] EXP-10f2a: advisory-вектор требований VRAM по измеренным UUID, baseline всех GPU до запуска, максимум по повторным PASS-раундам, отдельный резерв и прогноз по каждой GPU, повторная оценка по текущему inventory после очереди. JSON/Markdown в GUI и CLI. Автоперенос не разрешён. 10/10 изолированных unit-тестов пройдено (Git blobs 405b56e, 732aa72).
 - [x] EXP-10f2b1: интерактивная перепроверка сохранённой очереди по свежему inventory. Общая проверка исходных trial, снимков профилей, повторов, ranking и исторического advisory; не требует single-GPU рекомендации, не изменяет профиль/отчёт. 5 регрессий добавлены; unit/Qt/live-приёмка открыта.
-- [ ] EXP-10f2b2: экспериментальные параметры split/placement по возможностям backend. Не переносить вектор на другие UUID.
+- [x] EXP-10f2b2a: экспериментальный split llama.cpp для двух полных UUID, layer/row, положительные веса; проверка флагов и видимых CUDA-устройств, сравнение наблюдаемого размещения. Только тестовые варианты; сохранение основного профиля и single-GPU рекомендация заблокированы. 4 регрессии добавлены, фактический прогон открыт.
+- [ ] EXP-10f2b2b: реальные тесты двух GPU, расширение выбора устройств и STRATA split только при подтверждённых возможностях CLI. Не переносить вектор на другие UUID.
 - [ ] EXP-10f3: контекст/vision, измерение startup peaks и проверка атрибуции/планирования на реальном multi-GPU.
 
 
@@ -603,3 +604,8 @@ GUI: 1–5 полных прогонов каждого варианта, по �
 - [ ] EXP-11d: end-to-end real llama.cpp/STRATA acceptance, reproducible Android quality suites, verified long context, performance and recovery.
 
 EXP-11a follow-up: добавлен явный EXP-09 long_context_max, тест установки Skill, исправлена ранее существовавшая SyntaxError в skill_manager.py и неполный fixture release preflight. CI первого коммита остановился на SyntaxError; повторная приёмка открыта.
+
+### EXP-10f2b2a — экспериментальный llama.cpp split (17.12.2026)
+
+- [x] Тесты → экспериментальные параметры: два UUID в порядке CUDA, режим layer/row, веса tensor split. Runtime проверяет наличие UUID и флаги конкретного бинарника, `--list-devices` после маски CUDA; проверка наблюдаемого placement требует обеих GPU. Основной профиль не меняется, automatic selection не выдаёт single-GPU рекомендацию для split. STRATA не изменён.
+- [ ] Приёмка: `python3 -m unittest discover -s tests -p 'test_benchmark_experiments.py' -v`, `python3 -m unittest discover -s tests -p 'test_gpu_placement.py' -v`, `python3 -m unittest discover -s tests -p 'test_experiment_comparison.py' -v`, `python3 ui_acceptance.py --qt`. На двух GPU проверить order UUID, варианты layer/row, фактическое распределение, отсутствие сохранения модели и отказ при недоступной GPU/неподдерживаемом флаге. Затем EXP-10f2b2b/10f3.

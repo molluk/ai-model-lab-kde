@@ -128,6 +128,9 @@ def server_exe(backend=None):
 def server_command(profile, backend=None):
     """Build one model server command for the profile's selected backend."""
     import shlex
+    if any(profile.get(key) is not None for key in
+           ('placement_gpus', 'placement_split_mode', 'placement_tensor_split')):
+        raise ValueError('Explicit GPU placement is experimental only; use Benchmark v2')
     if backend is None:
         import backend_manager
         backend = backend_manager.resolve(profile=profile)
