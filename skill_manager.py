@@ -398,7 +398,10 @@ compute-tree peak, never sum device capacities or peaks, and do not assume that 
 observations cover startup or graphics allocations. EXP-10f2a gpu_placement is advisory: use fixed
 UUID demand vectors and independent reserves, not pooled VRAM. observed_demand_fits is not launch
 permission or a migration plan. Multi-GPU reports do not yet support automatic placement; do not bypass this restriction. Verify
-context only to the largest successful EXP-09 tier, not the profile's advertised context.
+context only to the largest successful EXP-09 tier, not the profile's advertised context. Inspect
+EXP-10f3b1 gpu_workload_telemetry separately for 4K, 16K, Vision and long context; boundary_only
+is not an in-flight observation, long_context combines tiers, and sampled increments must not
+be extrapolated to other context lengths or image sizes.
 
 Transfer a verified queue recommendation through Reports → Transfer recommendation to Tests.
 Do not edit its parameters after transfer: the guarded draft must match the tested fingerprint.

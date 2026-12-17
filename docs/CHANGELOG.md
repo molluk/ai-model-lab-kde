@@ -2,6 +2,8 @@
 
 ## Unreleased — integrated development, December 2026
 
+- EXP-10f3b1: scoped context and Vision VRAM observations with before/poll/after labels, independent per-UUID peaks, boundary-only and incomplete coverage, and no automatic extrapolation or admission change.
+
 - EXP-10f2a: repeated quality-gated fixed-UUID advisory VRAM demand vectors, all-device prelaunch and postqueue inventory, independent per-GPU headroom and reserve. Queue JSON/Markdown only; no launch, remapping or guarded profile transfer.
 
 - EXP-10f1: sample owned benchmark compute-process VRAM per physical GPU UUID, check PID/start ticks, preserve individual device and process peaks in reports, and block the scalar recommendation for new multi-GPU or incomplete observations. The observed compute peak is also a lower bound for additional single-device VRAM demand, preventing a decreasing background load from hiding the allocation. Multi-GPU placement and live acceptance remain pending.

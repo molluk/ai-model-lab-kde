@@ -569,7 +569,8 @@ GUI: 1–5 полных прогонов каждого варианта, по �
 - [x] EXP-10f2b2b1: диалог выбора двух физических GPU, текущая свободная VRAM, порядок CUDA, веса, layer/row и локальный сброс split. Сохраняет остальные поля; чтение inventory в worker; защита от stale/guarded draft и смены выбранной модели. 3 unit-регрессии и Qt smoke добавлены; прогон открыт.
 - [ ] EXP-10f2b2b2: реальные тесты двух GPU, расширение на 3+ GPU и STRATA split только при подтверждённых возможностях CLI. Не переносить вектор на другие UUID.
 - [x] EXP-10f3a: отдельные наблюдения whole-device VRAM до запуска, во время загрузки и на readiness/ошибке, по физическим UUID; JSON, паспорт, измеренный интервал, без заявления о точном пике/атрибуции. 4 unit-регрессии добавлены; изолированный прогон test_gpu_telemetry: 13/13 PASS (точные Git blobs). Интеграционная и live-приёмка открыты.
-- [ ] EXP-10f3b: измерения принадлежности runtime во время startup, context/vision, live-приёмка, включение консервативной оценки startup в планирование (не раньше проверки).
+- [x] EXP-10f3b1: отдельные наблюдения compute/whole-device на границах и во время этапов 4K, 16K, Vision, long context, без экстраполяции и смешивания этапов. 4 unit-регрессии добавлены, прогон открыт.
+- [ ] EXP-10f3b2: атрибуция startup к точному PID llama.cpp, отдельная проверка STRATA; per-tier long context, live-приёмка и оценка startup в планировании только после проверки.
 
 
 ### EXP-10e — безопасный перенос рекомендации (17.12.2026)
@@ -623,3 +624,7 @@ EXP-11a follow-up: добавлен явный EXP-09 long_context_max, тест
 - [ ] Unit: `python3 -m unittest discover -s tests -p test_gpu_telemetry.py -v`; live: сравнить с nvidia-smi на загрузке llama.cpp и STRATA, в т.ч. ошибочный старт и две GPU, проверить report scope/UUID, отсутствие подмены after-readiness samples. Следующее — EXP-10f3b: атрибуция startup и проверка context/vision.
 
 - Проверка 17.12.2026: `test_gpu_telemetry.py` — 13/13 PASS в изолированном Python-окружении, Git blob модуля `2126f0b0fea34b4c5ede55f45774dd35837d924d`, тестов `3c1b410b3033e291b5be58d76f4b7a5648ea790d`. Полный checkout, Qt, benchmark integration и физические GPU не проверены (git clone недоступен в среде проверки).
+
+### EXP-10f3b1 — VRAM по этапам нагрузки (17.12.2026)
+- [x] Для экспериментального runtime отдельные метки before/poll/after в существующем compute sampler: text_4096, code_16384, vision, long_context. Отчёт содержит статус теста, покрытие, число замеров, интервалы, пик устройства/процессов и прирост относительно границы, независимо по UUID. Быстрые этапы без промежуточного опроса — boundary_only, неизвестные данные — incomplete/not_sampled. Не гарантируется точный пик; long_context пока агрегирует все уровни и калибровку. Не меняет алгоритм допуска или сохранение модели.
+- [ ] Unit: `python3 -m unittest discover -s tests -p 'test_gpu_telemetry.py' -v`; интеграция: `python3 -m unittest discover -s tests -p 'test_benchmark_v2.py' -v`, Qt: `python3 ui_acceptance.py --qt`. Live: запустить эксперимент с mmproj и без, 32/64/128K при подходящем контексте, проверить соответствие этапов и GPU UUID, boundary_only при коротком запросе, отсутствие ложного пика из другого этапа, отказ/отмену, измерить задержки от дополнительных граничных опросов. Следующее — EXP-10f3b2.

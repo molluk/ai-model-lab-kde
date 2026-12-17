@@ -118,6 +118,53 @@ class GpuTelemetryTests(unittest.TestCase):
         self.assertEqual(sampler.summary()['status'], 'observed')
         self.assertEqual(sampler.summary()['max_sample_gap_s'], 1.1)
 
+    def test_workload_scopes_do_not_mix_peaks(self):
+        low = self.collect("GPU-aaaa, 42, 1000\n")
+        high = self.collect("GPU-aaaa, 42, 9000\n")
+        middle = self.collect("GPU-aaaa, 42, 4000\n")
+        sampler = gt.Sampler(collector=mock.Mock(side_effect=[high, low, middle, low, low, high]))
+        sampler.sample(42, 100, force=True)
+        for phase in ('before', 'poll', 'after'):
+            sampler.sample(42, 100, stage='vision', phase=phase, force=True)
+        for phase in ('before', 'after'):
+            sampler.sample(42, 100, stage='long_context', phase=phase, force=True)
+        result = sampler.workload_summary({'vision': {'status': 'PASS'}, 'long_context': {'status': 'FAIL'}})
+        vision = result['stages']['vision']
+        self.assertEqual(vision['status'], 'observed')
+        self.assertEqual(vision['devices'][A]['process_peak_mib'], 4000)
+        self.assertEqual(vision['devices'][A]['observed_process_increase_mib'], 3000)
+        self.assertEqual(result['stages']['long_context']['status'], 'boundary_only')
+        self.assertEqual(result['stages']['long_context']['suite_status'], 'FAIL')
+        self.assertEqual(result['stages']['text_4096']['status'], 'not_sampled')
+        self.assertFalse(result['per_tier_attribution'])
+        self.assertFalse(result['exact_peak_verified'])
+
+    def test_workload_missing_poll_is_incomplete(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=mock.Mock(side_effect=[good, ValueError("missing"), good]))
+        for phase in ('before', 'poll', 'after'):
+            sampler.sample(42, 100, stage='vision', phase=phase, force=True)
+        row = sampler.workload_summary({})['stages']['vision']
+        self.assertEqual(row['status'], 'incomplete')
+        self.assertEqual(row['valid_samples'], 2)
+
+    def test_workload_changed_gpu_inventory(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=mock.Mock(side_effect=[good, {A: good[A]}]))
+        for phase in ('before', 'after'):
+            sampler.sample(42, 100, stage='code_16384', phase=phase, force=True)
+        row = sampler.workload_summary({})['stages']['code_16384']
+        self.assertEqual(row['status'], 'incomplete')
+        self.assertNotIn('observed_process_increase_mib', row['devices'][A])
+
+    def test_workload_requires_boundaries_and_valid_labels(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=lambda *args, **kwargs: good)
+        sampler.sample(42, 100, stage='vision', phase='poll', force=True)
+        self.assertEqual(sampler.workload_summary({})['stages']['vision']['status'], 'incomplete')
+        with self.assertRaises(ValueError):
+            sampler.sample(42, 100, stage='vision', force=True)
+
     def test_inventory_change_invalidates_coverage(self):
         first = self.collect("GPU-aaaa, 42, 1000\n")
         second = {A: first[A]}

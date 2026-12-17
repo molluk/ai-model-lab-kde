@@ -1334,14 +1334,14 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     process_sampler = gpu_telemetry.Sampler() if experiment else None
     process_identity = None
 
-    def sample_process(*, force=False):
+    def sample_process(*, force=False, stage=None, phase=None):
         if process_sampler is not None and process_identity is not None:
             pid, ticks, engine = process_identity
-            process_sampler.sample(pid, ticks, engine=engine, force=force)
+            process_sampler.sample(pid, ticks, engine=engine, force=force, stage=stage, phase=phase)
 
-    def tick():
+    def tick(stage=None):
         sample_hardware(samples, sample_gpu, telemetry_start)
-        sample_process()
+        sample_process(stage=stage, phase='poll' if stage else None)
     def startup_tick():
         if startup_sampler is not None:
             startup_sampler.sample('loading')
@@ -1384,11 +1384,17 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                 progress.skip(alias,stage,f"{label}: SKIPPED_BUDGET")
                 result["suites"][stage]={"status":"SKIPPED_BUDGET"}; return
             timeout=min(float(limit),left)
-            try: value=progress.run(alias,stage,label,timeout,lambda:fn(timeout),tick)
+            scoped = stage if process_sampler is not None and stage in gpu_telemetry.WORKLOAD_STAGES else None
+            if scoped:
+                sample_process(force=True, stage=scoped, phase='before')
+            try: value=progress.run(alias,stage,label,timeout,lambda:fn(timeout),lambda:tick(scoped))
             except (TimeoutError,socket.timeout,urllib.error.URLError,OSError) as exc:
                 value={"status":"TIMEOUT" if isinstance(exc,(TimeoutError,socket.timeout)) else "ERROR","error":str(exc)}
             except Exception as exc:
                 value={"status":"ERROR","error":f"{type(exc).__name__}: {exc}"}
+            finally:
+                if scoped:
+                    sample_process(force=True, stage=scoped, phase='after')
             result["suites"][stage]=value
             (folder/"suites"/f"{stage}.json").write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
         execute("warmup","Warm-up запрос",args.request_timeout,
@@ -1466,8 +1472,10 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
                              {"summary": result["gpu_startup_telemetry"], "samples": startup_sampler.samples})
         if process_sampler is not None:
             result["gpu_process_telemetry"] = process_sampler.summary()
+            result["gpu_workload_telemetry"] = process_sampler.workload_summary(result["suites"])
             core.atomic_json(folder / "gpu_process_telemetry.json",
-                             {"summary": result["gpu_process_telemetry"], "samples": process_sampler.samples})
+                             {"summary": result["gpu_process_telemetry"],
+                              "workloads": result["gpu_workload_telemetry"], "samples": process_sampler.samples})
         result["stage_durations_s"]=dict(progress.stage_durations.get(alias,{ }))
         result["finished_at"]=dt.datetime.now().astimezone().isoformat()
         result["elapsed_s"]=round(time.monotonic()-telemetry_start,3)

@@ -505,6 +505,22 @@ def render_model_report(model):
         lines.extend(["", "Только наблюдаемые compute-аллокации дерева принадлежащего тесту runtime после готовности. "
                       "Нулевое наблюдение не доказывает отсутствие иных аллокаций; пиковые значения разных GPU нельзя складывать. "
                       "Подробности: gpu_process_telemetry.json."])
+    workloads = model.get("gpu_workload_telemetry")
+    if isinstance(workloads, dict):
+        lines.extend(["", "## VRAM по нагрузкам: контекст и Vision (EXP-10f3b1)", "",
+                      "| Этап | Тест | Наблюдение | GPU UUID | До, MiB (compute) | Пик compute, MiB | Прирост, MiB | Пик GPU, MiB | Замеры |",
+                      "|---|---|---|---|---:|---:|---:|---:|---:|"])
+        for stage, row in (workloads.get("stages") or {}).items():
+            counts = f"{row.get('valid_samples', 0)}/{row.get('samples', 0)}"
+            prefix = (STAGE_TITLES.get(stage, stage), row.get("suite_status"), row.get("status"))
+            for uuid, device in sorted((row.get("devices") or {}).items()) or [(None, {})]:
+                lines.append("| " + " | ".join(_md(v) for v in (*prefix, uuid,
+                    device.get("before_process_mib"), device.get("process_peak_mib"),
+                    device.get("observed_process_increase_mib"), device.get("device_peak_mib"), counts)) + " |")
+        lines.extend(["", "boundary_only: только границы этапа, нет промежуточного опроса. "
+                      "Не точный пик и не расход на отдельное изображение или отдельный context tier. "
+                      "Длительный контекст объединяет калибровку и все запрошенные уровни. "
+                      "Не используется для автоматической экстраполяции VRAM. Детали в gpu_process_telemetry.json."])
     lines.extend(["", "## Результаты этапов", "",
                   "| Этап | Результат | Проверки | Секунды | Входные токены | Выходные токены |",
                   "|---|---|---:|---:|---:|---:|"])

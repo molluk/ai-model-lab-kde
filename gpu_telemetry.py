@@ -16,6 +16,7 @@ import time
 
 INTERVAL_S = 5.0
 MAX_SAMPLES = 4096
+WORKLOAD_STAGES = ('text_4096', 'code_16384', 'vision', 'long_context')
 
 
 def _integer(value):
@@ -202,7 +203,10 @@ class Sampler:
         self.samples = []
         self.truncated = False
 
-    def sample(self, root_pid, root_ticks, *, engine=None, force=False):
+    def sample(self, root_pid, root_ticks, *, engine=None, force=False, stage=None, phase=None):
+        if (stage is None) != (phase is None) or (stage is not None and
+                (stage not in WORKLOAD_STAGES or phase not in ('before', 'poll', 'after'))):
+            raise ValueError('Invalid workload sample label')
         now = self.clock()
         if not force and self.last is not None and now - self.last < INTERVAL_S:
             return
@@ -211,6 +215,8 @@ class Sampler:
             self.truncated = True
             return
         row = {"seconds": round(now - self.started, 3), "devices": None}
+        if stage is not None:
+            row.update(stage=stage, phase=phase)
         try:
             row["devices"] = self.collector(root_pid, root_ticks, engine=engine)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -238,3 +244,48 @@ class Sampler:
                 "samples": len(self.samples), "valid_samples": len(valid),
                 "inventory_consistent": consistent, "truncated": self.truncated,
                 "observed_gpu_uuids": observed, "devices": devices}
+
+
+    def workload_summary(self, suites):
+        """Separate scoped observations, never extrapolate a tier or an exact peak.
+
+        Only explicitly labelled samples belong to a workload. Before/after
+        boundaries are not proof that an in-flight allocation was observed.
+        """
+        stages = {}
+        for stage in WORKLOAD_STAGES:
+            rows = [r for r in self.samples if r.get('stage') == stage]
+            valid = [r for r in rows if r['devices'] is not None]
+            capacities = {u: d['total_mib'] for u, d in valid[0]['devices'].items()} if valid else {}
+            consistent = bool(capacities) and all(
+                {u: d['total_mib'] for u, d in r['devices'].items()} == capacities for r in valid)
+            phases = [r['phase'] for r in rows]
+            bounded = (len(rows) >= 2 and phases[0] == 'before' and phases[-1] == 'after'
+                       and phases.count('before') == phases.count('after') == 1)
+            polls = sum(r['phase'] == 'poll' for r in valid)
+            devices = {}
+            for sample in valid:
+                for uuid, d in sample['devices'].items():
+                    entry = devices.setdefault(uuid, {'total_mib': d['total_mib'], 'samples': 0,
+                        'device_peak_mib': 0, 'process_peak_mib': 0})
+                    entry['samples'] += 1
+                    entry['device_peak_mib'] = max(entry['device_peak_mib'], d['used_mib'])
+                    entry['process_peak_mib'] = max(entry['process_peak_mib'], d['process_mib'])
+            if consistent and bounded and valid and rows[0]['devices'] is not None:
+                for uuid, entry in devices.items():
+                    start = rows[0]['devices'][uuid]['process_mib']
+                    entry['before_process_mib'] = start
+                    entry['observed_process_increase_mib'] = max(0, entry['process_peak_mib'] - start)
+            complete = (bounded and consistent and len(valid) == len(rows) and not self.truncated
+                        and any(d['process_peak_mib'] > 0 for d in devices.values()))
+            status = ('not_sampled' if not rows else 'incomplete' if not complete
+                      else 'observed' if polls else 'boundary_only')
+            gaps = [b['seconds'] - a['seconds'] for a, b in zip(valid, valid[1:])]
+            suite = suites.get(stage) or {}
+            stages[stage] = {'status': status, 'suite_status': suite.get('status'),
+                'samples': len(rows), 'valid_samples': len(valid), 'valid_polls': polls,
+                'inventory_consistent': consistent, 'boundaries_present': bounded,
+                'max_sample_gap_s': round(max(gaps), 3) if gaps else None, 'devices': devices}
+        return {'schema_version': 1, 'scope': 'owned_compute_tree_workload_boundaries_and_polls',
+                'exact_peak_verified': False, 'per_tier_attribution': False,
+                'truncated': self.truncated, 'stages': stages}
