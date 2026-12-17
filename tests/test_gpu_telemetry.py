@@ -175,6 +175,61 @@ class GpuTelemetryTests(unittest.TestCase):
         self.assertTrue(result['truncated'])
         self.assertEqual(result['stages']['vision']['status'], 'incomplete')
 
+    def test_context_request_scopes_share_sampler_without_mixing(self):
+        low = self.collect("GPU-aaaa, 42, 1000\n")
+        mid = self.collect("GPU-aaaa, 42, 4000\n")
+        high = self.collect("GPU-aaaa, 42, 9000\n")
+        sampler = gt.Sampler(collector=mock.Mock(side_effect=[low, low, low, low, mid, low, high, low]))
+        sampler.sample(42, 100, stage='long_context', phase='before', force=True)
+        with sampler.context_request(42, 100, 'calibration'):
+            pass
+        with sampler.context_request(42, 100, '32768'):
+            sampler.sample(42, 100, stage='long_context', phase='poll', force=True)
+        with sampler.context_request(42, 100, '65536'):
+            pass
+        result = sampler.context_summary({'calibration': {'input_tokens': 5000}, 'tiers': [
+            {'target_context': 32768, 'actual_input_tokens': 31000, 'status': 'PASS'},
+            {'target_context': 65536, 'status': 'TIMEOUT'}]}, 98304)
+        requests = result['requests']
+        self.assertEqual(requests['calibration']['status'], 'boundary_only')
+        self.assertEqual(requests['32768']['status'], 'observed')
+        self.assertEqual(requests['32768']['devices'][A]['process_peak_mib'], 4000)
+        self.assertEqual(requests['65536']['devices'][A]['process_peak_mib'], 9000)
+        self.assertEqual(requests['65536']['suite_status'], 'TIMEOUT')
+        self.assertEqual(requests['98304']['status'], 'not_sampled')
+        self.assertNotIn('131072', requests)
+        self.assertFalse(result['independent_cold_starts'])
+
+    def test_context_scope_closes_on_exception(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=lambda *args, **kwargs: good)
+        with self.assertRaises(TimeoutError):
+            with sampler.context_request(42, 100, '32768'):
+                raise TimeoutError()
+        sampler.sample(42, 100, stage='long_context', phase='poll', force=True)
+        self.assertNotIn('context_request', sampler.samples[-1])
+        self.assertEqual(sampler.context_summary({}, 32768)['requests']['32768']['status'], 'boundary_only')
+
+    def test_context_scope_rejects_overlap_and_reuse(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=lambda *args, **kwargs: good)
+        with sampler.context_request(42, 100, '32768'):
+            with self.assertRaises(ValueError):
+                with sampler.context_request(42, 100, '65536'):
+                    pass
+        with self.assertRaises(ValueError):
+            with sampler.context_request(42, 100, '32768'):
+                pass
+
+    def test_context_missing_probe_is_incomplete(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=mock.Mock(side_effect=[good, ValueError('missing'), good]))
+        with sampler.context_request(42, 100, '32768'):
+            sampler.sample(42, 100, stage='long_context', phase='poll', force=True)
+        row = sampler.context_summary({}, 32768)['requests']['32768']
+        self.assertEqual(row['status'], 'incomplete')
+        self.assertEqual(row['valid_samples'], 2)
+
     def test_inventory_change_invalidates_coverage(self):
         first = self.collect("GPU-aaaa, 42, 1000\n")
         second = {A: first[A]}

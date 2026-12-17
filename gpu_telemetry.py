@@ -6,6 +6,7 @@ process rows are not a measurement of graphics allocations or future demand.
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
 import csv
 import io
 from pathlib import Path
@@ -13,10 +14,12 @@ import re
 import shutil
 import subprocess
 import time
+import threading
 
 INTERVAL_S = 5.0
 MAX_SAMPLES = 4096
 WORKLOAD_STAGES = ('text_4096', 'code_16384', 'vision', 'long_context')
+CONTEXT_REQUESTS = ('calibration', '32768', '65536', '98304', '131072')
 
 
 def _integer(value):
@@ -202,8 +205,38 @@ class Sampler:
         self.last = None
         self.samples = []
         self.truncated = False
+        self._lock = threading.RLock()
+        self._active_context = None
+        self._seen_context = set()
 
     def sample(self, root_pid, root_ticks, *, engine=None, force=False, stage=None, phase=None):
+        with self._lock:
+            context = self._active_context if stage == 'long_context' and phase == 'poll' else None
+            return self._sample(root_pid, root_ticks, engine=engine, force=force, stage=stage,
+                                phase=phase, context=context, context_phase='poll' if context else None)
+
+    @contextmanager
+    def context_request(self, root_pid, root_ticks, label, *, engine=None):
+        """Serialize request boundaries with Progress polls of the same sampler."""
+        if label not in CONTEXT_REQUESTS:
+            raise ValueError('Invalid context request label')
+        with self._lock:
+            if self._active_context is not None or label in self._seen_context:
+                raise ValueError('Overlapping or repeated context request')
+            self._seen_context.add(label)
+            self._sample(root_pid, root_ticks, engine=engine, force=True,
+                         stage='long_context', phase='poll', context=label, context_phase='before')
+            self._active_context = label
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active_context = None
+                self._sample(root_pid, root_ticks, engine=engine, force=True,
+                             stage='long_context', phase='poll', context=label, context_phase='after')
+
+    def _sample(self, root_pid, root_ticks, *, engine=None, force=False, stage=None, phase=None,
+                context=None, context_phase=None):
         if (stage is None) != (phase is None) or (stage is not None and
                 (stage not in WORKLOAD_STAGES or phase not in ('before', 'poll', 'after'))):
             raise ValueError('Invalid workload sample label')
@@ -217,6 +250,8 @@ class Sampler:
         row = {"seconds": round(now - self.started, 3), "devices": None}
         if stage is not None:
             row.update(stage=stage, phase=phase)
+        if context is not None:
+            row.update(context_request=context, context_phase=context_phase)
         try:
             row["devices"] = self.collector(root_pid, root_ticks, engine=engine)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -246,46 +281,71 @@ class Sampler:
                 "observed_gpu_uuids": observed, "devices": devices}
 
 
-    def workload_summary(self, suites):
-        """Separate scoped observations, never extrapolate a tier or an exact peak.
+    def _scope_summary(self, rows, suite_status, *, phase_key='phase'):
+        valid = [r for r in rows if r['devices'] is not None]
+        capacities = {u: d['total_mib'] for u, d in valid[0]['devices'].items()} if valid else {}
+        consistent = bool(capacities) and all(
+            {u: d['total_mib'] for u, d in r['devices'].items()} == capacities for r in valid)
+        phases = [r[phase_key] for r in rows]
+        bounded = (len(rows) >= 2 and phases[0] == 'before' and phases[-1] == 'after'
+                   and phases.count('before') == phases.count('after') == 1)
+        polls = sum(r[phase_key] == 'poll' for r in valid)
+        devices = {}
+        for sample in valid:
+            for uuid, d in sample['devices'].items():
+                entry = devices.setdefault(uuid, {'total_mib': d['total_mib'], 'samples': 0,
+                    'device_peak_mib': 0, 'process_peak_mib': 0})
+                entry['samples'] += 1
+                entry['device_peak_mib'] = max(entry['device_peak_mib'], d['used_mib'])
+                entry['process_peak_mib'] = max(entry['process_peak_mib'], d['process_mib'])
+        if consistent and bounded and valid and rows[0]['devices'] is not None:
+            for uuid, entry in devices.items():
+                start = rows[0]['devices'][uuid]['process_mib']
+                entry['before_process_mib'] = start
+                entry['observed_process_increase_mib'] = max(0, entry['process_peak_mib'] - start)
+        complete = (bounded and consistent and len(valid) == len(rows) and not self.truncated
+                    and any(d['process_peak_mib'] > 0 for d in devices.values()))
+        status = ('not_sampled' if not rows else 'incomplete' if not complete
+                  else 'observed' if polls else 'boundary_only')
+        gaps = [b['seconds'] - a['seconds'] for a, b in zip(valid, valid[1:])]
+        return {'status': status, 'suite_status': suite_status,
+            'samples': len(rows), 'valid_samples': len(valid), 'valid_polls': polls,
+            'inventory_consistent': consistent, 'boundaries_present': bounded,
+            'max_sample_gap_s': round(max(gaps), 3) if gaps else None, 'devices': devices}
 
-        Only explicitly labelled samples belong to a workload. Before/after
-        boundaries are not proof that an in-flight allocation was observed.
-        """
+    def workload_summary(self, suites):
+        """Separate scoped observations, never extrapolate an exact peak."""
         stages = {}
         for stage in WORKLOAD_STAGES:
             rows = [r for r in self.samples if r.get('stage') == stage]
-            valid = [r for r in rows if r['devices'] is not None]
-            capacities = {u: d['total_mib'] for u, d in valid[0]['devices'].items()} if valid else {}
-            consistent = bool(capacities) and all(
-                {u: d['total_mib'] for u, d in r['devices'].items()} == capacities for r in valid)
-            phases = [r['phase'] for r in rows]
-            bounded = (len(rows) >= 2 and phases[0] == 'before' and phases[-1] == 'after'
-                       and phases.count('before') == phases.count('after') == 1)
-            polls = sum(r['phase'] == 'poll' for r in valid)
-            devices = {}
-            for sample in valid:
-                for uuid, d in sample['devices'].items():
-                    entry = devices.setdefault(uuid, {'total_mib': d['total_mib'], 'samples': 0,
-                        'device_peak_mib': 0, 'process_peak_mib': 0})
-                    entry['samples'] += 1
-                    entry['device_peak_mib'] = max(entry['device_peak_mib'], d['used_mib'])
-                    entry['process_peak_mib'] = max(entry['process_peak_mib'], d['process_mib'])
-            if consistent and bounded and valid and rows[0]['devices'] is not None:
-                for uuid, entry in devices.items():
-                    start = rows[0]['devices'][uuid]['process_mib']
-                    entry['before_process_mib'] = start
-                    entry['observed_process_increase_mib'] = max(0, entry['process_peak_mib'] - start)
-            complete = (bounded and consistent and len(valid) == len(rows) and not self.truncated
-                        and any(d['process_peak_mib'] > 0 for d in devices.values()))
-            status = ('not_sampled' if not rows else 'incomplete' if not complete
-                      else 'observed' if polls else 'boundary_only')
-            gaps = [b['seconds'] - a['seconds'] for a, b in zip(valid, valid[1:])]
             suite = suites.get(stage) or {}
-            stages[stage] = {'status': status, 'suite_status': suite.get('status'),
-                'samples': len(rows), 'valid_samples': len(valid), 'valid_polls': polls,
-                'inventory_consistent': consistent, 'boundaries_present': bounded,
-                'max_sample_gap_s': round(max(gaps), 3) if gaps else None, 'devices': devices}
+            stages[stage] = self._scope_summary(rows, suite.get('status'))
         return {'schema_version': 1, 'scope': 'owned_compute_tree_workload_boundaries_and_polls',
                 'exact_peak_verified': False, 'per_tier_attribution': False,
                 'truncated': self.truncated, 'stages': stages}
+
+    def context_summary(self, suite, requested_max):
+        """One request per calibrated tier; no inference of a different context allocation."""
+        cases = {str(row['target_context']): row for row in suite.get('tiers', [])
+                 if isinstance(row, dict) and type(row.get('target_context')) is int}
+        requests = {}
+        for label in CONTEXT_REQUESTS:
+            if label != 'calibration' and int(label) > requested_max:
+                continue
+            rows = [r for r in self.samples if r.get('context_request') == label]
+            if label == 'calibration':
+                case = suite.get('calibration') or {}
+                status = ('CALIBRATED' if case.get('input_tokens') else
+                          'UNVERIFIED_USAGE' if case else 'NOT_RECORDED')
+                actual = case.get('input_tokens')
+            else:
+                case = cases.get(label, {})
+                status = case.get('status', suite.get('status', 'NOT_RUN'))
+                actual = case.get('actual_input_tokens')
+            requests[label] = dict(self._scope_summary(rows, status, phase_key='context_phase'),
+                                   target_context=None if label == 'calibration' else int(label),
+                                   actual_input_tokens=actual,
+                                   target_input_tokens=case.get('target_input_tokens'))
+        return {'schema_version': 1, 'scope': 'owned_compute_tree_context_request_boundaries_and_polls',
+                'exact_peak_verified': False, 'independent_cold_starts': False,
+                'truncated': self.truncated, 'requests': requests}

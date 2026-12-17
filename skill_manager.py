@@ -400,8 +400,10 @@ UUID demand vectors and independent reserves, not pooled VRAM. observed_demand_f
 permission or a migration plan. Multi-GPU reports do not yet support automatic placement; do not bypass this restriction. Verify
 context only to the largest successful EXP-09 tier, not the profile's advertised context. Inspect
 EXP-10f3b1 gpu_workload_telemetry separately for 4K, 16K, Vision and long context; boundary_only
-is not an in-flight observation, long_context combines tiers, and sampled increments must not
-be extrapolated to other context lengths or image sizes.
+is not an in-flight observation. EXP-10f3b2a gpu_context_tier_telemetry separates calibration and
+requested tiers; read actual input tokens and test status alongside coverage. These sequential
+requests share runtime and caches, not independent cold starts. Do not extrapolate sampled
+increments to other context lengths or image sizes.
 
 Transfer a verified queue recommendation through Reports → Transfer recommendation to Tests.
 Do not edit its parameters after transfer: the guarded draft must match the tested fingerprint.

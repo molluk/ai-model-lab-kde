@@ -2,6 +2,7 @@
 """AI Model Lab Benchmark v2: sequential multi-profile tests and reports."""
 from __future__ import annotations
 import argparse, base64, binascii, csv, datetime as dt, hashlib, json, os, re
+from contextlib import nullcontext
 import shutil, signal, socket, struct, subprocess, sys, threading, time, urllib.error
 import urllib.request, zlib
 from pathlib import Path
@@ -870,7 +871,7 @@ def long_context_slot(profile, server):
     return limit
 
 
-def long_context_suite(port, alias, timeout, maximum, slot_limit, per_request):
+def long_context_suite(port, alias, timeout, maximum, slot_limit, per_request, *, request_scope=None):
     """Calibrate from reported usage, then measure each tier under one stage budget."""
     deadline = time.monotonic() + timeout
     tiers = [tier for tier in LONG_CONTEXT_TIERS if tier <= maximum]
@@ -883,14 +884,20 @@ def long_context_suite(port, alias, timeout, maximum, slot_limit, per_request):
         result["tiers"] = [{"target_context": tier, "status": "NA_CONTEXT_LIMIT"} for tier in tiers]
         return result
 
-    def request(blocks):
+    def request(blocks, label):
         if STOP.is_set():
             raise InterruptedError("Cancelled")
-        remaining = deadline - time.monotonic()
-        if remaining < 1:
+        if deadline - time.monotonic() < 1:
             raise TimeoutError("Long context budget exhausted")
         prompt, expected = long_context_fixture(blocks)
-        run = chat(port, alias, [{"role": "user", "content": prompt}], min(per_request, remaining), 512)
+        with request_scope(label) if request_scope is not None else nullcontext():
+            # The boundary probe and fixture construction consume budget.
+            if STOP.is_set():
+                raise InterruptedError("Cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                raise TimeoutError("Long context budget exhausted")
+            run = chat(port, alias, [{"role": "user", "content": prompt}], min(per_request, remaining), 512)
         runs.append(run)
         return run, expected, hashlib.sha256(prompt.encode()).hexdigest()
 
@@ -907,7 +914,7 @@ def long_context_suite(port, alias, timeout, maximum, slot_limit, per_request):
 
     calibration_blocks = 64
     try:
-        calibration, _, digest = request(calibration_blocks)
+        calibration, _, digest = request(calibration_blocks, 'calibration')
         measured = usage(calibration)
         result["calibration"] = {"blocks": calibration_blocks, "input_tokens": measured, "prompt_sha256": digest}
         if not measured:
@@ -942,7 +949,7 @@ def long_context_suite(port, alias, timeout, maximum, slot_limit, per_request):
         blocks = max(32, min(LONG_CONTEXT_MAX_BLOCKS, int(target * .97 / tokens_per_block)))
         try:
             log(f"Long context {tier // 1024}K: {blocks} synthetic Kotlin files")
-            run, expected, digest = request(blocks)
+            run, expected, digest = request(blocks, str(tier))
             actual = usage(run)
             case.update({"blocks": blocks, "prompt_sha256": digest, "actual_input_tokens": actual,
                          "elapsed_s": run.get("elapsed_s"), "finish_reason": run.get("finish_reason")})
@@ -1443,9 +1450,15 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
             result["suites"]["vision"]={"status":"NA","reason":"Нет доступного mmproj."}
         if args.long_context_max:
             slot = long_context_slot(profile, server)
+            def context_scope(label):
+                if process_sampler is None or process_identity is None:
+                    return nullcontext()
+                pid, ticks, engine = process_identity
+                return process_sampler.context_request(pid, ticks, label, engine=engine)
             execute("long_context", "Длинный контекст · Kotlin 32–128K",
                     args.context_timeout * (1 + sum(t <= args.long_context_max for t in LONG_CONTEXT_TIERS)),
-                    lambda t: long_context_suite(port, api_alias, t, args.long_context_max, slot, args.context_timeout))
+                    lambda t: long_context_suite(port, api_alias, t, args.long_context_max, slot,
+                                                 args.context_timeout, request_scope=context_scope))
         else:
             progress.skip(alias, "long_context", "Длинный контекст: не запрошен")
             result["suites"]["long_context"] = {"status": "NOT_REQUESTED"}
@@ -1484,9 +1497,14 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         if process_sampler is not None:
             result["gpu_process_telemetry"] = process_sampler.summary()
             result["gpu_workload_telemetry"] = process_sampler.workload_summary(result["suites"])
+            if args.long_context_max:
+                result["gpu_context_tier_telemetry"] = process_sampler.context_summary(
+                    result["suites"].get("long_context") or {}, args.long_context_max)
             core.atomic_json(folder / "gpu_process_telemetry.json",
                              {"summary": result["gpu_process_telemetry"],
-                              "workloads": result["gpu_workload_telemetry"], "samples": process_sampler.samples})
+                              "workloads": result["gpu_workload_telemetry"],
+                              "context_requests": result.get("gpu_context_tier_telemetry"),
+                              "samples": process_sampler.samples})
         result["stage_durations_s"]=dict(progress.stage_durations.get(alias,{ }))
         result["finished_at"]=dt.datetime.now().astimezone().isoformat()
         result["elapsed_s"]=round(time.monotonic()-telemetry_start,3)

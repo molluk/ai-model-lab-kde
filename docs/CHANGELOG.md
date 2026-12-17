@@ -2,6 +2,8 @@
 
 ## Unreleased — integrated development, December 2026
 
+- EXP-10f3b2a: separate context calibration and tier request observations in one synchronized sampler, exact requested scope and actual input usage, per-GPU sampled peaks and coverage. Sequential warm runtime; no extrapolation or selection change.
+
 - EXP-10f3b1: scoped context and Vision VRAM observations with before/poll/after labels, independent per-UUID peaks, boundary-only and incomplete coverage, and no automatic extrapolation or admission change.
 
 - EXP-10f2a: repeated quality-gated fixed-UUID advisory VRAM demand vectors, all-device prelaunch and postqueue inventory, independent per-GPU headroom and reserve. Queue JSON/Markdown only; no launch, remapping or guarded profile transfer.

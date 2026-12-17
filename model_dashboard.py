@@ -521,6 +521,22 @@ def render_model_report(model):
                       "Не точный пик и не расход на отдельное изображение или отдельный context tier. "
                       "Длительный контекст объединяет калибровку и все запрошенные уровни. "
                       "Не используется для автоматической экстраполяции VRAM. Детали в gpu_process_telemetry.json."])
+    context_gpu = model.get("gpu_context_tier_telemetry")
+    if isinstance(context_gpu, dict):
+        lines.extend(["", "## VRAM по запросам длинного контекста (EXP-10f3b2a)", "",
+                      "| Запрос | Фактический input | Статус теста | Покрытие | GPU UUID | До, MiB (compute) | Пик compute, MiB | Прирост, MiB | Пик GPU, MiB | Замеры |",
+                      "|---|---:|---|---|---|---:|---:|---:|---:|---:|"])
+        for label, row in (context_gpu.get("requests") or {}).items():
+            name = str(row["target_context"] // 1024) + "K" if row.get("target_context") else "Калибровка"
+            counts = f"{row.get('valid_samples', 0)}/{row.get('samples', 0)}"
+            for uuid, device in sorted((row.get("devices") or {}).items()) or [(None, {})]:
+                lines.append("| " + " | ".join(_md(v) for v in
+                    (name, row.get("actual_input_tokens"), row.get("suite_status"), row.get("status"),
+                     uuid, device.get("before_process_mib"), device.get("process_peak_mib"),
+                     device.get("observed_process_increase_mib"), device.get("device_peak_mib"), counts)) + " |")
+        lines.extend(["", "Запросы выполняются последовательно в одном runtime: ранее выделенные KV/cache и буферы "
+                      "могут сохраняться. Это не независимые холодные запуски и не точный максимум. "
+                      "Не экстраполировать на другой профиль или контекст."])
     lines.extend(["", "## Результаты этапов", "",
                   "| Этап | Результат | Проверки | Секунды | Входные токены | Выходные токены |",
                   "|---|---|---:|---:|---:|---:|"])
