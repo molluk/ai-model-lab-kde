@@ -88,6 +88,25 @@ class PlacementTests(unittest.TestCase):
                                            'split_mode': 'layer', 'tensor_split': ['2', '1']}
         self.assertEqual(self.assess(first=first)['status'], 'insufficient_evidence')
 
+    def test_explicit_placement_matching_observation_and_default_ngl(self):
+        a, b = 'GPU-0123456789abcdef', 'GPU-fedcba9876543210'
+        row = trial()
+        mapping = {A: a, B: b}
+        inventory = {mapping[k]: v for k, v in row['gpu_inventory_start'].items()}
+        row['gpu_inventory_start'] = inventory
+        telemetry = row['gpu_process_telemetry']
+        telemetry['devices'] = {mapping[k]: v for k, v in telemetry['devices'].items()}
+        telemetry['observed_gpu_uuids'] = sorted([a, b])
+        row['profile'] = {'placement_gpus': a + ',' + b, 'placement_split_mode': 'layer',
+                          'placement_tensor_split': '2,1', 'ngl': None}
+        row['explicit_gpu_placement'] = {'gpu_uuids': [a, b], 'split_mode': 'layer',
+                                         'tensor_split': ['2', '1']}
+        self.assertEqual(self.assess(row, copy.deepcopy(row), current=inventory)['status'],
+                         'observed_demand_fits')
+        row.pop('explicit_gpu_placement')
+        self.assertEqual(self.assess(row, copy.deepcopy(row), current=inventory)['status'],
+                         'insufficient_evidence')
+
     def test_invalid_vector(self):
         vector = self.assess()['devices']
         vector[B]['required_delta_mib'] = 1

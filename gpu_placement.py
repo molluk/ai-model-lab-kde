@@ -60,9 +60,14 @@ def _trial(summary):
     if not observed or evidence.get('observed_gpu_uuids') != sorted(observed):
         raise ValueError('unknown process placement')
     from benchmark_experiments import placement_spec
-    spec = placement_spec(summary.get('profile') or {})
-    if spec is not None and (summary.get('explicit_gpu_placement') != spec
-                             or sorted(spec['gpu_uuids']) != sorted(observed)):
+    profile = summary.get('profile') or {}
+    if not isinstance(profile, dict):
+        raise ValueError('invalid profile snapshot')
+    # Old/defaulted optional values appear as null in the report snapshot.
+    spec = placement_spec({k: v for k, v in profile.items() if v is not None})
+    if (spec is None and summary.get('explicit_gpu_placement') is not None
+            or spec is not None and (summary.get('explicit_gpu_placement') != spec
+                                     or sorted(spec['gpu_uuids']) != sorted(observed))):
         raise ValueError('requested GPU placement was not observed')
     return demand, sorted(observed)
 

@@ -1323,12 +1323,12 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     server=None
     metrics_before=None
     gpu_selector = str(profile.get('gpu') or '')
+    spec = experiments.placement_spec(profile) if experiments.placement_requested(profile) else None
     if experiment:
         gpu_selector = gpu_selector or str(core.settings().get('gpu_index', 0))
-        result['gpu_resource_start'] = gpu_resource_snapshot(gpu_selector)
+        result['gpu_resource_start'] = None if spec else gpu_resource_snapshot(gpu_selector)
         result['gpu_inventory_start'] = gpu_telemetry.inventory_snapshot()
     # The classic scalar chart remains one device; placement evidence is separate.
-    spec = experiments.placement_spec(profile) if experiments.placement_requested(profile) else None
     sample_gpu = spec['gpu_uuids'][0] if spec else ((result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector)
     process_sampler = gpu_telemetry.Sampler() if experiment else None
     process_identity = None

@@ -10189,7 +10189,8 @@ class Window(QMainWindow):
             config_keys = (
                 'context', 'gpu', 'backend', 'ngl', 'n_cpu_moe', 'parallel', 'batch',
                 'ubatch', 'flash_attn', 'no_kv_offload', 'cache_type_k', 'cache_type_v',
-                'jinja', 'reasoning_off', 'thinking_off', 'mmproj', 'image_min_tokens', 'sampling'
+                'jinja', 'reasoning_off', 'thinking_off', 'mmproj', 'image_min_tokens', 'sampling',
+                *experiments.PLACEMENT_FIELDS,
             )
             changes = []
             for key in config_keys:

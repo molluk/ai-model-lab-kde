@@ -444,6 +444,14 @@ def render_model_report(model):
         lines.append("- Экспериментальный профиль: " + _md(model["experiment"].get("changes")))
         lines.append("- Временный API alias: " + _md(model.get("api_alias")))
         lines.append("- Изменения не сохранялись в основной профиль при запуске теста.")
+    placement = model.get("explicit_gpu_placement")
+    if isinstance(placement, dict):
+        lines.extend([
+            "- GPU split (запрошенный порядок UUID): " + _md(placement.get("gpu_uuids")),
+            "- Split mode: " + _md(placement.get("split_mode")),
+            "- Tensor split: " + _md(placement.get("tensor_split")),
+            "- Скалярная телеметрия VRAM/температуры относится к первой GPU; распределение см. ниже.",
+        ])
     if model.get("started_by_benchmark") is False:
         lines.append("- Использован существующий сервер. Совпадение alias не доказывает совпадение всех фактических параметров с текущим профилем.")
     if model.get("error"):
