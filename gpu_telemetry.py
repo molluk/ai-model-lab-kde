@@ -289,7 +289,9 @@ class Sampler:
         phases = [r[phase_key] for r in rows]
         bounded = (len(rows) >= 2 and phases[0] == 'before' and phases[-1] == 'after'
                    and phases.count('before') == phases.count('after') == 1)
-        polls = sum(r[phase_key] == 'poll' for r in valid)
+        polls = sum(r[phase_key] == 'poll' and
+                    (phase_key != 'phase' or r.get('context_phase') not in ('before', 'after'))
+                    for r in valid)
         devices = {}
         for sample in valid:
             for uuid, d in sample['devices'].items():
@@ -340,7 +342,7 @@ class Sampler:
                 actual = case.get('input_tokens')
             else:
                 case = cases.get(label, {})
-                status = case.get('status', suite.get('status', 'NOT_RUN'))
+                status = case.get('status', 'NOT_RECORDED' if rows else 'NOT_RUN')
                 actual = case.get('actual_input_tokens')
             requests[label] = dict(self._scope_summary(rows, status, phase_key='context_phase'),
                                    target_context=None if label == 'calibration' else int(label),

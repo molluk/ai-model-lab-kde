@@ -1,5 +1,6 @@
 """Long-context capacity and quality regression tests; no HTTP or real GPU."""
 import copy
+from contextlib import contextmanager
 import json
 import re
 import unittest
@@ -26,6 +27,40 @@ class LongContextTests(unittest.TestCase):
              patch.object(bench, 'log'):
             result = bench.long_context_suite(19099, 'test', 100, maximum, slot, 20)
         return result, chat.call_count
+
+    def test_scope_tracks_only_requests_within_slot(self):
+        events = []
+        @contextmanager
+        def scope(label):
+            events.append(('before', label))
+            try:
+                yield
+            finally:
+                events.append(('after', label))
+        with patch.object(bench, 'chat', side_effect=self.fake_chat) as chat, patch.object(bench, 'log'):
+            result = bench.long_context_suite(19099, 'test', 100, 131072, 65536, 20,
+                                              request_scope=scope)
+        self.assertEqual(result['status'], 'PASS')
+        self.assertEqual(chat.call_count, 3)
+        self.assertEqual(events, [(phase, label) for label in ('calibration', '32768', '65536')
+                                 for phase in ('before', 'after')])
+
+    def test_scope_cancellation_before_chat_closes_scope(self):
+        events = []
+        @contextmanager
+        def scope(label):
+            events.append(('before', label))
+            bench.STOP.set()
+            try:
+                yield
+            finally:
+                events.append(('after', label))
+        with patch.object(bench, 'chat') as chat:
+            result = bench.long_context_suite(19099, 'test', 100, 32768, 32768, 20,
+                                              request_scope=scope)
+        self.assertEqual(result['status'], 'CANCELLED')
+        chat.assert_not_called()
+        self.assertEqual(events, [('before', 'calibration'), ('after', 'calibration')])
 
     def test_fixture_is_deterministic_and_distributes_facts(self):
         prompt, expected = bench.long_context_fixture(512)

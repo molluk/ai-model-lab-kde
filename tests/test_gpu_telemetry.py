@@ -221,6 +221,15 @@ class GpuTelemetryTests(unittest.TestCase):
             with sampler.context_request(42, 100, '32768'):
                 pass
 
+    def test_context_boundaries_do_not_count_as_stage_polls(self):
+        good = self.collect("GPU-aaaa, 42, 1000\n")
+        sampler = gt.Sampler(collector=lambda *args, **kwargs: good)
+        sampler.sample(42, 100, stage='long_context', phase='before', force=True)
+        with sampler.context_request(42, 100, '32768'):
+            pass
+        sampler.sample(42, 100, stage='long_context', phase='after', force=True)
+        self.assertEqual(sampler.workload_summary({})['stages']['long_context']['status'], 'boundary_only')
+
     def test_context_missing_probe_is_incomplete(self):
         good = self.collect("GPU-aaaa, 42, 1000\n")
         sampler = gt.Sampler(collector=mock.Mock(side_effect=[good, ValueError('missing'), good]))
