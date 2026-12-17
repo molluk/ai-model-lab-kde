@@ -68,6 +68,56 @@ class GpuTelemetryTests(unittest.TestCase):
         self.assertEqual(sampler.summary()["status"], "incomplete")
         self.assertEqual(sampler.summary()["valid_samples"], 1)
 
+    def test_startup_tracks_independent_device_peaks(self):
+        first = gt.parse_inventory("0, GPU-aaaa, 1000, 22000\n1, GPU-bbbb, 2000, 12000")
+        loading = gt.parse_inventory("0, GPU-aaaa, 20000, 22000\n1, GPU-bbbb, 5000, 12000")
+        ready = gt.parse_inventory("0, GPU-aaaa, 18000, 22000\n1, GPU-bbbb, 9000, 12000")
+        sampler = gt.StartupSampler(clock=lambda: 1, inventory=mock.Mock(side_effect=[first, loading, ready]))
+        sampler.sample('before_launch', force=True)
+        sampler.sample('loading', force=True)
+        sampler.sample('ready', force=True)
+        result = sampler.summary()
+        self.assertEqual(result['status'], 'observed')
+        self.assertFalse(result['exact_peak_verified'])
+        self.assertFalse(result['process_attribution'])
+        self.assertEqual(result['devices'][A]['observed_peak_mib'], 20000)
+        self.assertEqual(result['devices'][B]['observed_delta_mib'], 7000)
+
+    def test_startup_missing_sample_or_failure_is_incomplete(self):
+        first = gt.parse_inventory(INVENTORY)
+        for phase, middle in (('ready', None), ('failed', first)):
+            sampler = gt.StartupSampler(inventory=mock.Mock(side_effect=[first, middle, first]))
+            for step in ('before_launch', 'loading', phase):
+                sampler.sample(step, force=True)
+            self.assertEqual(sampler.summary()['status'], 'incomplete')
+        sampler = gt.StartupSampler(inventory=lambda: first)
+        sampler.sample('before_launch', force=True)
+        sampler.sample('ready', force=True)
+        self.assertEqual(sampler.summary()['status'], 'incomplete')
+
+    def test_startup_capacity_change_does_not_report_delta(self):
+        first = gt.parse_inventory(INVENTORY)
+        changed = {A: first[A]}
+        sampler = gt.StartupSampler(inventory=mock.Mock(side_effect=[first, changed, changed]))
+        for phase in ('before_launch', 'loading', 'ready'):
+            sampler.sample(phase, force=True)
+        result = sampler.summary()
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertIsNone(result['devices'][A]['observed_delta_mib'])
+
+    def test_startup_throttle_and_forced_end(self):
+        first = gt.parse_inventory(INVENTORY)
+        inventory = mock.Mock(return_value=first)
+        clock = mock.Mock(side_effect=[0, 0, .5, 1.1, 1.2])
+        sampler = gt.StartupSampler(clock=clock, inventory=inventory)
+        sampler.sample('before_launch', force=True)
+        sampler.sample('loading')
+        sampler.sample('loading')
+        sampler.sample('ready', force=True)
+        self.assertEqual(inventory.call_count, 3)
+        self.assertEqual(sampler.summary()['status'], 'observed')
+        self.assertEqual(sampler.summary()['max_sample_gap_s'], 1.1)
+
     def test_inventory_change_invalidates_coverage(self):
         first = self.collect("GPU-aaaa, 42, 1000\n")
         second = {A: first[A]}

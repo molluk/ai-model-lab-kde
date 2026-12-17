@@ -1324,10 +1324,11 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     metrics_before=None
     gpu_selector = str(profile.get('gpu') or '')
     spec = experiments.placement_spec(profile) if experiments.placement_requested(profile) else None
+    startup_sampler = gpu_telemetry.StartupSampler() if experiment else None
     if experiment:
         gpu_selector = gpu_selector or str(core.settings().get('gpu_index', 0))
         result['gpu_resource_start'] = None if spec else gpu_resource_snapshot(gpu_selector)
-        result['gpu_inventory_start'] = gpu_telemetry.inventory_snapshot()
+        result['gpu_inventory_start'] = startup_sampler.sample('before_launch', force=True)
     # The classic scalar chart remains one device; placement evidence is separate.
     sample_gpu = spec['gpu_uuids'][0] if spec else ((result.get('gpu_resource_start') or {}).get('uuid') or gpu_selector)
     process_sampler = gpu_telemetry.Sampler() if experiment else None
@@ -1341,10 +1342,19 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
     def tick():
         sample_hardware(samples, sample_gpu, telemetry_start)
         sample_process()
+    def startup_tick():
+        if startup_sampler is not None:
+            startup_sampler.sample('loading')
+        tick()
+
     try:
-        server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
-                            lambda:ensure_server(profile,args.startup_timeout,experimental=True) if experiment
-                            else ensure_server(profile,args.startup_timeout),tick)
+        try:
+            server=progress.run(alias,"startup",f"Запуск / проверка {name}",args.startup_timeout,
+                                lambda:ensure_server(profile,args.startup_timeout,experimental=True) if experiment
+                                else ensure_server(profile,args.startup_timeout),startup_tick)
+        finally:
+            if startup_sampler is not None:
+                startup_sampler.sample('ready' if server and server.get('owned') else 'failed', force=True)
         result.update(started_by_benchmark=server["owned"],pid=server["process"].pid if server["process"] else server.get("native_pid"),
                       port=server["port"],startup_s=round(time.monotonic()-telemetry_start,2),
                       actual_command=server["command"],server_log=server["log"])
@@ -1450,6 +1460,10 @@ def run_model(profile,index,total,root,progress,args, *, experiment=None):
         if not samples: tick()
         write_telemetry(folder/"telemetry.csv",samples)
         result["hardware"]=hardware_summary(samples); result["telemetry_samples"]=len(samples)
+        if startup_sampler is not None:
+            result["gpu_startup_telemetry"] = startup_sampler.summary()
+            core.atomic_json(folder / "gpu_startup_telemetry.json",
+                             {"summary": result["gpu_startup_telemetry"], "samples": startup_sampler.samples})
         if process_sampler is not None:
             result["gpu_process_telemetry"] = process_sampler.summary()
             core.atomic_json(folder / "gpu_process_telemetry.json",

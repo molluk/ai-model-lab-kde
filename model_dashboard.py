@@ -476,6 +476,21 @@ def render_model_report(model):
     ):
         lines.append(f"| {label} | {_fmt(value, digits)} |")
     lines.extend(["", "— означает отсутствие измерения. Токены учитываются только по сохранённым ответам; расход неуспешных запросов может быть неизвестен. Основная телеметрия отражает весь выбранный GPU / систему."])
+    startup_gpu = model.get("gpu_startup_telemetry")
+    if isinstance(startup_gpu, dict):
+        lines.extend(["", "## VRAM во время загрузки (EXP-10f3a)", "",
+                      "Статус наблюдения: " + _md(startup_gpu.get("status")),
+                      "Валидные замеры: " + _md(startup_gpu.get("valid_samples")) + " / " + _md(startup_gpu.get("samples")),
+                      "Максимальный интервал между валидными замерами, с: " + _fmt(startup_gpu.get("max_sample_gap_s"), 3),
+                      "", "| GPU UUID | До запуска, MiB | Наблюдаемый пик, MiB | Дельта, MiB | Замеры |",
+                      "|---|---:|---:|---:|---:|"])
+        for uuid, row in sorted((startup_gpu.get("devices") or {}).items()):
+            lines.append("| " + " | ".join(_md(value) for value in
+                         (uuid, row.get("baseline_used_mib"), row.get("observed_peak_mib"),
+                          row.get("observed_delta_mib"), row.get("samples"))) + " |")
+        lines.extend(["", "Замеры всей GPU включают фоновую нагрузку; короткие пики могли быть пропущены. "
+                      "Не доказаны точный максимум и принадлежность процессу. "
+                      "Не используются как разрешение запуска. Подробности: gpu_startup_telemetry.json."])
     process_gpu = model.get("gpu_process_telemetry")
     if isinstance(process_gpu, dict):
         lines.extend(["", "## VRAM процессов по физическим GPU (EXP-10f1)", "",

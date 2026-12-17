@@ -5,6 +5,7 @@ process rows are not a measurement of graphics allocations or future demand.
 """
 from __future__ import annotations
 
+import copy
 import csv
 import io
 from pathlib import Path
@@ -128,6 +129,69 @@ def collect(root_pid, root_ticks, *, engine=None, query=_query, tree=process_tre
             {"pid": pid, "ticks": before[pid][1], "used_mib": memory}
             for pid, memory in sorted(pids.items())])
     return devices
+
+
+class StartupSampler:
+    """Whole-device startup samples, separate from owned compute allocations."""
+    interval_s = 1.0
+
+    def __init__(self, *, clock=time.monotonic, inventory=inventory_snapshot):
+        self.clock, self.inventory = clock, inventory
+        self.started = clock()
+        self.last = None
+        self.samples = []
+        self.truncated = False
+
+    def sample(self, phase, *, force=False):
+        if phase not in ('before_launch', 'loading', 'ready', 'failed'):
+            raise ValueError('Invalid startup sample phase')
+        now = self.clock()
+        if not force and self.last is not None and now - self.last < self.interval_s:
+            return None
+        self.last = now
+        if len(self.samples) >= MAX_SAMPLES:
+            self.truncated = True
+            return None
+        try:
+            devices = self.inventory()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            devices = None
+        row = {'seconds': round(now - self.started, 3), 'phase': phase,
+               'devices': copy.deepcopy(devices) if devices else None}
+        self.samples.append(row)
+        return copy.deepcopy(row['devices'])
+
+    def summary(self):
+        valid = [row for row in self.samples if row['devices'] is not None]
+        baseline = self.samples[0]['devices'] if self.samples and self.samples[0]['phase'] == 'before_launch' else None
+        capacities = {uuid: row['total_mib'] for uuid, row in (baseline or {}).items()}
+        consistent = bool(capacities) and all(
+            {uuid: device['total_mib'] for uuid, device in row['devices'].items()} == capacities
+            for row in valid)
+        devices = {}
+        for sample in valid:
+            for uuid, device in sample['devices'].items():
+                entry = devices.setdefault(uuid, {'samples': 0, 'observed_peak_mib': None,
+                    'baseline_used_mib': (baseline or {}).get(uuid, {}).get('used_mib')})
+                entry['samples'] += 1
+                used = device['used_mib']
+                if entry['observed_peak_mib'] is None or used > entry['observed_peak_mib']:
+                    entry['observed_peak_mib'] = used
+        for uuid, entry in devices.items():
+            baseline_used = entry['baseline_used_mib']
+            entry['observed_delta_mib'] = (max(0, entry['observed_peak_mib'] - baseline_used)
+                                           if consistent and baseline_used is not None else None)
+        last_phase = self.samples[-1]['phase'] if self.samples else None
+        gaps = [right['seconds'] - left['seconds'] for left, right in zip(valid, valid[1:])]
+        covered = (consistent and last_phase == 'ready' and len(valid) == len(self.samples)
+                   and not self.truncated and any(row['phase'] == 'loading' for row in valid))
+        return {'schema_version': 1, 'scope': 'whole_device_startup',
+                'status': 'observed' if covered else 'incomplete',
+                'ready_observed': last_phase == 'ready' and self.samples[-1]['devices'] is not None,
+                'samples': len(self.samples), 'valid_samples': len(valid),
+                'inventory_consistent': consistent, 'truncated': self.truncated,
+                'max_sample_gap_s': round(max(gaps), 3) if gaps else None,
+                'exact_peak_verified': False, 'process_attribution': False, 'devices': devices}
 
 
 class Sampler:
