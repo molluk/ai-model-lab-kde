@@ -601,3 +601,5 @@ GUI: 1–5 полных прогонов каждого варианта, по �
 - [ ] EXP-11b: persistent approved job queue, single-flight exclusive GPU lease across runner/GUI, independent worker with explicit cancellation and runtime ownership; safe agent shutdown/resume with session handoff.
 - [ ] EXP-11c: iterative plans and limits on trials, time and VRAM; dedicated UI and explicit approval; DreamTeam role/tool integration, reuse existing guarded save and multi-GPU advisory.
 - [ ] EXP-11d: end-to-end real llama.cpp/STRATA acceptance, reproducible Android quality suites, verified long context, performance and recovery.
+
+EXP-11a follow-up: добавлен явный EXP-09 long_context_max, тест установки Skill, исправлена ранее существовавшая SyntaxError в skill_manager.py и неполный fixture release preflight. CI первого коммита остановился на SyntaxError; повторная приёмка открыта.

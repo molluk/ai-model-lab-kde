@@ -66,7 +66,7 @@ class TestInstallerModules(unittest.TestCase):
             for name in ("install.sh", "run.sh", "README.md", "LICENSE", "NOTICE",
                          "models.example.json", "settings.example.json", "services.example.json"):
                 shutil.copy2(ROOT / name, source / name)
-            for name in ("benchmarks", "tests", "assets", "locales", "docs", "extensions"):
+            for name in ("benchmarks", "tests", "assets", "locales", "docs", "extensions", "skills"):
                 shutil.copytree(ROOT / name, source / name,
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             env = os.environ.copy()
@@ -84,6 +84,8 @@ class TestInstallerModules(unittest.TestCase):
             self.assertTrue((dest / "backend_manager.py").is_file())
             self.assertTrue((dest / "model_dashboard.py").is_file())
             self.assertTrue((dest / "agent_tools_mcp.py").is_file())
+            self.assertTrue((dest / "model_optimizer.py").is_file())
+            self.assertTrue((dest / "skills/model-optimizer/SKILL.md").is_file())
             self.assertTrue((dest / "skill_manager.py").is_file())
             self.assertTrue((dest / "image_tools.py").is_file())
             self.assertTrue((dest / "agent_benchmark.py").is_file())

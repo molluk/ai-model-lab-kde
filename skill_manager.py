@@ -406,7 +406,7 @@ Never write models.json directly, bypass a failed resource preflight, stop unrel
 or start/restart a runtime on the user's behalf. Saving requires explicit user confirmation and
 a fresh resource check. If headroom is insufficient, stop competing workloads or rerun the queue.
 Record unverified context, failed runs and manual acceptance separately; never invent measurements.
-"""),
+""",
 )
 
 HR_CONTRIBUTION_RULE = (

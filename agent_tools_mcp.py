@@ -174,7 +174,8 @@ TOOLS += [
                     "type": "integer",
                     "minimum": 256,
                     "maximum": 65536
-                }
+                },
+                "long_context_max": {"type": "integer", "enum": [0, 32768, 65536, 98304, 131072]}
             },
             "required": [
                 "alias",

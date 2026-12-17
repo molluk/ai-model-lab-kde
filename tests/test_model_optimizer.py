@@ -42,3 +42,9 @@ class OptimizerTests(unittest.TestCase):
     def test_rejects_path_traversal(self):
         with self.assertRaises(ValueError):
             optimizer.report('test', '../summary.json')
+
+    def test_long_context_is_explicit(self):
+        result = optimizer.plan('test', self.base, self.variants, long_context_max=131072)
+        self.assertEqual(result['argv'][-2:], ['--long-context-max', '131072'])
+        with self.assertRaises(ValueError):
+            optimizer.plan('test', self.base, self.variants, long_context_max=12345)

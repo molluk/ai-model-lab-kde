@@ -35,7 +35,7 @@ def inspect(alias):
             'note': 'Current GPU usage includes running models; not a fit prediction.'}
 
 
-def plan(alias, base, variants, repeats=3, reserve_mib=2048):
+def plan(alias, base, variants, repeats=3, reserve_mib=2048, long_context_max=0):
     profile, _ = _profile(alias)
     if base != experiments.fingerprint(profile):
         raise ValueError('Saved profile changed; inspect again')
@@ -45,6 +45,8 @@ def plan(alias, base, variants, repeats=3, reserve_mib=2048):
         raise ValueError('Invalid VRAM reserve')
     if not isinstance(variants, list) or not 2 <= len(variants) <= experiments.MAX_QUEUE:
         raise ValueError('Require 2–12 variants including the baseline')
+    if type(long_context_max) is not int or long_context_max not in (0, 32768, 65536, 98304, 131072):
+        raise ValueError('Unsupported long-context tier')
     entries = []
     for row in variants:
         if not isinstance(row, dict) or set(row) != {'name', 'changes'}:
@@ -56,10 +58,11 @@ def plan(alias, base, variants, repeats=3, reserve_mib=2048):
     argv = [sys.executable, str(Path(__file__).resolve().with_name('benchmark_v2.py')),
             '--profile', alias, '--experiment-queue',
             json.dumps(entries, ensure_ascii=False, separators=(',', ':')),
-            '--queue-repeats', str(repeats), '--queue-vram-reserve', str(reserve_mib)]
-    return {'status': 'plan_only', 'alias': alias, 'trials': len(entries) * repeats,
+            '--queue-repeats', str(repeats), '--queue-vram-reserve', str(reserve_mib),
+            '--long-context-max', str(long_context_max)]
+    return {'status': 'plan_only', 'alias': alias, 'trials': len(entries) * repeats, 'long_context_max': long_context_max,
             'entries': entries, 'argv': argv, 'command': shlex.join(argv),
-            'requires_user': 'Review plan, close agent, stop managed models using AI Model Lab, then run command in terminal. Do not launch from agent.',
+            'requires_user': 'Review plan, close agent, stop managed models using AI Model Lab, then run command in bash terminal. Do not launch from agent.',
             'note': 'No model settings changed. Offline/static code checks; no generated-code execution or dependency downloads enabled.'}
 
 
