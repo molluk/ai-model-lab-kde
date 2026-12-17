@@ -97,6 +97,37 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'two visible'):
             ex.placement_launch(candidate, backend, {}, {a: {}, b: {}}, run=run)
 
+    def test_placement_picker_inventory_uses_uuid_and_fresh_memory(self):
+        a, b = 'GPU-0123456789abcdef', 'GPU-fedcba9876543210'
+        inventory = {a: {'index': 1, 'used_mib': 2000, 'total_mib': 22000},
+                     b: {'index': 0, 'used_mib': 1000, 'total_mib': 12000}}
+        rows = ex.placement_picker_rows(inventory, [{'uuid': a, 'name': '2080 Ti'}])
+        self.assertEqual([r['uuid'] for r in rows], [b, a])
+        self.assertEqual(rows[1]['free_mib'], 20000)
+        self.assertEqual(rows[1]['name'], '2080 Ti')
+        self.assertEqual(ex.placement_picker_rows(None), [])
+        inventory[b]['index'] = 1
+        self.assertEqual(ex.placement_picker_rows(inventory), [])
+
+    def test_placement_picker_preserves_other_fields_and_reset_is_local(self):
+        draft = {'base': ex.fingerprint(self.base), 'fields': ex.field_values(self.base)}
+        draft['fields']['context'] = '32768'
+        values = {'placement_gpus': 'GPU-0123456789abcdef,GPU-fedcba9876543210',
+                  'placement_split_mode': 'layer', 'placement_tensor_split': '2,1'}
+        updated = ex.placement_picker_draft(self.base, draft, values)
+        self.assertEqual(updated['fields']['context'], '32768')
+        self.assertEqual(draft['fields']['placement_gpus'], '')
+        cleared = ex.placement_picker_draft(self.base, updated, {key: '' for key in values})
+        self.assertEqual(ex.parse_fields(self.base, cleared['fields']), {'context': 32768})
+        self.assertEqual(self.base['context'], 65536)
+
+    def test_placement_picker_does_not_override_stale_or_guarded_draft(self):
+        values = {key: '' for key in ex.PLACEMENT_FIELDS}
+        for draft in ({'base': 'stale', 'fields': {}},
+                      {'base': ex.fingerprint(self.base), 'fields': {}, 'selection_guard': {}}):
+            with self.assertRaises(ValueError):
+                ex.placement_picker_draft(self.base, draft, values)
+
     def test_bad_draft_text(self):
         for value in ('32K', '-1', '3.2', '1e5'):
             with self.assertRaises(ValueError):

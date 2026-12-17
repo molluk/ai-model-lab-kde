@@ -159,6 +159,24 @@ def qt_child(mode):
                 window.edit_benchmark_experiment('context', '65536')
                 window.show_benchmark_experiment()
                 assert window.experiment_fields['context'].text() == '65536'
+                a, b = 'GPU-0123456789abcdef', 'GPU-fedcba9876543210'
+                rows = [{'uuid': uuid, 'index': i, 'name': 'Fixture GPU',
+                         'free_mib': 8000, 'total_mib': 12000} for i, uuid in enumerate((a, b))]
+                picker = gui.PlacementPickerDialog(window, rows, {})
+                assert not picker.apply_button.isEnabled()
+                for device in picker.devices:
+                    device.setCurrentIndex(device.findData(a))
+                assert not picker.apply_button.isEnabled()
+                picker.devices[1].setCurrentIndex(picker.devices[1].findData(b))
+                assert picker.apply_button.isEnabled()
+                picker.weights[0].setValue(2)
+                picker.apply_placement()
+                assert picker.selection['placement_gpus'] == a + ',' + b
+                assert picker.selection['placement_tensor_split'] == '2,1'
+                missing = gui.PlacementPickerDialog(window, rows[:1], picker.selection)
+                assert not missing.apply_button.isEnabled()
+                missing.clear_placement()
+                assert not any(missing.selection.values())
                 advanced = window.bench_v2_advanced_group.isChecked()
                 timeout = window.bench_v2_request_timeout.value()
                 window.bench_v2_long_context.setCurrentIndex(window.bench_v2_long_context.findData(131072))

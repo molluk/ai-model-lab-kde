@@ -1379,6 +1379,19 @@
     "Контекст: ": "Context: ",
     "Перенести параметры в экспериментальные настройки? Основной профиль не изменится.": "Transfer parameters to experimental settings? The main profile will not change.",
     "Недостаточно VRAM или невозможно подтвердить устройство: ": "Insufficient VRAM or unable to verify the device: ",
-    " токенов; фактический вход: ": " tokens; measured input: "
+    " токенов; фактический вход: ": " tokens; measured input: ",
+    "Распределение модели между GPU": "Model distribution across GPUs",
+    "Свободная VRAM — снимок на момент открытия. Веса относительные, не объём памяти. Первый GPU — основной для row.": "Free VRAM is a snapshot at opening. Weights are relative, not memory amounts. The first GPU is the main device in row mode.",
+    "Выбери GPU": "Select GPU",
+    "GPU недоступен: ": "GPU unavailable: ",
+    "Вес": "Weight",
+    "Применить к тесту": "Apply to experiment",
+    "Убрать GPU split": "Remove GPU split",
+    "Параметры только для эксперимента.": "Experiment-only parameters.",
+    "Выбери две разные доступные GPU.": "Select two distinct available GPUs.",
+    "Выбрать GPU для эксперимента": "Select GPUs for experiment",
+    "Сначала очисти устаревший или защищённый черновик.": "Clear the stale or guarded draft first.",
+    "Состояние изменилось. Повтори выбор GPU.": "State changed. Select GPUs again.",
+    "Чтение списка GPU": "Reading GPU inventory"
   }
 }

@@ -129,6 +129,47 @@ def placement_spec(profile):
     return {'gpu_uuids': devices, 'split_mode': mode, 'tensor_split': weights}
 
 
+def placement_picker_rows(inventory, names=()):
+    """Display only current physical UUIDs; names are supplementary, not identity."""
+    if not isinstance(inventory, dict):
+        return []
+    labels = {row.get('uuid'): row.get('name') for row in names
+              if isinstance(row, dict) and isinstance(row.get('uuid'), str)
+              and isinstance(row.get('name'), str)}
+    rows, indices = [], set()
+    for uuid, row in inventory.items():
+        if (not isinstance(uuid, str) or not re.fullmatch(r'GPU-[A-Za-z0-9-]{10,80}', uuid)
+                or not isinstance(row, dict)):
+            return []
+        index, used, total = (row.get(k) for k in ('index', 'used_mib', 'total_mib'))
+        if (any(type(x) is not int for x in (index, used, total))
+                or index < 0 or index in indices or not 0 <= used <= total or total <= 0):
+            return []
+        indices.add(index)
+        rows.append({'uuid': uuid, 'index': index, 'name': labels.get(uuid) or '',
+                     'free_mib': total - used, 'total_mib': total})
+    return sorted(rows, key=lambda row: row['index'])
+
+
+def placement_picker_draft(profile, draft, values):
+    """Replace only the placement fields of the current experimental draft."""
+    if native(profile) or placement_requested(profile):
+        raise ValueError('Placement picker requires a normal llama.cpp profile')
+    if not isinstance(values, dict) or set(values) != set(PLACEMENT_FIELDS):
+        raise ValueError('Invalid placement fields')
+    if any(not isinstance(value, str) for value in values.values()):
+        raise ValueError('Invalid placement value')
+    base = fingerprint(profile)
+    if draft is not None and (draft.get('base') != base or draft.get('selection_guard') is not None):
+        raise ValueError('Clear stale or recommendation-guarded draft before editing placement')
+    updated = copy.deepcopy(draft) if draft is not None else {'base': base, 'fields': field_values(profile)}
+    updated['fields'].update(values)
+    if any(values.values()):
+        changes = parse_fields(profile, updated['fields'])
+        apply(profile, changes)
+    return updated
+
+
 def placement_launch(profile, backend, env, inventory, *, run=subprocess.run):
     """Validate current UUIDs and the actual backend CLI before spawning the model."""
     spec = placement_spec(profile)

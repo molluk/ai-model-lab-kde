@@ -90,6 +90,7 @@ import auto_tune
 import benchmark_experiments as experiments
 import experiment_library
 import experiment_comparison
+import gpu_telemetry
 import dreamteam_integration
 import skill_optimization
 import pi_bridge_manager
@@ -305,6 +306,87 @@ def cpu_summary(cpu):
             T('логических процессоров') + '\n' +
             fmt(cpu.get('frequency_avg_mhz'), ' MHz') + ' · ' +
             fmt(cpu.get('temperature_max_c'), ' °C'))
+
+
+class PlacementPickerDialog(QDialog):
+    """Local inventory snapshot; writes no profile and starts no model."""
+    def __init__(self, parent, rows, values):
+        super().__init__(parent)
+        self.setWindowTitle(T('Распределение модели между GPU'))
+        self.resize(650, 310)
+        self.selection = None
+        layout = QVBoxLayout(self)
+        note = QLabel(T('Свободная VRAM — снимок на момент открытия. Веса относительные, не объём памяти. Первый GPU — основной для row.'))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        form = QFormLayout()
+        self.devices = [QComboBox(), QComboBox()]
+        self.weights = [QSpinBox(), QSpinBox()]
+        selected = values.get('placement_gpus', '').split(',')
+        weights = values.get('placement_tensor_split', '').split(',')
+        for index, (picker, weight) in enumerate(zip(self.devices, self.weights)):
+            picker.addItem(T('Выбери GPU'), '')
+            for row in rows:
+                label = f"GPU {row['index']} · {row['name']} · {row['free_mib']}/{row['total_mib']} MiB"
+                picker.addItem(label, row['uuid'])
+                picker.setItemData(picker.count() - 1, row['uuid'], Qt.ItemDataRole.ToolTipRole)
+            uuid = selected[index] if len(selected) == 2 else ''
+            # Missing historical UUID is visible but never silently remapped.
+            if uuid and picker.findData(uuid) < 0:
+                picker.addItem(T('GPU недоступен: ') + uuid, '')
+                picker.setCurrentIndex(picker.count() - 1)
+            else:
+                picker.setCurrentIndex(max(0, picker.findData(uuid)))
+            weight.setRange(1, 9999)
+            raw = weights[index] if len(weights) == 2 else ''
+            weight.setValue(int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 4
+                            and 1 <= int(raw) <= 9999 else 1)
+            row_widget = QWidget()
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.addWidget(picker, 1)
+            row_layout.addWidget(QLabel(T('Вес')))
+            row_layout.addWidget(weight)
+            form.addRow(f"CUDA{index}", row_widget)
+        self.mode = QComboBox()
+        self.mode.addItems(['layer', 'row'])
+        self.mode.setCurrentText(values.get('placement_split_mode') or 'layer')
+        form.addRow('Split mode', self.mode)
+        layout.addLayout(form)
+        self.hint = QLabel('')
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.apply_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.apply_button.setText(T('Применить к тесту'))
+        reset = buttons.addButton(T('Убрать GPU split'), QDialogButtonBox.ButtonRole.ResetRole)
+        reset.clicked.connect(self.clear_placement)
+        buttons.accepted.connect(self.apply_placement)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        for picker in self.devices:
+            picker.currentIndexChanged.connect(self.update_validity)
+        self.update_validity()
+
+    def update_validity(self, *_):
+        first, second = (picker.currentData() for picker in self.devices)
+        valid = bool(first and second and first != second)
+        self.apply_button.setEnabled(valid)
+        self.hint.setText(T('Параметры только для эксперимента.') if valid
+                          else T('Выбери две разные доступные GPU.'))
+
+    def clear_placement(self):
+        self.selection = {key: '' for key in experiments.PLACEMENT_FIELDS}
+        self.accept()
+
+    def apply_placement(self):
+        first, second = (picker.currentData() for picker in self.devices)
+        if not first or not second or first == second:
+            return
+        self.selection = {'placement_gpus': first + ',' + second,
+                          'placement_split_mode': self.mode.currentText(),
+                          'placement_tensor_split': ','.join(str(w.value()) for w in self.weights)}
+        self.accept()
 
 
 class CpuMonitorDialog(QDialog):
@@ -7924,6 +8006,9 @@ class Window(QMainWindow):
             grid.addWidget(label, index // 3 * 2, index % 3)
             grid.addWidget(field, index // 3 * 2 + 1, index % 3)
         layout.addLayout(grid)
+        self.experiment_placement_button = btn(T('Выбрать GPU для эксперимента'), self.open_experiment_placement)
+        self.experiment_placement_button.setEnabled(False)
+        layout.addWidget(self.experiment_placement_button)
         buttons = QHBoxLayout()
         self.experiment_auto_tune_button = btn(T('AutoTune — подобрать параметры'), self.open_experiment_auto_tune)
         buttons.addWidget(self.experiment_auto_tune_button)
@@ -8239,12 +8324,17 @@ class Window(QMainWindow):
             self.experiment_clear_button.setEnabled(False)
             self.experiment_save_button.setEnabled(False)
             self.experiment_variant_save.setEnabled(False)
+            self.experiment_placement_button.setEnabled(False)
             for field in self.experiment_fields.values():
                 field.clear()
             return
         draft = self._experiment_drafts.get(alias)
         values = draft['fields'] if draft else experiments.field_values(profile)
         visible = set(experiments.fields_for(profile))
+        placement_visible = set(experiments.PLACEMENT_FIELDS) <= visible
+        self.experiment_placement_button.setVisible(placement_visible)
+        self.experiment_placement_button.setEnabled(placement_visible and not self.experiment_busy()
+            and not self._experiment_save_pending and not getattr(self, '_placement_picker_pending', False))
         for key, field in self.experiment_fields.items():
             field.setVisible(key in visible)
             self.experiment_field_labels[key].setVisible(key in visible)
@@ -8290,6 +8380,56 @@ class Window(QMainWindow):
         self.experiment_clear_button.setEnabled(draft is not None)
         self.experiment_save_button.setEnabled(status == 'modified' and not explicit and not self._experiment_save_pending)
         self.experiment_variant_save.setEnabled(status == 'modified' and not self._experiment_save_pending)
+
+    def open_experiment_placement(self):
+        alias = self.benchmark_experiment_alias()
+        profile = self.profile_lookup(alias) if alias else None
+        if (not profile or self.experiment_busy() or self._experiment_save_pending
+                or self._selection_transfer_pending or getattr(self, '_placement_picker_pending', False)):
+            return
+        original = copy.deepcopy(self._experiment_drafts.get(alias))
+        snapshot = copy.deepcopy(profile)
+        base = experiments.fingerprint(snapshot)
+        if original is not None and (original.get('base') != base or original.get('selection_guard')):
+            QMessageBox.warning(self, 'GPU split', T('Сначала очисти устаревший или защищённый черновик.'))
+            return
+        self._placement_picker_pending = True
+        self.experiment_placement_button.setEnabled(False)
+
+        def load():
+            if backend_manager.resolve(profile=snapshot)['kind'] != 'llama':
+                raise ValueError('GPU split is currently supported only for llama.cpp experiments')
+            inventory = gpu_telemetry.inventory_snapshot()
+            rows = experiments.placement_picker_rows(inventory, multi.gpu_inventory() if inventory else [])
+            return json.dumps(rows, ensure_ascii=False)
+
+        def still_current():
+            current = self.profile_lookup(alias)
+            return (current is not None and experiments.fingerprint(current) == base
+                    and self.benchmark_experiment_alias() == alias
+                    and self._experiment_drafts.get(alias) == original
+                    and not self.experiment_busy() and not self._experiment_save_pending
+                    and not self._selection_transfer_pending)
+
+        def loaded(success, payload):
+            try:
+                if not success or not still_current():
+                    return
+                values = original['fields'] if original else experiments.field_values(snapshot)
+                dialog = PlacementPickerDialog(self, json.loads(payload), values)
+                if dialog.exec() != QDialog.DialogCode.Accepted or dialog.selection is None:
+                    return
+                if not still_current():
+                    raise ValueError(T('Состояние изменилось. Повтори выбор GPU.'))
+                updated = experiments.placement_picker_draft(snapshot, original, dialog.selection)
+                self._experiment_drafts[alias] = updated
+            except (ValueError, TypeError, KeyError) as exc:
+                QMessageBox.warning(self, 'GPU split', str(exc))
+            finally:
+                self._placement_picker_pending = False
+                self.show_benchmark_experiment()
+
+        self.async_call(T('Чтение списка GPU'), load, loaded)
 
     def edit_benchmark_experiment(self, key, value):
         alias = self.benchmark_experiment_alias()
