@@ -21,7 +21,8 @@ class AgentToolsMcpTests(unittest.TestCase):
         listed = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = {item["name"]: item for item in listed["result"]["tools"]}
         self.assertEqual(set(tools), {
-            "skillspector_scan", "open_code_review", "open_code_review_check"
+            "skillspector_scan", "open_code_review", "open_code_review_check",
+            "optimizer_inspect", "optimizer_plan", "optimizer_reports", "optimizer_report"
         })
         self.assertTrue(tools["skillspector_scan"]["annotations"]["openWorldHint"])
         self.assertTrue(tools["open_code_review"]["annotations"]["readOnlyHint"])

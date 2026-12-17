@@ -37,3 +37,7 @@ Global Pi/OpenCode configuration files and user MCP servers are not overwritten.
 ## Security boundaries
 
 MCP is not an OS sandbox. The processes run with the user's permissions. MCP input paths are restricted to the current workspace and checked for symlink escapes, but this does not replace OS isolation or the client's own permission controls. Treat scanned Skills, project source and OCR comments as untrusted data.
+
+## Model Optimization Agent (EXP-11a)
+
+Import `skills/model-optimizer/SKILL.md` manually. The four read-only MCP tools are `optimizer_inspect`, `optimizer_plan`, `optimizer_reports`, and `optimizer_report`. Plans require an unchanged baseline, exact profile fingerprint and 2–5 rounds. Review the command, close the agent, stop managed runtimes and run it in a separate terminal. Reopen the agent to inspect the completed report. No automatic runtime stop, restart, profile save or generated-code execution. See [Russian guide](AGENT_TOOLS_RU.md) for acceptance steps.

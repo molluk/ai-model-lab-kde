@@ -594,3 +594,10 @@ GUI: 1–5 полных прогонов каждого варианта, по �
 
 - [x] Отчёты → «Перепроверить VRAM по GPU»: асинхронное чтение исходных batch/model trial, сверка base/overrides/rounds, повторный расчёт ranking и исторического placement, новый снимок NVIDIA inventory. Отказ при недостоверных данных; вывод по каждому UUID, без автоматического переноса.
 - [ ] Unit: `python3 -m unittest discover -s tests -p 'test_experiment_transfer.py' -v`; Qt: `python3 ui_acceptance.py --qt`; вручную выбрать завершённую очередь EXP-10f2a, занять VRAM на одной GPU и перепроверить, проверить отказ для изменённого профиля/отчёта и исчезнувшего UUID. Сверить, что отчёт и models.json не изменились. Следующее — EXP-10f2b2 (split/placement).
+
+### EXP-11 — Model Optimization Agent (17.12.2026)
+
+- [x] EXP-11a: read-only MCP inspection, validated queue plan with explicit baseline and exact fingerprint, manual independent Benchmark v2 command, list/inspect queue reports with existing guarded verification; shipped Skill, Pi direct tools, installer/preflight and unit regressions. No profile writes or automatic runtime stops. Tests added; actual suite and live acceptance open.
+- [ ] EXP-11b: persistent approved job queue, single-flight exclusive GPU lease across runner/GUI, independent worker with explicit cancellation and runtime ownership; safe agent shutdown/resume with session handoff.
+- [ ] EXP-11c: iterative plans and limits on trials, time and VRAM; dedicated UI and explicit approval; DreamTeam role/tool integration, reuse existing guarded save and multi-GPU advisory.
+- [ ] EXP-11d: end-to-end real llama.cpp/STRATA acceptance, reproducible Android quality suites, verified long context, performance and recovery.
