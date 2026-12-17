@@ -9072,6 +9072,12 @@ class Window(QMainWindow):
         row2.addStretch()
         self.reports.itemSelectionChanged.connect(self.update_report_actions)
         reports_layout.addLayout(row2)
+        placement_row = QHBoxLayout()
+        self.recheck_placement_button = btn(T('Перепроверить VRAM по GPU'), self.recheck_queue_placement)
+        self.recheck_placement_button.setEnabled(False)
+        placement_row.addWidget(self.recheck_placement_button)
+        placement_row.addStretch()
+        reports_layout.addLayout(placement_row)
         self.report_text = QTextEdit()
         self.report_text.setReadOnly(True)
         self.report_text.setMinimumHeight(130)
@@ -9094,9 +9100,11 @@ class Window(QMainWindow):
         files = self.selected_reports()
         is_queue = (len(files) == 1 and files[0].name == 'summary.json'
                     and files[0].parent.name.startswith('experiment_queue_'))
-        self.restore_recommendation_button.setEnabled(
-            is_queue and not self._selection_transfer_pending and not self._experiment_save_pending
-            and not self.experiment_busy())
+        available = (is_queue and not self._selection_transfer_pending
+                     and not self._experiment_save_pending and not self.experiment_busy())
+        self.restore_recommendation_button.setEnabled(available)
+        if hasattr(self, 'recheck_placement_button'):
+            self.recheck_placement_button.setEnabled(available)
 
     def refresh_reports(self):
         if not hasattr(self, 'reports'):
@@ -9137,6 +9145,58 @@ class Window(QMainWindow):
             self.reports.item(i, 0).setData(Qt.ItemDataRole.UserRole, str(path))
         self.refresh_lab_dashboard()
         self.update_report_actions()
+
+    def recheck_queue_placement(self):
+        files = self.selected_reports()
+        if (len(files) != 1 or self._selection_transfer_pending or self._experiment_save_pending
+                or self.experiment_busy()):
+            return
+        selected = files[0]
+        self._selection_transfer_pending = True
+        self.update_report_actions()
+
+        def load():
+            profiles = (core.config() or {}).get('models', [])
+            result = experiments.load_queue_placement(selected, core.REPORTS, profiles)
+            return json.dumps(result, ensure_ascii=False)
+
+        def loaded(success, payload):
+            self._selection_transfer_pending = False
+            self.update_report_actions()
+            if not success or self.selected_reports() != [selected]:
+                return
+            try:
+                result = json.loads(payload)
+                placement = result['placement']
+                lines = [T('Повторная проверка наблюдаемой VRAM по GPU'),
+                         T('Модель: ') + result['alias'],
+                         T('Резерв на GPU, MiB: ') + str(placement['reserve_mib']),
+                         T('Оценка не гарантирует запуск: пиковая VRAM при загрузке не проверена.'),
+                         T('Профили и исходный отчёт не изменены.'), '']
+                titles = {
+                    'observed_demand_fits': T('Наблюдаемое требование помещается'),
+                    'insufficient_vram': T('Недостаточно VRAM'),
+                    'insufficient_evidence': T('Недостаточно данных'),
+                    'excluded_quality': T('Не прошёл проверку качества'),
+                }
+                lines.append(T('Итог: ') + (T('Оценка выполнена') if placement['status'] == 'assessed'
+                                            else T('Недостаточно данных')))
+                for name, row in placement['variants'].items():
+                    lines.extend(['', name + ': ' + titles.get(row['status'], row['status'])])
+                    if row.get('reason'):
+                        lines.append(row['reason'])
+                    for uuid, device in row.get('devices', {}).items():
+                        fits = device['fits']
+                        state = T('да') if fits is True else T('нет') if fits is False else '—'
+                        lines.append(f"{uuid}: {device['current_used_mib']} + {device['required_delta_mib']} MiB; "
+                                     + T('прогноз пика: ') + str(device['projected_peak_mib'])
+                                     + T('; запас: ') + str(device['headroom_mib'])
+                                     + T('; помещается: ') + state)
+                self.report_text.setPlainText('\n'.join(lines))
+            except (KeyError, TypeError, ValueError) as exc:
+                QMessageBox.warning(self, 'Benchmark v2', str(exc))
+
+        self.async_call(T('Повторная проверка VRAM'), load, loaded)
 
     def restore_queue_recommendation(self):
         files = self.selected_reports()

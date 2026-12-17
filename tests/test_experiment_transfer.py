@@ -174,6 +174,58 @@ class TransferTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Duplicate benchmark directory'):
                 ex.load_queue_recommendation(report, root, [self.profile])
 
+    def _placement_fixture(self):
+        import gpu_placement
+        manifest, summaries, gpu = self._queue_fixture()
+        uuid = gpu['uuid']
+        inventory = {uuid: {'index': 0, 'total_mib': 22000, 'used_mib': 1000}}
+        for summary in summaries:
+            summary['gpu_inventory_start'] = inventory
+            summary['gpu_process_telemetry'] = {
+                'schema_version': 1, 'scope': 'owned_compute_tree_after_readiness',
+                'status': 'observed', 'inventory_consistent': True, 'truncated': False,
+                'samples': 3, 'valid_samples': 3, 'observed_gpu_uuids': [uuid],
+                'devices': {uuid: {'total_mib': 22000, 'samples': 3,
+                    'device_peak_mib': 17000, 'process_peak_mib': 16000}}}
+        inputs = [(item['name'], summary, item['metrics'])
+                  for item, summary in zip(manifest['items'], summaries)]
+        manifest['gpu_placement'] = gpu_placement.assess_queue(
+            inputs, manifest['ranking'], current=inventory, reserve_mib=1024)
+        return manifest, summaries, inventory
+
+    def test_placement_recheck_is_independent_of_single_gpu_recommendation(self):
+        manifest, summaries, inventory = self._placement_fixture()
+        manifest['selection'] = {'status': 'insufficient_evidence', 'reserve_mib': 1024}
+        original = json.dumps(manifest, sort_keys=True)
+        now = {uuid: dict(row, used_mib=7000) for uuid, row in inventory.items()}
+        result = ex.queue_placement_recheck(self.profile, manifest, summaries, current=now)
+        self.assertEqual(result['placement']['variants']['Fast']['status'], 'insufficient_vram')
+        self.assertEqual(json.dumps(manifest, sort_keys=True), original)
+
+    def test_placement_recheck_rejects_tampered_saved_vector(self):
+        manifest, summaries, inventory = self._placement_fixture()
+        uuid = next(iter(inventory))
+        manifest['gpu_placement']['variants']['Fast']['devices'][uuid]['required_delta_mib'] = 1
+        with self.assertRaisesRegex(ValueError, 'Saved placement'):
+            ex.queue_placement_recheck(self.profile, manifest, summaries, current=inventory)
+
+    def test_placement_recheck_rejects_changed_trial(self):
+        manifest, summaries, inventory = self._placement_fixture()
+        summaries[0]['profile']['batch'] = 512
+        with self.assertRaisesRegex(ValueError, 'Trial profile snapshot'):
+            ex.queue_placement_recheck(self.profile, manifest, summaries, current=inventory)
+
+    def test_placement_recheck_missing_inventory_is_not_fit(self):
+        manifest, summaries, _ = self._placement_fixture()
+        result = ex.queue_placement_recheck(self.profile, manifest, summaries, current=None)
+        self.assertEqual(result['placement']['status'], 'insufficient_evidence')
+
+    def test_placement_recheck_changed_uuid_is_not_fit(self):
+        manifest, summaries, inventory = self._placement_fixture()
+        now = {'GPU-other': next(iter(inventory.values()))}
+        result = ex.queue_placement_recheck(self.profile, manifest, summaries, current=now)
+        self.assertEqual(result['placement']['variants']['Fast']['status'], 'insufficient_evidence')
+
     def test_queue_rejects_unexpected_profile_parameter_in_any_variant(self):
         manifest, summaries, _ = self._queue_fixture()
         # Even a consistent change in all repetitions of a nonwinner is invalid.

@@ -332,24 +332,22 @@ def _read_report_json(path, limit=16 * 1024 * 1024):
     return value
 
 
-def queue_selection_draft(profile, manifest, run_summaries):
-    """Recompute queue ranking and selection before importing its candidate."""
+def validate_queue_evidence(profile, manifest, run_summaries):
+    """Recompute repeated quality from all trials, independently of selection."""
+
     if (not isinstance(profile, dict) or not isinstance(manifest, dict)
             or manifest.get('kind') != 'experiment_queue' or manifest.get('status') != 'completed'):
         raise ValueError('Select a fully completed experiment queue')
     repeats = manifest.get('repeats')
     ranking_saved = manifest.get('ranking')
-    selection = manifest.get('selection')
-    if (type(repeats) is not int or not 2 <= repeats <= 5
-            or not isinstance(ranking_saved, dict) or not isinstance(selection, dict)
-            or selection.get('status') != 'recommended'
-            or selection.get('policy') != 'quality_stability_vram_wall_v1'
+    if (profile.get('id') != manifest.get('alias')
+            or type(repeats) is not int or not 2 <= repeats <= 5
+            or not isinstance(ranking_saved, dict)
             or ranking_saved.get('policy') != 'repeated_quality_pareto_v1'
             or ranking_saved.get('reasons')):
-        raise ValueError('Queue has no verified EXP-10d recommendation')
+        raise ValueError('Queue has no verified repeated quality ranking')
     saved_variants = ranking_saved.get('variants')
-    saved_selection_variants = selection.get('variants')
-    if not isinstance(saved_variants, dict) or not isinstance(saved_selection_variants, dict):
+    if not isinstance(saved_variants, dict):
         raise ValueError('Queue ranking is malformed')
     names = list(saved_variants)
     items = manifest.get('items')
@@ -393,11 +391,24 @@ def queue_selection_draft(profile, manifest, run_summaries):
     if len(seen) != len(names) * repeats or any(
             sum(1 for name, round_number in seen if name == variant) != repeats for variant in names):
         raise ValueError('Queue rounds are missing or duplicated')
-    from experiment_comparison import rank_repeated, select_configuration
+    from experiment_comparison import rank_repeated
     recomputed_ranking = rank_repeated(repeated_inputs, completed=True, repeats=repeats, names=names)
     for key in ('status', 'fronts', 'pairs', 'reasons', 'variants'):
         if recomputed_ranking.get(key) != ranking_saved.get(key):
             raise ValueError('Saved quality ranking does not match individual reports')
+    return repeated_inputs, recomputed_ranking
+
+
+def queue_selection_draft(profile, manifest, run_summaries):
+    """Recompute queue ranking and selection before importing its candidate."""
+    repeated_inputs, recomputed_ranking = validate_queue_evidence(profile, manifest, run_summaries)
+    selection = manifest.get('selection')
+    if (not isinstance(selection, dict) or selection.get('status') != 'recommended'
+            or selection.get('policy') != 'quality_stability_vram_wall_v1'
+            or not isinstance(selection.get('variants'), dict)):
+        raise ValueError('Queue has no verified EXP-10d recommendation')
+    repeats, items = manifest['repeats'], manifest['items']
+    from experiment_comparison import select_configuration
     current_gpu = selection.get('current_gpu')
     reserve = selection.get('reserve_mib')
     recomputed_selection = select_configuration(
@@ -479,7 +490,7 @@ def queue_selection_draft(profile, manifest, run_summaries):
     return draft
 
 
-def load_queue_recommendation(report_path, reports_root, profiles):
+def load_queue_evidence(report_path, reports_root, profiles):
     """Load a queue and all its individual reports without following symlinks."""
     root = Path(reports_root).expanduser().resolve(strict=True)
     selected = Path(report_path).expanduser()
@@ -552,11 +563,48 @@ def load_queue_recommendation(report_path, reports_root, profiles):
         if next(overview_rows([summary])) != item.get('metrics'):
             raise ValueError('Queue metrics do not match the model report')
         summaries.append(summary)
+    return profile, manifest, summaries
+
+
+def load_queue_recommendation(report_path, reports_root, profiles):
+    profile, manifest, summaries = load_queue_evidence(report_path, reports_root, profiles)
+    alias = manifest['alias']
     draft = queue_selection_draft(profile, manifest, summaries)
     snapshot = gpu_resource_snapshot(draft['selection_guard']['gpu_uuid'])
     preflight = selection_resource_preflight(profile, draft, snapshot)
     return {'alias': alias, 'candidate': draft['selection_guard']['candidate'],
             'draft': draft, 'preflight': preflight}
+
+
+def queue_placement_recheck(profile, manifest, summaries, *, current):
+    """Re-derive fixed-UUID advisory from original trials, never from saved peaks alone."""
+    import gpu_placement
+    inputs, ranking = validate_queue_evidence(profile, manifest, summaries)
+    saved = manifest.get('gpu_placement')
+    if (not isinstance(saved, dict) or saved.get('schema_version') != 1
+            or saved.get('policy') != 'fixed_uuid_observed_demand_v1'
+            or saved.get('advisory_only') is not True):
+        raise ValueError('Queue has no EXP-10f2a placement evidence')
+    reserve = saved.get('reserve_mib')
+    selection = manifest.get('selection')
+    if (type(reserve) is not int or not 256 <= reserve <= 65536
+            or not isinstance(selection, dict) or selection.get('reserve_mib') != reserve):
+        raise ValueError('Queue placement reserve is inconsistent')
+    historical = gpu_placement.assess_queue(inputs, ranking,
+        current=saved.get('current_inventory'), reserve_mib=reserve)
+    if historical != saved:
+        raise ValueError('Saved placement does not match individual reports')
+    result = gpu_placement.assess_queue(inputs, ranking, current=current, reserve_mib=reserve)
+    return {'alias': manifest['alias'], 'queue_started_at': manifest.get('started_at'),
+            'placement': result}
+
+
+def load_queue_placement(report_path, reports_root, profiles):
+    """Read all trials, then obtain a fresh driver inventory without launching anything."""
+    import gpu_telemetry
+    profile, manifest, summaries = load_queue_evidence(report_path, reports_root, profiles)
+    return queue_placement_recheck(profile, manifest, summaries,
+                                   current=gpu_telemetry.inventory_snapshot())
 
 
 def automatic_draft_decision(current, proposed, original):
